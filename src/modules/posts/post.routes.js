@@ -1,0 +1,179 @@
+// src/modules/posts/post.routes.js
+const express = require('express');
+const router = express.Router();
+const prisma = require('../../config/prisma');
+const { authRequired } = require('../../middleware/auth');
+
+// India bounds (approx)
+function isInsideIndia(lat, lng) {
+  return (
+    lat >= 6.5546 &&
+    lat <= 35.6745 &&
+    lng >= 68.1113 &&
+    lng <= 97.3955
+  );
+}
+
+// POST /posts  (create issue)
+router.post('/', authRequired, async (req, res) => {
+  try {
+    const userId = req.user.id;
+    const {
+      imageUrl,
+      description,
+      category,
+      lat,
+      lng,
+      state,
+      district,
+      pincode,
+      isAnonymous,
+    } = req.body;
+
+    if (!imageUrl || !description || !category || lat == null || lng == null) {
+      return res.status(400).json({ error: 'Missing required fields' });
+    }
+
+    const latNum = Number(lat);
+    const lngNum = Number(lng);
+
+    if (!isInsideIndia(latNum, lngNum)) {
+      return res.status(400).json({ error: 'Location must be inside India' });
+    }
+
+    // Get user's default anonymous preference
+    const user = await prisma.user.findUnique({
+      where: { id: userId },
+      select: { defaultAnonymous: true },
+    });
+
+    // If client sends isAnonymous explicitly, use that; otherwise use user.defaultAnonymous
+    let finalIsAnonymous;
+    if (typeof isAnonymous === 'boolean') {
+      finalIsAnonymous = isAnonymous;
+    } else if (isAnonymous !== undefined) {
+      // if client sends "true"/"false" as string for some reason
+      finalIsAnonymous = String(isAnonymous).toLowerCase() === 'true';
+    } else {
+      finalIsAnonymous = !!user?.defaultAnonymous;
+    }
+
+    const post = await prisma.post.create({
+      data: {
+        userId,
+        imageUrl,
+        description,
+        category,
+        lat: latNum,
+        lng: lngNum,
+        state: state || 'Unknown',
+        district: district || 'Unknown',
+        pincode: pincode || null,
+        status: 'active', // for now we auto-approve
+        isAnonymous: finalIsAnonymous,
+      },
+    });
+
+    res.json(post);
+  } catch (err) {
+    console.error('Error creating post:', err);
+    res.status(500).json({ error: 'Server error' });
+  }
+});
+
+// GET /posts?district=&state=&sort=&limit=&offset=
+router.get('/', async (req, res) => {
+  try {
+    const { district, state, sort = 'recent', limit = 20, offset = 0 } = req.query;
+
+    const where = {
+      status: 'active', // only show approved posts in feed
+    };
+
+    if (district) where.district = district;
+    if (state) where.state = state;
+
+    let orderBy = { createdAt: 'desc' };
+    // later you can add trending logic based on votes
+    if (sort === 'recent') {
+      orderBy = { createdAt: 'desc' };
+    }
+
+    const posts = await prisma.post.findMany({
+      where,
+      orderBy,
+      take: Number(limit),
+      skip: Number(offset),
+      include: {
+        user: {
+          select: {
+            id: true,
+            displayName: true,
+            username: true,
+            avatarPath: true,
+          },
+        },
+        _count: {
+          select: { votes: true, comments: true },
+        },
+      },
+    });
+
+    // Mask author info for anonymous posts (and avoid leaking userId)
+    const safePosts = posts.map((p) => {
+      const { userId, ...rest } = p;
+      if (p.isAnonymous) {
+        return {
+          ...rest,
+          user: null,
+          userId: null,
+        };
+      }
+      return p;
+    });
+
+    res.json(safePosts);
+  } catch (err) {
+    console.error('Error listing posts:', err);
+    res.status(500).json({ error: 'Server error' });
+  }
+});
+
+// GET /posts/:id
+router.get('/:id', async (req, res) => {
+  try {
+    const id = req.params.id;
+
+    const post = await prisma.post.findUnique({
+      where: { id },
+      include: {
+        user: {
+          select: {
+            id: true,
+            displayName: true,
+            username: true,
+            avatarPath: true,
+          },
+        },
+        _count: {
+          select: { votes: true, comments: true },
+        },
+      },
+    });
+
+    if (!post) return res.status(404).json({ error: 'Not found' });
+
+    const { userId, ...rest } = post;
+
+    const safePost = post.isAnonymous
+      ? { ...rest, user: null, userId: null }
+      : post;
+
+    res.json(safePost);
+  } catch (err) {
+    console.error('Error fetching post:', err);
+    res.status(500).json({ error: 'Server error' });
+  }
+});
+
+module.exports = router;

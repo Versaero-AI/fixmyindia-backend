@@ -1,0 +1,74 @@
+// src/modules/notifications/notification.routes.js
+const express = require('express');
+const router = express.Router();
+const prisma = require('../../config/prisma');
+const { authRequired } = require('../../middleware/auth');
+
+// GET /notifications?unreadOnly=true&limit=&offset=
+router.get('/', authRequired, async (req, res) => {
+  const userId = req.user.id;
+  const { unreadOnly = 'false', limit = 50, offset = 0 } = req.query;
+
+  const where = { userId };
+  if (String(unreadOnly).toLowerCase() === 'true') {
+    where.isRead = false;
+  }
+
+  try {
+    const notifications = await prisma.notification.findMany({
+      where,
+      orderBy: { createdAt: 'desc' },
+      take: Number(limit),
+      skip: Number(offset)
+    });
+
+    res.json(notifications);
+  } catch (err) {
+    console.error('Error listing notifications:', err);
+    res.status(500).json({ error: 'Server error' });
+  }
+});
+
+// GET /notifications/count
+router.get('/count', authRequired, async (req, res) => {
+  const userId = req.user.id;
+
+  try {
+    const count = await prisma.notification.count({
+      where: { userId, isRead: false }
+    });
+
+    res.json({ unread: count });
+  } catch (err) {
+    console.error('Error counting notifications:', err);
+    res.status(500).json({ error: 'Server error' });
+  }
+});
+
+// POST /notifications/mark-read  { ids?: [id1,id2,...] }
+router.post('/mark-read', authRequired, async (req, res) => {
+  const userId = req.user.id;
+  const { ids } = req.body;
+
+  const where = { userId, isRead: false };
+  if (Array.isArray(ids) && ids.length > 0) {
+    where.id = { in: ids };
+  }
+
+  try {
+    const result = await prisma.notification.updateMany({
+      where,
+      data: {
+        isRead: true,
+        readAt: new Date()
+      }
+    });
+
+    res.json({ updated: result.count });
+  } catch (err) {
+    console.error('Error marking notifications read:', err);
+    res.status(500).json({ error: 'Server error' });
+  }
+});
+
+module.exports = router;

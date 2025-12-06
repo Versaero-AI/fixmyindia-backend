@@ -1,0 +1,300 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+model User {
+  id                String             @id @default(uuid())
+  phone             String             @unique
+  username          String?            @unique
+  displayName       String?
+  avatarPath        String?
+  bio               String?
+  profileVisibility String             @default("public") // public, private
+  defaultAnonymous  Boolean            @default(false)
+  role              String             @default("user")   // user, moderator, support, govt, admin
+  status            String             @default("active") // active, banned, suspended, disabled, deleted
+  createdAt         DateTime           @default(now())
+  updatedAt         DateTime           @updatedAt
+  deletedAt         DateTime?
+  disabledAt        DateTime?
+
+  kyc               UserKyc?
+  posts             Post[]
+  votes             PostVote[]
+  comments          Comment[]
+  reports           Report[]           @relation("UserReports")
+  moderationActions ModerationAction[] @relation("ModeratorActions")
+  handledReports    Report[]           @relation("ReportHandledBy")
+
+  following         Follow[]           @relation("UserFollows")
+  followers         Follow[]           @relation("UserFollowedBy")
+
+  // Chat
+  conversations     ConversationParticipant[]
+  messages          Message[]
+
+  // E2EE keys
+  keys              UserKey[]
+
+  // Blocking
+  blocksInitiated   Block[]            @relation("BlocksInitiated")
+  blocksReceived    Block[]            @relation("BlocksReceived")
+
+  // Consents
+  consents          UserConsent[]
+
+  // Notifications
+  notifications     Notification[]
+
+  // Support system
+  supportTicketsCreated  SupportTicket[]   @relation("TicketCreator")
+  supportTicketsAssigned SupportTicket[]   @relation("TicketAssignee")
+  supportMessages        SupportMessage[]
+
+}
+
+
+
+model UserKyc {
+  id              String   @id @default(uuid())
+  userId          String   @unique
+  user            User     @relation(fields: [userId], references: [id])
+  docType         String   // 'aadhaar', 'pan', etc.
+  docHash         String
+  fullName        String
+  status          String   @default("pending") // pending, verified, rejected
+  rejectionReason String?
+  verifiedAt      DateTime?
+  createdAt       DateTime @default(now())
+}
+
+model Post {
+  id            String     @id @default(uuid())
+  userId        String
+  user          User       @relation(fields: [userId], references: [id])
+  imageUrl      String
+  description   String
+  category      String
+  lat           Float
+  lng           Float
+  state         String
+  district      String
+  pincode       String?
+  status        String     @default("under_review")
+  reasonRemoved String?
+  isAnonymous   Boolean    @default(false)
+
+  // Govt response info
+  govtStatus          String?   @default("none") // none, acknowledged, in_progress, resolved, rejected
+  govtNote            String?
+  govtStatusUpdatedAt DateTime?
+
+  createdAt     DateTime   @default(now())
+  updatedAt     DateTime   @updatedAt
+
+  votes         PostVote[]
+  comments      Comment[]
+}
+
+
+
+model PostVote {
+  id        String   @id @default(uuid())
+  postId    String
+  userId    String
+  post      Post     @relation(fields: [postId], references: [id])
+  user      User     @relation(fields: [userId], references: [id])
+  voteType  Int      // 1 or -1
+  createdAt DateTime @default(now())
+
+  @@unique([postId, userId])
+}
+
+model Comment {
+  id        String   @id @default(uuid())
+  postId    String
+  userId    String
+  post      Post     @relation(fields: [postId], references: [id])
+  user      User     @relation(fields: [userId], references: [id])
+  text      String
+  status    String   @default("active") // active, removed
+  createdAt DateTime @default(now())
+}
+
+model Report {
+  id           String   @id @default(uuid())
+  targetType   String   // 'post', 'comment', 'user'
+  targetId     String
+  reporterId   String
+  reporter     User     @relation("UserReports", fields: [reporterId], references: [id])
+  reasonCode   String
+  reasonText   String?
+  status       String   @default("pending") // pending, dismissed, action_taken
+  createdAt    DateTime @default(now())
+  handledById  String?
+  handledBy    User?    @relation("ReportHandledBy", fields: [handledById], references: [id])
+  handledAt    DateTime?
+  actionTaken  String?
+}
+
+model ModerationAction {
+  id          String   @id @default(uuid())
+  moderatorId String
+  moderator   User     @relation("ModeratorActions", fields: [moderatorId], references: [id])
+  targetType  String   // 'post', 'comment', 'user', 'kyc'
+  targetId    String
+  action      String   // 'remove_post', 'ban_user', etc.
+  reason      String
+  createdAt   DateTime @default(now())
+}
+
+model Follow {
+  id          String   @id @default(uuid())
+  followerId  String
+  followingId String
+  follower    User     @relation("UserFollows", fields: [followerId], references: [id])
+  following   User     @relation("UserFollowedBy", fields: [followingId], references: [id])
+  createdAt   DateTime @default(now())
+
+  @@unique([followerId, followingId])
+  @@index([followingId])
+  @@index([followerId])
+}
+
+
+model Conversation {
+  id           String                    @id @default(uuid())
+  createdAt    DateTime                  @default(now())
+  updatedAt    DateTime                  @updatedAt
+
+  participants ConversationParticipant[]
+  messages     Message[]
+}
+
+model ConversationParticipant {
+  id                     String        @id @default(uuid())
+  conversationId         String
+  userId                 String
+  conversation           Conversation  @relation(fields: [conversationId], references: [id])
+  user                   User          @relation(fields: [userId], references: [id])
+  createdAt              DateTime      @default(now())
+
+  // E2EE: symmetric conversation key encrypted with this user's public key
+  encryptedConversationKey String?     
+
+  @@unique([conversationId, userId])
+  @@index([userId])
+}
+
+model Message {
+  id             String        @id @default(uuid())
+  conversationId String
+  senderId       String
+
+  // E2EE: message type and encrypted content
+  type           String        @default("text") // text, image, file, etc.
+  ciphertext     String        // encrypted payload, client-side only
+
+  // Optional encrypted media/file info
+  mediaUrl       String?       // URL to encrypted blob (S3/local/etc.)
+  mediaMimeType  String?       // e.g. image/jpeg, application/pdf
+  mediaSizeBytes Int?
+
+  createdAt      DateTime      @default(now())
+  status         String        @default("sent") // sent, seen, etc. (future)
+
+  conversation   Conversation  @relation(fields: [conversationId], references: [id])
+  sender         User          @relation(fields: [senderId], references: [id])
+
+  @@index([conversationId])
+  @@index([senderId])
+}
+
+
+model UserKey {
+  id        String   @id @default(uuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id])
+  publicKey String   // base64 / PEM / JWK etc.
+  algorithm String   // e.g. "x25519", "rsa-oaep-2048"
+  deviceId  String?  // optional: per-device keys
+  isActive  Boolean  @default(true)
+  createdAt DateTime @default(now())
+
+  @@index([userId])
+}
+
+model Block {
+  id        String   @id @default(uuid())
+  blockerId String
+  blockedId String
+  blocker   User     @relation("BlocksInitiated", fields: [blockerId], references: [id])
+  blocked   User     @relation("BlocksReceived", fields: [blockedId], references: [id])
+  createdAt DateTime @default(now())
+
+  @@unique([blockerId, blockedId])
+  @@index([blockedId])
+}
+
+model UserConsent {
+  id         String   @id @default(uuid())
+  userId     String
+  user       User     @relation(fields: [userId], references: [id])
+  type       String   // "terms", "privacy", "marketing"
+  version    String
+  accepted   Boolean
+  acceptedAt DateTime @default(now())
+
+  @@index([userId, type])
+}
+
+
+model Notification {
+  id        String   @id @default(uuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id])
+  type      String   // 'mention', 'comment', 'vote', 'follow', 'govt_update', 'dm'
+  message   String?
+  data      Json?
+  isRead    Boolean  @default(false)
+  createdAt DateTime @default(now())
+  readAt    DateTime?
+
+  @@index([userId, isRead])
+}
+
+
+model SupportTicket {
+  id           String           @id @default(uuid())
+  userId       String
+  user         User             @relation("TicketCreator", fields: [userId], references: [id])
+
+  assignedToId String?
+  assignedTo   User?            @relation("TicketAssignee", fields: [assignedToId], references: [id])
+
+  subject      String
+  category     String?          // "login", "report_issue", "abuse", etc.
+  status       String           @default("open")      // open, in_progress, escalated, resolved, closed
+  priority     String           @default("normal")    // low, normal, high, urgent
+  createdAt    DateTime         @default(now())
+  updatedAt    DateTime         @updatedAt
+
+  messages     SupportMessage[]
+}
+
+model SupportMessage {
+  id        String        @id @default(uuid())
+  ticketId  String
+  ticket    SupportTicket @relation(fields: [ticketId], references: [id])
+  senderId  String
+  sender    User          @relation(fields: [senderId], references: [id])
+  text      String
+  internal  Boolean       @default(false)   // true = only staff sees it
+  createdAt DateTime      @default(now())
+
+  @@index([ticketId])
+}

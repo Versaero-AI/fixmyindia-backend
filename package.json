@@ -1,0 +1,39 @@
+{
+  "name": "fixmyindia-backend",
+  "version": "1.0.0",
+  "description": "Welcome to FixMyIndia! We are a social media platform dedicated to empowering citizens to collectively identify, discuss, and find solutions for issues facing our nation. Our mission is to foster a community where every voice can contribute to making India greater.",
+  "main": "index.js",
+  "scripts": {
+    "dev": "nodemon src/server.js",
+    "start": "node src/server.js",
+    "prisma:generate": "prisma generate",
+    "prisma:migrate": "prisma migrate dev"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/shaktibiplabDev/fixmyindia-backend.git"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "bugs": {
+    "url": "https://github.com/shaktibiplabDev/fixmyindia-backend/issues"
+  },
+  "homepage": "https://github.com/shaktibiplabDev/fixmyindia-backend#readme",
+  "dependencies": {
+    "@prisma/adapter-pg": "^7.1.0",
+    "@prisma/client": "^7.1.0",
+    "bcryptjs": "^3.0.3",
+    "cors": "^2.8.5",
+    "dotenv": "^17.2.3",
+    "express": "^5.2.1",
+    "helmet": "^8.1.0",
+    "jsonwebtoken": "^9.0.3",
+    "multer": "^2.0.2",
+    "pg": "^8.16.3",
+    "prisma": "^7.1.0"
+  },
+  "devDependencies": {
+    "nodemon": "^3.1.11"
+  }
+}
