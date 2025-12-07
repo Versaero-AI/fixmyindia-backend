@@ -2,7 +2,7 @@
 const jwt = require('jsonwebtoken');
 const prisma = require('../config/prisma');
 
-// ✅ Main Auth Guard
+// ✅ Normal auth: blocks disabled / banned / deleted users
 async function authRequired(req, res, next) {
   const authHeader = req.headers.authorization;
 
@@ -14,9 +14,7 @@ async function authRequired(req, res, next) {
 
   try {
     const payload = jwt.verify(token, process.env.JWT_SECRET);
-    // payload = { id, phone, roles }
 
-    // ✅ Fetch fresh user from DB to check status
     const user = await prisma.user.findUnique({
       where: { id: payload.id },
       select: {
@@ -31,7 +29,6 @@ async function authRequired(req, res, next) {
       return res.status(401).json({ error: 'User not found' });
     }
 
-    // ✅ Block banned / deleted / disabled users globally
     if (['banned', 'deleted'].includes(user.status)) {
       return res.status(403).json({ error: 'Account permanently blocked' });
     }
@@ -40,12 +37,11 @@ async function authRequired(req, res, next) {
       return res.status(403).json({ error: 'Account temporarily disabled' });
     }
 
-    // ✅ Attach clean user object to request
     req.user = {
       id: user.id,
       phone: user.phone,
       role: user.role,
-      roles: payload.roles // from token (for backward compatibility)
+      roles: payload.roles
     };
 
     next();
@@ -54,7 +50,52 @@ async function authRequired(req, res, next) {
   }
 }
 
-// ✅ Require EXACT role
+// ✅ Special auth: allows disabled users ONLY for enable flow
+async function authAllowDisabled(req, res, next) {
+  const authHeader = req.headers.authorization;
+
+  if (!authHeader || !authHeader.startsWith('Bearer ')) {
+    return res.status(401).json({ error: 'Unauthorized' });
+  }
+
+  const token = authHeader.split(' ')[1];
+
+  try {
+    const payload = jwt.verify(token, process.env.JWT_SECRET);
+
+    const user = await prisma.user.findUnique({
+      where: { id: payload.id },
+      select: {
+        id: true,
+        phone: true,
+        role: true,
+        status: true
+      }
+    });
+
+    if (!user) {
+      return res.status(401).json({ error: 'User not found' });
+    }
+
+    if (['banned', 'deleted'].includes(user.status)) {
+      return res.status(403).json({ error: 'Account permanently blocked' });
+    }
+
+    // ✅ disabled is allowed here
+    req.user = {
+      id: user.id,
+      phone: user.phone,
+      role: user.role,
+      roles: payload.roles
+    };
+
+    next();
+  } catch (err) {
+    return res.status(401).json({ error: 'Invalid or expired token' });
+  }
+}
+
+// ✅ Role helpers
 function requireRole(role) {
   return (req, res, next) => {
     if (!req.user || req.user.role !== role) {
@@ -64,7 +105,6 @@ function requireRole(role) {
   };
 }
 
-// ✅ Require ANY role in list
 function requireAnyRole(roles = []) {
   return (req, res, next) => {
     if (!req.user || !roles.includes(req.user.role)) {
@@ -74,7 +114,6 @@ function requireAnyRole(roles = []) {
   };
 }
 
-// ✅ Require NOT a normal user (staff only)
 function requireStaff(req, res, next) {
   if (!req.user || ['user'].includes(req.user.role)) {
     return res.status(403).json({ error: 'Staff only' });
@@ -84,6 +123,7 @@ function requireStaff(req, res, next) {
 
 module.exports = {
   authRequired,
+  authAllowDisabled,
   requireRole,
   requireAnyRole,
   requireStaff

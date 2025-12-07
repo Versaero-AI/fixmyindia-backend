@@ -419,26 +419,6 @@ router.post('/me/disable', authRequired, async (req, res) => {
   }
 });
 
-// POST /users/me/enable
-router.post('/me/enable', authRequired, async (req, res) => {
-  const userId = req.user.id;
-
-  try {
-    const user = await prisma.user.update({
-      where: { id: userId },
-      data: {
-        status: 'active',
-        disabledAt: null
-      }
-    });
-
-    res.json({ success: true, user });
-  } catch (err) {
-    console.error('Error enabling account:', err);
-    res.status(500).json({ error: 'Server error' });
-  }
-});
-
 // POST /users/me/delete-request
 router.post('/me/delete-request', authRequired, async (req, res) => {
   const userId = req.user.id;

@@ -4,9 +4,11 @@ const router = express.Router();
 const jwt = require('jsonwebtoken');
 const prisma = require('../../config/prisma');
 
-// VERY SIMPLE in-memory OTP store for dev only
-// NOTE: For production, store in DB or Redis with expiry.
-const otpStore = new Map();
+// In-memory OTP stores (dev only)
+const loginOtpStore = new Map();   // phone -> otp
+const enableOtpStore = new Map();  // phone -> { otp, createdAt }
+
+// ---------- LOGIN OTP FLOW ----------
 
 // POST /auth/request-otp { phone }
 router.post('/request-otp', async (req, res) => {
@@ -16,31 +18,27 @@ router.post('/request-otp', async (req, res) => {
   }
 
   const otp = Math.floor(100000 + Math.random() * 900000).toString();
-  otpStore.set(phone, otp);
+  loginOtpStore.set(phone, otp);
 
-  // For now just log it in console
-  console.log(`DEV OTP for ${phone}: ${otp}`);
-
-  // Later: integrate SMS provider
+  console.log(`LOGIN OTP for ${phone}: ${otp}`);
   res.json({ success: true });
 });
 
 // POST /auth/verify-otp { phone, otp }
 router.post('/verify-otp', async (req, res) => {
   const { phone, otp } = req.body;
+
   if (!phone || !otp) {
     return res.status(400).json({ error: 'Phone & OTP required' });
   }
 
-  const stored = otpStore.get(phone);
+  const stored = loginOtpStore.get(phone);
   if (!stored || stored !== otp) {
     return res.status(400).json({ error: 'Invalid OTP' });
   }
 
-  // one-time use
-  otpStore.delete(phone);
+  loginOtpStore.delete(phone);
 
-  // find or create user
   let user = await prisma.user.findUnique({
     where: { phone }
   });
@@ -50,20 +48,20 @@ router.post('/verify-otp', async (req, res) => {
       data: {
         phone,
         displayName: `User${phone.slice(-4)}`
-        // role defaults to "user" from Prisma schema
       }
     });
   }
 
-  // If user is banned/deleted/disabled, block login immediately
   if (['banned', 'deleted'].includes(user.status)) {
     return res.status(403).json({ error: 'Account blocked. Contact support.' });
   }
+
   if (user.status === 'disabled') {
-    return res.status(403).json({ error: 'Account temporarily disabled.' });
+    return res.status(403).json({
+      error: 'Account temporarily disabled. Use re-enable flow.'
+    });
   }
 
-  // Build roles array for JWT based on user.role (string in DB)
   const roles = ['USER'];
   if (user.role === 'moderator') roles.push('MODERATOR');
   if (user.role === 'support') roles.push('SUPPORT');
@@ -73,11 +71,7 @@ router.post('/verify-otp', async (req, res) => {
   }
 
   const token = jwt.sign(
-    {
-      id: user.id,
-      phone: user.phone,
-      roles
-    },
+    { id: user.id, phone: user.phone, roles },
     process.env.JWT_SECRET,
     { expiresIn: '30d' }
   );
@@ -85,8 +79,113 @@ router.post('/verify-otp', async (req, res) => {
   res.json({ token, user });
 });
 
-// GET /auth/me
-// Just a helper to tell clients how to use auth
+// ---------- RE-ENABLE FLOW (FOR DISABLED ACCOUNTS) ----------
+
+// POST /auth/enable-request-otp { phone }
+router.post('/enable-request-otp', async (req, res) => {
+  const { phone } = req.body;
+  if (!phone) {
+    return res.status(400).json({ error: 'Phone required' });
+  }
+
+  const user = await prisma.user.findUnique({
+    where: { phone }
+  });
+
+  if (!user) {
+    return res.status(404).json({ error: 'User not found' });
+  }
+
+  if (['banned', 'deleted'].includes(user.status)) {
+    return res.status(403).json({ error: 'Account blocked. Contact support.' });
+  }
+
+  if (user.status !== 'disabled') {
+    return res
+      .status(400)
+      .json({ error: 'Account is not disabled. Use normal login.' });
+  }
+
+  const otp = Math.floor(100000 + Math.random() * 900000).toString();
+  enableOtpStore.set(phone, {
+    otp,
+    createdAt: Date.now()
+  });
+
+  console.log(`ENABLE OTP for ${phone}: ${otp}`);
+  // TODO: send via SMS in production
+  res.json({ success: true });
+});
+
+// POST /auth/enable-verify { phone, otp }
+router.post('/enable-verify', async (req, res) => {
+  const { phone, otp } = req.body || {};
+
+  if (!phone || !otp) {
+    return res.status(400).json({ error: 'Phone & OTP required' });
+  }
+
+  const record = enableOtpStore.get(phone);
+
+  if (!record || record.otp !== otp) {
+    return res.status(400).json({ error: 'Invalid OTP' });
+  }
+
+  const TEN_MIN = 10 * 60 * 1000;
+  if (Date.now() - record.createdAt > TEN_MIN) {
+    enableOtpStore.delete(phone);
+    return res.status(400).json({ error: 'OTP expired' });
+  }
+
+  enableOtpStore.delete(phone);
+
+  let user = await prisma.user.findUnique({
+    where: { phone }
+  });
+
+  if (!user) {
+    return res.status(404).json({ error: 'User not found' });
+  }
+
+  if (['banned', 'deleted'].includes(user.status)) {
+    return res.status(403).json({ error: 'Account blocked. Contact support.' });
+  }
+
+  // ✅ Re-enable here
+  if (user.status !== 'disabled') {
+    return res
+      .status(400)
+      .json({ error: 'Account is not disabled. Use normal login.' });
+  }
+
+  user = await prisma.user.update({
+    where: { id: user.id },
+    data: {
+      status: 'active',
+      disabledAt: null
+    }
+  });
+
+  // After re-enabling, also log them in (issue fresh token)
+  const roles = ['USER'];
+  if (user.role === 'moderator') roles.push('MODERATOR');
+  if (user.role === 'support') roles.push('SUPPORT');
+  if (user.role === 'govt') roles.push('GOVT');
+  if (user.role === 'admin') {
+    roles.push('MODERATOR', 'SUPPORT', 'GOVT', 'ADMIN');
+  }
+
+  const token = jwt.sign(
+    { id: user.id, phone: user.phone, roles },
+    process.env.JWT_SECRET,
+    { expiresIn: '30d' }
+  );
+
+  res.json({ success: true, token, user });
+});
+
+// ---------- SIMPLE INFO ----------
+
 router.get('/me', (req, res) => {
   res.json({
     message: 'Use Authorization: Bearer <token> with protected endpoints.'

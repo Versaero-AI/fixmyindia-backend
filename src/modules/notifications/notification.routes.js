@@ -19,7 +19,7 @@ router.get('/', authRequired, async (req, res) => {
       where,
       orderBy: { createdAt: 'desc' },
       take: Number(limit),
-      skip: Number(offset)
+      skip: Number(offset),
     });
 
     res.json(notifications);
@@ -35,7 +35,7 @@ router.get('/count', authRequired, async (req, res) => {
 
   try {
     const count = await prisma.notification.count({
-      where: { userId, isRead: false }
+      where: { userId, isRead: false },
     });
 
     res.json({ unread: count });
@@ -48,7 +48,7 @@ router.get('/count', authRequired, async (req, res) => {
 // POST /notifications/mark-read  { ids?: [id1,id2,...] }
 router.post('/mark-read', authRequired, async (req, res) => {
   const userId = req.user.id;
-  const { ids } = req.body;
+  const { ids } = req.body || {};  // ✅ safe destructure if body is undefined
 
   const where = { userId, isRead: false };
   if (Array.isArray(ids) && ids.length > 0) {
@@ -60,8 +60,8 @@ router.post('/mark-read', authRequired, async (req, res) => {
       where,
       data: {
         isRead: true,
-        readAt: new Date()
-      }
+        readAt: new Date(),
+      },
     });
 
     res.json({ updated: result.count });
