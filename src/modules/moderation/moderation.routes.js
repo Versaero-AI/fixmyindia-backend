@@ -2,11 +2,11 @@
 const express = require('express');
 const router = express.Router();
 const prisma = require('../../config/prisma');
-const { authRequired , requireRole } = require('../../middleware/auth');
+const { authRequired, requireKycVerified , requireRole } = require('../../middleware/auth');
 
 // POST /moderation/report
 // { targetType: 'post'|'comment'|'user', targetId, reasonCode, reasonText? }
-router.post('/report', authRequired, async (req, res) => {
+router.post('/report', authRequired, requireKycVerified, async (req, res) => {
   const reporterId = req.user.id;
   const { targetType, targetId, reasonCode, reasonText } = req.body;
 

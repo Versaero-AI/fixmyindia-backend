@@ -2,7 +2,7 @@
 const express = require('express');
 const router = express.Router();
 const prisma = require('../../config/prisma');
-const { authRequired } = require('../../middleware/auth');
+const { authRequired, requireKycVerified } = require('../../middleware/auth');
 
 // India bounds (approx)
 function isInsideIndia(lat, lng) {
@@ -15,7 +15,7 @@ function isInsideIndia(lat, lng) {
 }
 
 // POST /posts  (create issue)
-router.post('/', authRequired, async (req, res) => {
+router.post('/', authRequired, requireKycVerified, async (req, res) => {
   try {
     const userId = req.user.id;
     const {

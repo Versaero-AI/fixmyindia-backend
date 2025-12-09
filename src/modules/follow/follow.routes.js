@@ -2,10 +2,10 @@
 const express = require('express');
 const router = express.Router();
 const prisma = require('../../config/prisma');
-const { authRequired } = require('../../middleware/auth');
+const { authRequired, requireKycVerified } = require('../../middleware/auth');
 
 // POST /follow/:userId  → follow a user
-router.post('/:userId', authRequired, async (req, res) => {
+router.post('/:userId', authRequired, requireKycVerified, async (req, res) => {
   const followerId = req.user.id;
   const followingId = req.params.userId;
 
@@ -62,7 +62,7 @@ router.post('/:userId', authRequired, async (req, res) => {
 });
 
 // DELETE /follow/:userId  → unfollow
-router.delete('/:userId', authRequired, async (req, res) => {
+router.delete('/:userId', authRequired, requireKycVerified, async (req, res) => {
   const followerId = req.user.id;
   const followingId = req.params.userId;
 

@@ -1,0 +1,5 @@
+{
+  "watch": ["src"],
+  "ignore": ["wa-auth", "node_modules"],
+  "ext": "js,json"
+}

@@ -2,13 +2,13 @@
 const express = require('express');
 const router = express.Router();
 const prisma = require('../../config/prisma');
-const { authRequired } = require('../../middleware/auth');
+const { authRequired, requireKycVerified } = require('../../middleware/auth');
 
 // simple username pattern: @username
 const MENTION_REGEX = /@([a-z0-9_]{3,20})/gi;
 
 // POST /comments/:postId  { text }
-router.post('/:postId', authRequired, async (req, res) => {
+router.post('/:postId', authRequired, requireKycVerified, async (req, res) => {
   const userId = req.user.id;
   const postId = req.params.postId;
   const { text } = req.body;

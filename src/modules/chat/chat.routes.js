@@ -2,7 +2,7 @@
 const express = require('express');
 const router = express.Router();
 const prisma = require('../../config/prisma');
-const { authRequired } = require('../../middleware/auth');
+const { authRequired, requireKycVerified } = require('../../middleware/auth');
 
 // Helper: ensure current user is participant in conversation
 async function ensureParticipant(conversationId, userId) {
@@ -18,7 +18,7 @@ async function ensureParticipant(conversationId, userId) {
 // POST /chat/conversations
 // { userId: "<other_user_id>" }
 // Creates (or returns existing) 1-1 conversation between me and other user
-router.post('/conversations', authRequired, async (req, res) => {
+router.post('/conversations', authRequired, requireKycVerified, async (req, res) => {
   const meId = req.user.id;
   const { userId } = req.body;
 

@@ -30,6 +30,9 @@ model User {
   moderationActions ModerationAction[] @relation("ModeratorActions")
   handledReports    Report[]           @relation("ReportHandledBy")
 
+  // NEW: KYCs this user has reviewed (as admin/mod)
+  kycsReviewed      UserKyc[]          @relation("KycReviewedBy")
+
   following         Follow[]           @relation("UserFollows")
   followers         Follow[]           @relation("UserFollowedBy")
 
@@ -55,22 +58,50 @@ model User {
   supportTicketsAssigned SupportTicket[]   @relation("TicketAssignee")
   supportMessages        SupportMessage[]
 
+  // 👇 NEW
+  whatsappSessions  WhatsAppSession[]  @relation("UserWhatsAppSessions")
 }
 
 
 
 model UserKyc {
-  id              String   @id @default(uuid())
-  userId          String   @unique
-  user            User     @relation(fields: [userId], references: [id])
-  docType         String   // 'aadhaar', 'pan', etc.
-  docHash         String
-  fullName        String
-  status          String   @default("pending") // pending, verified, rejected
+  id     String @id @default(uuid())
+  userId String @unique
+  user   User   @relation(fields: [userId], references: [id])
+
+  // User-provided
+  docType        String
+  docHash        String
+  fullName       String
+
+  // Extracted from document / provider
+  nameOnDoc       String?
+  dob             DateTime?
+  addressSummary  String?
+  maskedDocNumber String?
+  aadhaarLast4    String?
+
+  // KYC engine metadata
+  method                 String   @default("smart_ocr")
+  provider               String?  @default("cashfree")
+  providerVerificationId String?
+  docMeta                Json?
+
+  // Status
+  status          String   @default("pending")
   rejectionReason String?
   verifiedAt      DateTime?
   createdAt       DateTime @default(now())
+
+  // Manual review (optional)
+  reviewedById String?
+  reviewedBy   User?   @relation("KycReviewedBy", fields: [reviewedById], references: [id])
+  reviewedAt   DateTime?
+
+  @@unique([docType, docHash])
 }
+
+
 
 model Post {
   id            String     @id @default(uuid())
@@ -298,3 +329,25 @@ model SupportMessage {
 
   @@index([ticketId])
 }
+
+model WhatsAppSession {
+  id        String   @id @default(uuid())
+
+  ownerId   String?
+  owner     User?    @relation("UserWhatsAppSessions", fields: [ownerId], references: [id])
+
+  phone     String?  @unique
+  label     String?
+  status    String   @default("disconnected")
+
+  sessionData            Json?
+  lastLoginCode          String?
+  lastLoginCodeExpiresAt DateTime?
+
+  lastConnectedAt DateTime?
+  lastError      String?
+
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+}
+

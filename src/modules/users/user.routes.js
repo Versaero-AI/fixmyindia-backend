@@ -5,6 +5,18 @@ const router = express.Router();
 const prisma = require('../../config/prisma');
 const { authRequired } = require('../../middleware/auth');
 
+const axios = require('axios');
+const multer = require('multer');
+const FormData = require('form-data');
+const upload = multer(); // in-memory upload
+
+// ---------- Cashfree config ----------
+
+const CF_BASE_URL = process.env.CASHFREE_BASE_URL || 'https://sandbox.cashfree.com';
+const CF_CLIENT_ID = process.env.CASHFREE_CLIENT_ID;
+const CF_CLIENT_SECRET = process.env.CASHFREE_CLIENT_SECRET;
+const CF_API_VERSION = process.env.CASHFREE_API_VERSION || '2024-12-01';
+
 // ---------- Helpers ----------
 
 function hashDoc(value) {
@@ -18,6 +30,167 @@ function normalizeUsername(username) {
 // Username validation
 function isValidUsername(username) {
   return /^[a-z0-9_]{3,20}$/.test(username);
+}
+
+// Name helpers for KYC
+
+function normalizeName(name = '') {
+  return name
+    .trim()
+    .toLowerCase()
+    .replace(/\s+/g, ' '); // collapse multiple spaces
+}
+
+function namesRoughlyMatch(userName, docName) {
+  if (!userName || !docName) return false;
+  const n1 = normalizeName(userName);
+  const n2 = normalizeName(docName);
+  return n1 === n2;
+}
+
+function last4(str = '') {
+  const digits = (str.match(/\d/g) || []).join('');
+  if (digits.length < 4) return null;
+  return digits.slice(-4);
+}
+
+// ---------- Extra KYC helpers (for new flow) ----------
+
+function safeDate(dateStr) {
+  if (!dateStr) return null;
+  const d = new Date(dateStr);
+  return isNaN(d.getTime()) ? null : d;
+}
+
+function makeMaskedDoc(docType, numberOnDoc) {
+  if (!numberOnDoc) return null;
+  const n = String(numberOnDoc).trim();
+
+  if (!n) return null;
+
+  if (docType === 'aadhaar') {
+    // XXXX XXXX 9012 style
+    const last4 = n.slice(-4);
+    return `XXXX XXXX ${last4}`;
+  }
+
+  // For PAN / DL / VOTER / PASSPORT: mask all but last 4
+  if (n.length <= 4) return `XXXX${n}`;
+  const visible = n.slice(-4);
+  const masked = 'X'.repeat(n.length - 4);
+  return `${masked}${visible}`;
+}
+
+function makeAddressSummary(docType, docFields, qr, verificationDetails) {
+  // Aadhaar: use split_address if present
+  if (docType === 'aadhaar') {
+    const split = qr.split_address || {};
+    const city = split.vtc || split.dist || null;
+    const state = split.state || null;
+    const pin = split.pincode || null;
+    if (city || state || pin) {
+      return [city, state, pin].filter(Boolean).join(', ');
+    }
+    return docFields.address || qr.address || null;
+  }
+
+  // DL: use verification_details.address or address_list[0]
+  if (docType === 'dl') {
+    const details = verificationDetails.details_of_driving_licence || {};
+    const addrList = details.address_list || [];
+    if (Array.isArray(addrList) && addrList.length > 0 && addrList[0].complete_address) {
+      return addrList[0].complete_address;
+    }
+    if (details.address) return details.address;
+    return docFields.address || null;
+  }
+
+  // Voter ID: address is usually on back
+  if (docType === 'voter') {
+    return docFields.address || null;
+  }
+
+  // Passport: we only have front here; fall back to city + nationality
+  if (docType === 'passport') {
+    const city = docFields.birth_city || docFields.issue_city || null;
+    const country = docFields.nationality || null;
+    if (city || country) {
+      return [city, country].filter(Boolean).join(', ');
+    }
+    return null;
+  }
+
+  // PAN usually has no address
+  return null;
+}
+
+function makeDob(docType, docFields, qr, verificationDetails) {
+  // Aadhaar
+  if (docType === 'aadhaar') {
+    const dobStr = qr.dob || docFields.dob || null;
+    return safeDate(dobStr);
+  }
+
+  // PAN
+  if (docType === 'pan') {
+    const dobStr = docFields.dob || verificationDetails.dob || null;
+    return safeDate(dobStr);
+  }
+
+  // DL
+  if (docType === 'dl') {
+    const dobStr = docFields.date_of_birth || verificationDetails.dob || null;
+    return safeDate(dobStr);
+  }
+
+  // Voter
+  if (docType === 'voter') {
+    const dobStr = docFields.dob || null;
+    return safeDate(dobStr);
+  }
+
+  // Passport
+  if (docType === 'passport') {
+    const dobStr = docFields.dob || null;
+    return safeDate(dobStr);
+  }
+
+  return null;
+}
+
+function makeDocMeta(docType, docFields, qr, verificationDetails) {
+  const meta = {};
+
+  if (docType === 'aadhaar') {
+    meta.qrStatus = qr.status || null;
+    meta.emailLinked = qr.email_linked ?? null;
+    meta.mobileLinked = qr.mobile_linked ?? null;
+  }
+
+  if (docType === 'pan') {
+    meta.panStatus = verificationDetails.pan_status || null;
+    meta.aadhaarSeedingStatus = verificationDetails.aadhaar_seeding_status || null;
+    meta.aadhaarSeedingStatusDesc =
+      verificationDetails.aadhaar_seeding_status_desc || null;
+  }
+
+  if (docType === 'dl') {
+    meta.issuingAuthority = docFields.issuing_authority || null;
+    meta.licenseIssueDate = docFields.license_issue_date || null;
+    meta.licenseExpiryDate = docFields.license_expiry_date || null;
+    meta.dlValidity = verificationDetails.dl_validity || null;
+    meta.badgeDetails = verificationDetails.badge_details || null;
+  }
+
+  if (docType === 'passport') {
+    meta.nationality = docFields.nationality || null;
+    meta.expiryDate = docFields.expiry_date || null;
+    meta.issueCity = docFields.issue_city || null;
+    meta.issueDate = docFields.issue_date || null;
+  }
+
+  // Voter: we could add extra if needed later
+  return meta;
 }
 
 // ---------- Current user profile ----------
@@ -141,47 +314,294 @@ router.get('/check-username', async (req, res) => {
   res.json({ available: !existing });
 });
 
-// ---------- KYC ----------
+// ---------- KYC (Smart OCR via Cashfree) ----------
 
-// POST /users/kyc
-router.post('/kyc', authRequired, async (req, res) => {
-  const userId = req.user.id;
-  const { docType, docNumber, fullName } = req.body;
+const DOC_TYPE_MAP = {
+  aadhaar: {
+    cfType: 'AADHAAR',
+    doVerification: 'false',
+    expectQr: true,
+  },
+  pan: {
+    cfType: 'PAN',
+    doVerification: 'true',
+    expectQr: false,
+  },
+  dl: {
+    cfType: 'DRIVING_LICENCE',
+    doVerification: 'true',
+    expectQr: false,
+  },
+  voter: {
+    cfType: 'VOTER_ID',
+    doVerification: 'false',
+    expectQr: false,
+  },
+  passport: {
+    cfType: 'PASSPORT',
+    doVerification: 'false',
+    expectQr: false,
+  },
+};
 
-  if (!docType || !docNumber || !fullName) {
-    return res
-      .status(400)
-      .json({ error: 'docType, docNumber, fullName required' });
-  }
+router.post(
+  '/kyc',
+  authRequired,
+  upload.single('file'),
+  async (req, res) => {
+    const userId = req.user.id;
+    const { docType, docNumber, fullName } = req.body;
+    const file = req.file;
 
-  try {
-    const docHash = hashDoc(docNumber);
+    if (!docType || !docNumber || !fullName || !file) {
+      return res.status(400).json({
+        error: 'docType, docNumber, fullName and file are required',
+      });
+    }
 
-    const kyc = await prisma.userKyc.upsert({
-      where: { userId },
-      update: {
-        docType,
-        docHash,
-        fullName,
-        status: 'pending',
-        rejectionReason: null,
-        verifiedAt: null
-      },
-      create: {
-        userId,
-        docType,
-        docHash,
-        fullName,
-        status: 'pending'
+    const cfg = DOC_TYPE_MAP[docType];
+    if (!cfg) {
+      return res.status(400).json({
+        error: 'Unsupported docType. Use aadhaar | pan | dl | voter | passport',
+      });
+    }
+
+    if (!CF_CLIENT_ID || !CF_CLIENT_SECRET) {
+      console.error('Cashfree config missing');
+      return res.status(500).json({ error: 'KYC provider not configured' });
+    }
+
+    const verificationId = `kyc_${userId}_${Date.now()}`.slice(0, 50); // Smart OCR limit 50 chars
+
+    try {
+      // 1) Build form-data for Cashfree Smart OCR
+      const formData = new FormData();
+      formData.append('verification_id', verificationId);
+      formData.append('document_type', cfg.cfType);
+      formData.append('do_verification', cfg.doVerification);
+
+      formData.append('file', file.buffer, {
+        filename: file.originalname || 'document.jpg',
+        contentType: file.mimetype || 'image/jpeg',
+      });
+
+      const headers = {
+        ...formData.getHeaders(),
+        'x-client-id': CF_CLIENT_ID,
+        'x-client-secret': CF_CLIENT_SECRET,
+        'x-api-version': CF_API_VERSION,
+      };
+
+      // 2) Call Cashfree Smart OCR API
+      const cfResp = await axios.post(
+        `${CF_BASE_URL}/verification/bharat-ocr`,
+        formData,
+        { headers }
+      );
+
+      const data = cfResp.data || {};
+      const qr = data.qr_details || {};
+      const docFields = data.document_fields || {};
+      const quality = data.quality_checks || {};
+      const fraud = data.fraud_checks || {};
+      const verificationDetails = data.verification_details || {};
+
+      // -------- Extract name & doc number based on docType --------
+      let nameOnDoc = null;
+      let numberOnDoc = null;
+      let aadhaarLast4 = null;
+
+      switch (docType) {
+        case 'aadhaar':
+          nameOnDoc = qr.name || docFields.name || null;
+          aadhaarLast4 =
+            qr.aadhaar_last_four_digit ||
+            (docFields.uid ? String(docFields.uid).slice(-4) : null);
+          numberOnDoc = docFields.uid || null;
+          break;
+
+        case 'pan':
+          nameOnDoc =
+            docFields.name || verificationDetails.name || null;
+          numberOnDoc =
+            docFields.pan || verificationDetails.pan || null;
+          break;
+
+        case 'dl':
+          nameOnDoc =
+            docFields.full_name ||
+            (verificationDetails.details_of_driving_licence
+              ? verificationDetails.details_of_driving_licence.name
+              : null) ||
+            null;
+          numberOnDoc =
+            docFields.license_number || verificationDetails.dl_number || null;
+          break;
+
+        case 'voter':
+          nameOnDoc = docFields.name || null;
+          numberOnDoc = docFields.epic_number || null;
+          break;
+
+        case 'passport': {
+          const given = docFields.given_name || '';
+          const surname = docFields.surname || '';
+          const combined = `${given} ${surname}`.trim();
+          nameOnDoc = combined || null;
+          numberOnDoc =
+            docFields.passport_number ||
+            docFields.passport_num ||
+            null;
+          break;
+        }
+
+        default:
+          break;
       }
-    });
 
-    res.json(kyc);
-  } catch (err) {
-    console.error('Error submitting KYC:', err);
-    res.status(500).json({ error: 'Server error' });
+      // 3) Fraud / quality checks (common)
+      let status = 'verified';
+      let rejectionReason = null;
+
+      if (
+        fraud.is_forged === true ||
+        fraud.is_screenshot === true ||
+        fraud.is_photo_of_screen === true ||
+        fraud.is_photo_imposed === true ||
+        fraud.is_overwritten === true
+      ) {
+        status = 'rejected';
+        rejectionReason = 'fraud_suspected';
+      } else if (
+        quality.blur === true ||
+        quality.glare === true ||
+        quality.partially_present === true ||
+        quality.obscured === true
+      ) {
+        status = 'rejected';
+        rejectionReason = 'poor_image_quality';
+      }
+
+      // Aadhaar-only: QR status check
+      if (status === 'verified' && cfg.expectQr) {
+        if (!qr.status || ['NOT_PRESENT', 'UNPROCESSABLE'].includes(qr.status)) {
+          status = 'rejected';
+          rejectionReason = 'qr_invalid_or_missing';
+        }
+      }
+
+      // 4) Name & doc number match checks (only if still "verified")
+      if (status === 'verified') {
+        // Name match
+        if (!nameOnDoc || !namesRoughlyMatch(fullName, nameOnDoc)) {
+          status = 'rejected';
+          rejectionReason = 'name_mismatch';
+        }
+      }
+
+      if (status === 'verified') {
+        // Doc number match
+        if (docType === 'aadhaar') {
+          const userLast4 = last4(docNumber);
+          if (aadhaarLast4 && userLast4 && userLast4 !== aadhaarLast4) {
+            status = 'rejected';
+            rejectionReason = 'aadhaar_number_mismatch';
+          }
+        } else {
+          const userDocNorm = String(docNumber).trim().toUpperCase();
+          const docNorm = String(numberOnDoc || '').trim().toUpperCase();
+          if (userDocNorm && docNorm && userDocNorm !== docNorm) {
+            status = 'rejected';
+            rejectionReason = 'document_number_mismatch';
+          }
+        }
+      }
+
+      const docHash = hashDoc(String(docNumber).trim());
+      const now = new Date();
+
+      // NEW: derived fields for long-term identity
+      const dob = makeDob(docType, docFields, qr, verificationDetails);
+      const addressSummary = makeAddressSummary(
+        docType,
+        docFields,
+        qr,
+        verificationDetails
+      );
+      const maskedDocNumber = makeMaskedDoc(docType, numberOnDoc);
+      const docMeta = makeDocMeta(docType, docFields, qr, verificationDetails);
+
+      // 5) Upsert into DB
+      const kyc = await prisma.userKyc.upsert({
+        where: { userId },
+        update: {
+          docType,
+          docHash,
+          fullName,
+          status,
+          rejectionReason,
+          verifiedAt: status === 'verified' ? now : null,
+          method: 'smart_ocr',
+          provider: 'cashfree',
+          providerVerificationId: verificationId,
+          aadhaarLast4: docType === 'aadhaar' ? aadhaarLast4 : null,
+          nameOnDoc,
+          dob,
+          addressSummary,
+          maskedDocNumber,
+          docMeta,
+        },
+        create: {
+          userId,
+          docType,
+          docHash,
+          fullName,
+          status,
+          rejectionReason,
+          verifiedAt: status === 'verified' ? now : null,
+          method: 'smart_ocr',
+          provider: 'cashfree',
+          providerVerificationId: verificationId,
+          aadhaarLast4: docType === 'aadhaar' ? aadhaarLast4 : null,
+          nameOnDoc,
+          dob,
+          addressSummary,
+          maskedDocNumber,
+          docMeta,
+        },
+      });
+
+      // 6) Return a sanitized response
+      res.json({
+        success: true,
+        kycId: kyc.id,
+        status: kyc.status,
+        rejectionReason: kyc.rejectionReason,
+        docType: kyc.docType,
+        fullName: kyc.fullName,
+        method: kyc.method,
+        provider: kyc.provider,
+        verifiedAt: kyc.verifiedAt,
+        aadhaarLast4: kyc.aadhaarLast4,
+        nameOnDoc: kyc.nameOnDoc,
+        dob: kyc.dob,
+        addressSummary: kyc.addressSummary,
+        maskedDocNumber: kyc.maskedDocNumber,
+      });
+    } catch (err) {
+      if (err.response) {
+        console.error(
+          'Cashfree Smart OCR error:',
+          err.response.status,
+          err.response.data
+        );
+      } else {
+        console.error('Cashfree Smart OCR error:', err);
+      }
+      return res.status(502).json({ error: 'KYC provider error' });
+    }
   }
-});
+);
 
 // GET /users/kyc
 router.get('/kyc', authRequired, async (req, res) => {
@@ -196,7 +616,23 @@ router.get('/kyc', authRequired, async (req, res) => {
       return res.status(404).json({ error: 'No KYC found' });
     }
 
-    res.json(kyc);
+    // Don’t leak docHash
+    res.json({
+      kycId: kyc.id,
+      status: kyc.status,
+      docType: kyc.docType,
+      fullName: kyc.fullName,
+      method: kyc.method,
+      provider: kyc.provider,
+      verifiedAt: kyc.verifiedAt,
+      rejectionReason: kyc.rejectionReason,
+      aadhaarLast4: kyc.aadhaarLast4,
+      nameOnDoc: kyc.nameOnDoc,
+      dob: kyc.dob,
+      addressSummary: kyc.addressSummary,
+      maskedDocNumber: kyc.maskedDocNumber,
+      createdAt: kyc.createdAt
+    });
   } catch (err) {
     console.error('Error fetching KYC:', err);
     res.status(500).json({ error: 'Server error' });

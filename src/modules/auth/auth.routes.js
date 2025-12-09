@@ -3,6 +3,7 @@ const express = require('express');
 const router = express.Router();
 const jwt = require('jsonwebtoken');
 const prisma = require('../../config/prisma');
+const whatsapp = require('../../services/whatsapp');
 
 // In-memory OTP stores (dev only)
 const loginOtpStore = new Map();   // phone -> otp
@@ -20,7 +21,16 @@ router.post('/request-otp', async (req, res) => {
   const otp = Math.floor(100000 + Math.random() * 900000).toString();
   loginOtpStore.set(phone, otp);
 
-  console.log(`LOGIN OTP for ${phone}: ${otp}`);
+  try {
+    const sent = await whatsapp.sendOtpViaWhatsApp(phone, otp);
+    if (!sent) {
+      console.log(`(FALLBACK) LOGIN OTP for ${phone}: ${otp}`);
+    }
+  } catch (err) {
+    console.error('Error sending WA OTP:', err);
+    console.log(`(FALLBACK) LOGIN OTP for ${phone}: ${otp}`);
+  }
+
   res.json({ success: true });
 });
 
@@ -112,8 +122,16 @@ router.post('/enable-request-otp', async (req, res) => {
     createdAt: Date.now()
   });
 
-  console.log(`ENABLE OTP for ${phone}: ${otp}`);
-  // TODO: send via SMS in production
+  try {
+    const sent = await whatsapp.sendOtpViaWhatsApp(phone, otp);
+    if (!sent) {
+      console.log(`(FALLBACK) ENABLE OTP for ${phone}: ${otp}`);
+    }
+  } catch (err) {
+    console.error('Error sending WA ENABLE OTP:', err);
+    console.log(`(FALLBACK) ENABLE OTP for ${phone}: ${otp}`);
+  }
+
   res.json({ success: true });
 });
 

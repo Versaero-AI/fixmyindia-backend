@@ -18,6 +18,8 @@ const adminRoutes = require('./modules/admin/admin.routes');
 const supportRoutes = require('./modules/support/support.routes');
 const govtRoutes = require('./modules/govt/govt.routes');
 const notificationRoutes = require('./modules/notifications/notification.routes');
+const whatsapp = require('./services/whatsapp');
+const whatsappRoutes = require('./modules/whatsapp/whatsapp.routes');
 
 const app = express();
 
@@ -55,6 +57,13 @@ app.use('/admin', adminRoutes);
 
 // Notifications
 app.use('/notifications', notificationRoutes);
+app.use('/whatsapp', whatsappRoutes);
+
+// init WhatsApp on startup
+whatsapp.init().catch(err => {
+  console.error('WhatsApp init error:', err);
+});
+
 
 const PORT = process.env.PORT || 4000;
 app.listen(PORT, () => {

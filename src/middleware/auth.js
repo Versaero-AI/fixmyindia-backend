@@ -121,10 +121,40 @@ function requireStaff(req, res, next) {
   next();
 }
 
+async function requireKycVerified(req, res, next) {
+  try {
+    if (!req.user || !req.user.id) {
+      return res.status(401).json({ error: 'Unauthorized' });
+    }
+
+    const user = await prisma.user.findUnique({
+      where: { id: req.user.id },
+      include: { kyc: true }
+    });
+
+    if (!user) {
+      return res.status(401).json({ error: 'User not found' });
+    }
+
+    // no KYC or not verified → block
+    if (!user.kyc || user.kyc.status !== 'verified') {
+      return res.status(403).json({
+        error: 'KYC verification required to perform this action'
+      });
+    }
+
+    next();
+  } catch (err) {
+    console.error('Error in requireKycVerified middleware:', err);
+    res.status(500).json({ error: 'Server error' });
+  }
+}
+
 module.exports = {
   authRequired,
   authAllowDisabled,
   requireRole,
   requireAnyRole,
-  requireStaff
+  requireStaff,
+  requireKycVerified
 };
