@@ -1870,6 +1870,76 @@
 				}
 			},
 			"response": []
+		},
+		{
+			"name": "Whatsapp QR",
+			"request": {
+				"auth": {
+					"type": "bearer",
+					"bearer": [
+						{
+							"key": "token",
+							"value": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpZCI6IjRlOTFiODFlLWEyODItNDZkYS1hNGU0LWU3ZWVhYjUwMzI0OCIsInBob25lIjoiODg4ODg4ODg4OCIsInJvbGVzIjpbIlVTRVIiLCJNT0RFUkFUT1IiLCJTVVBQT1JUIiwiR09WVCIsIkFETUlOIl0sImlhdCI6MTc2NTMwNTk0MSwiZXhwIjoxNzY3ODk3OTQxfQ.8t1qqijHaqXipvuv4k1LYQ_d29Kp0mJiCQFbJ2K3vNk",
+							"type": "string"
+						}
+					]
+				},
+				"method": "GET",
+				"header": [],
+				"url": {
+					"raw": "http://localhost:4000/whatsapp/admin/qr",
+					"protocol": "http",
+					"host": [
+						"localhost"
+					],
+					"port": "4000",
+					"path": [
+						"whatsapp",
+						"admin",
+						"qr"
+					]
+				}
+			},
+			"response": []
+		},
+		{
+			"name": "Whatsapp Reset",
+			"request": {
+				"auth": {
+					"type": "bearer",
+					"bearer": [
+						{
+							"key": "token",
+							"value": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpZCI6IjRlOTFiODFlLWEyODItNDZkYS1hNGU0LWU3ZWVhYjUwMzI0OCIsInBob25lIjoiODg4ODg4ODg4OCIsInJvbGVzIjpbIlVTRVIiLCJNT0RFUkFUT1IiLCJTVVBQT1JUIiwiR09WVCIsIkFETUlOIl0sImlhdCI6MTc2NTMwNTk0MSwiZXhwIjoxNzY3ODk3OTQxfQ.8t1qqijHaqXipvuv4k1LYQ_d29Kp0mJiCQFbJ2K3vNk",
+							"type": "string"
+						}
+					]
+				},
+				"method": "POST",
+				"header": [],
+				"url": {
+					"raw": "http://localhost:4000/whatsapp/admin/reset",
+					"protocol": "http",
+					"host": [
+						"localhost"
+					],
+					"port": "4000",
+					"path": [
+						"whatsapp",
+						"admin",
+						"reset"
+					]
+				}
+			},
+			"response": []
+		},
+		{
+			"name": "Whatsapp Status",
+			"request": {
+				"method": "GET",
+				"header": []
+			},
+			"response": []
 		}
 	]
 }

@@ -1,0 +1,2003 @@
+{
+  "info": {
+    "_postman_id": "83076e72-b5b0-4806-9b99-863a57b615c5",
+    "name": "FixMyIndia",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "item": [
+    {
+      "name": "Server Status",
+      "id": "bd045a95-5de8-4637-b955-9530a5c7021c",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": {
+          "raw": "http://localhost:4000/",
+          "protocol": "http",
+          "host": [
+            "localhost"
+          ],
+          "port": "4000",
+          "path": [
+            ""
+          ]
+        }
+      },
+      "response": []
+    },
+    {
+      "name": "OTP send",
+      "id": "a2a0f7d3-e3fd-4bf5-9d4d-8c3fe48a1705",
+      "request": {
+        "method": "POST",
+        "header": [],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"phone\": \"8888888888\"\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        },
+        "url": {
+          "raw": "http://localhost:4000/auth/request-otp",
+          "protocol": "http",
+          "host": [
+            "localhost"
+          ],
+          "port": "4000",
+          "path": [
+            "auth",
+            "request-otp"
+          ]
+        }
+      },
+      "response": []
+    },
+    {
+      "name": "Verify Otp",
+      "id": "871dfcf6-2ab9-41d7-be18-670c4f596867",
+      "request": {
+        "method": "POST",
+        "header": [],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"phone\": \"8888888888\",\n  \"otp\": \"421166\"\n}\n",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        },
+        "url": {
+          "raw": "http://localhost:4000/auth/verify-otp",
+          "protocol": "http",
+          "host": [
+            "localhost"
+          ],
+          "port": "4000",
+          "path": [
+            "auth",
+            "verify-otp"
+          ]
+        }
+      },
+      "response": []
+    },
+    {
+      "name": "Get Current User",
+      "id": "bc29c210-dec3-4e71-8cf6-8d82646d7016",
+      "request": {
+        "auth": {
+          "type": "bearer",
+          "bearer": [
+            {
+              "key": "token",
+              "value": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpZCI6ImEwYzI3ZWVjLThiNGYtNDJlZC05MzY5LTIyZjIxYjk5YmMyYiIsInBob25lIjoiOTk5OTk5OTk5OSIsInJvbGVzIjpbIlVTRVIiLCJNT0RFUkFUT1IiXSwiaWF0IjoxNzY1MDUxNTYxLCJleHAiOjE3Njc2NDM1NjF9._1R7OYbH-WM7lKJxX8A_79FuX56YWR2hrgnDd_PQ2xU",
+              "type": "string"
+            }
+          ]
+        },
+        "method": "GET",
+        "header": [],
+        "url": {
+          "raw": "http://localhost:4000/users/me",
+          "protocol": "http",
+          "host": [
+            "localhost"
+          ],
+          "port": "4000",
+          "path": [
+            "users",
+            "me"
+          ]
+        }
+      },
+      "response": []
+    },
+    {
+      "name": "Post",
+      "id": "3236260a-6334-43fb-b8ec-d8fa9196c2e1",
+      "request": {
+        "auth": {
+          "type": "bearer",
+          "bearer": [
+            {
+              "key": "token",
+              "value": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpZCI6ImEwYzI3ZWVjLThiNGYtNDJlZC05MzY5LTIyZjIxYjk5YmMyYiIsInBob25lIjoiOTk5OTk5OTk5OSIsInJvbGVzIjpbIlVTRVIiLCJNT0RFUkFUT1IiXSwiaWF0IjoxNzY1MDUxNTYxLCJleHAiOjE3Njc2NDM1NjF9._1R7OYbH-WM7lKJxX8A_79FuX56YWR2hrgnDd_PQ2xU",
+              "type": "string"
+            }
+          ]
+        },
+        "method": "POST",
+        "header": [],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"imageUrl\": \"https://example.com/test_road.jpg\",\n  \"description\": \"Massive pothole near main market, water filled and dangerous.\",\n  \"category\": \"road\",\n  \"lat\": 20.2961,\n  \"lng\": 85.8245,\n  \"state\": \"Odisha\",\n  \"district\": \"Bhubaneswar\",\n  \"pincode\": \"751001\"\n}\n",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        },
+        "url": {
+          "raw": "http://localhost:4000/posts",
+          "protocol": "http",
+          "host": [
+            "localhost"
+          ],
+          "port": "4000",
+          "path": [
+            "posts"
+          ]
+        }
+      },
+      "response": []
+    },
+    {
+      "name": "Posts List",
+      "id": "fbee3aa0-35be-44dd-9db4-afc3e4821097",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": {
+          "raw": "http://localhost:4000/posts",
+          "protocol": "http",
+          "host": [
+            "localhost"
+          ],
+          "port": "4000",
+          "path": [
+            "posts"
+          ]
+        }
+      },
+      "response": []
+    },
+    {
+      "name": "Vote",
+      "id": "e3728415-4bde-4cfc-9544-e8befaab1ffc",
+      "request": {
+        "auth": {
+          "type": "bearer",
+          "bearer": [
+            {
+              "key": "token",
+              "value": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpZCI6ImEwYzI3ZWVjLThiNGYtNDJlZC05MzY5LTIyZjIxYjk5YmMyYiIsInBob25lIjoiOTk5OTk5OTk5OSIsInJvbGVzIjpbIlVTRVIiLCJNT0RFUkFUT1IiXSwiaWF0IjoxNzY1MDUxNTYxLCJleHAiOjE3Njc2NDM1NjF9._1R7OYbH-WM7lKJxX8A_79FuX56YWR2hrgnDd_PQ2xU",
+              "type": "string"
+            }
+          ]
+        },
+        "method": "POST",
+        "header": [],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"vote\": 1\n}\n",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        },
+        "url": {
+          "raw": "http://localhost:4000/votes/d5e9f121-773d-40b9-8c70-5fef533d608d",
+          "protocol": "http",
+          "host": [
+            "localhost"
+          ],
+          "port": "4000",
+          "path": [
+            "votes",
+            "d5e9f121-773d-40b9-8c70-5fef533d608d"
+          ]
+        }
+      },
+      "response": []
+    },
+    {
+      "name": "Comments",
+      "id": "c2ae466c-6fe4-4db0-84f9-376194fb11c1",
+      "request": {
+        "auth": {
+          "type": "bearer",
+          "bearer": [
+            {
+              "key": "token",
+              "value": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpZCI6ImEwYzI3ZWVjLThiNGYtNDJlZC05MzY5LTIyZjIxYjk5YmMyYiIsInBob25lIjoiOTk5OTk5OTk5OSIsInJvbGVzIjpbIlVTRVIiLCJNT0RFUkFUT1IiXSwiaWF0IjoxNzY1MDUxNTYxLCJleHAiOjE3Njc2NDM1NjF9._1R7OYbH-WM7lKJxX8A_79FuX56YWR2hrgnDd_PQ2xU",
+              "type": "string"
+            }
+          ]
+        },
+        "method": "POST",
+        "header": [],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"text\": \"I pass this road daily, super risky!\"\n}\n",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        },
+        "url": {
+          "raw": "http://localhost:4000/comments/d5e9f121-773d-40b9-8c70-5fef533d608d",
+          "protocol": "http",
+          "host": [
+            "localhost"
+          ],
+          "port": "4000",
+          "path": [
+            "comments",
+            "d5e9f121-773d-40b9-8c70-5fef533d608d"
+          ]
+        }
+      },
+      "response": []
+    },
+    {
+      "name": "View Comments",
+      "id": "be328844-c0b2-41a2-84af-b395943f611a",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": {
+          "raw": "http://localhost:4000/comments/post/d5e9f121-773d-40b9-8c70-5fef533d608d",
+          "protocol": "http",
+          "host": [
+            "localhost"
+          ],
+          "port": "4000",
+          "path": [
+            "comments",
+            "post",
+            "d5e9f121-773d-40b9-8c70-5fef533d608d"
+          ]
+        }
+      },
+      "response": []
+    },
+    {
+      "name": "Report the Post",
+      "id": "b8f87d21-ba22-4141-bc1d-c133e85ef15b",
+      "request": {
+        "auth": {
+          "type": "bearer",
+          "bearer": [
+            {
+              "key": "token",
+              "value": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpZCI6ImEwYzI3ZWVjLThiNGYtNDJlZC05MzY5LTIyZjIxYjk5YmMyYiIsInBob25lIjoiOTk5OTk5OTk5OSIsInJvbGVzIjpbIlVTRVIiLCJNT0RFUkFUT1IiXSwiaWF0IjoxNzY1MDUxNTYxLCJleHAiOjE3Njc2NDM1NjF9._1R7OYbH-WM7lKJxX8A_79FuX56YWR2hrgnDd_PQ2xU",
+              "type": "string"
+            }
+          ]
+        },
+        "method": "POST",
+        "header": [],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"targetType\": \"post\",\n  \"targetId\": \"d5e9f121-773d-40b9-8c70-5fef533d608d\",\n  \"reasonCode\": \"spam\",\n  \"reasonText\": \"Just testing moderation\"\n}\n",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        },
+        "url": {
+          "raw": "http://localhost:4000/moderation/report",
+          "protocol": "http",
+          "host": [
+            "localhost"
+          ],
+          "port": "4000",
+          "path": [
+            "moderation",
+            "report"
+          ]
+        }
+      },
+      "response": []
+    },
+    {
+      "name": "View Pending Reports",
+      "id": "9a663632-1e80-499a-a04d-89c47eb62696",
+      "request": {
+        "auth": {
+          "type": "bearer",
+          "bearer": [
+            {
+              "key": "token",
+              "value": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpZCI6ImEwYzI3ZWVjLThiNGYtNDJlZC05MzY5LTIyZjIxYjk5YmMyYiIsInBob25lIjoiOTk5OTk5OTk5OSIsInJvbGVzIjpbIlVTRVIiLCJNT0RFUkFUT1IiXSwiaWF0IjoxNzY1MDUxNTYxLCJleHAiOjE3Njc2NDM1NjF9._1R7OYbH-WM7lKJxX8A_79FuX56YWR2hrgnDd_PQ2xU",
+              "type": "string"
+            }
+          ]
+        },
+        "method": "GET",
+        "header": [],
+        "url": {
+          "raw": "http://localhost:4000/moderation/reports",
+          "protocol": "http",
+          "host": [
+            "localhost"
+          ],
+          "port": "4000",
+          "path": [
+            "moderation",
+            "reports"
+          ]
+        }
+      },
+      "response": []
+    },
+    {
+      "name": "Resolve a Report",
+      "id": "9a860947-f261-47cd-bd09-f2871b836cfb",
+      "request": {
+        "auth": {
+          "type": "bearer",
+          "bearer": [
+            {
+              "key": "token",
+              "value": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpZCI6ImEwYzI3ZWVjLThiNGYtNDJlZC05MzY5LTIyZjIxYjk5YmMyYiIsInBob25lIjoiOTk5OTk5OTk5OSIsInJvbGVzIjpbIlVTRVIiLCJNT0RFUkFUT1IiXSwiaWF0IjoxNzY1MDUxNTYxLCJleHAiOjE3Njc2NDM1NjF9._1R7OYbH-WM7lKJxX8A_79FuX56YWR2hrgnDd_PQ2xU",
+              "type": "string"
+            }
+          ]
+        },
+        "method": "POST",
+        "header": [],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"action\": \"remove_post\",\n  \"note\": \"Testing removal\"\n}\n",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        },
+        "url": {
+          "raw": "http://localhost:4000/moderation/reports/fb5174cf-09f9-4dc7-98ae-b8929acd61bd/resolve",
+          "protocol": "http",
+          "host": [
+            "localhost"
+          ],
+          "port": "4000",
+          "path": [
+            "moderation",
+            "reports",
+            "fb5174cf-09f9-4dc7-98ae-b8929acd61bd",
+            "resolve"
+          ]
+        }
+      },
+      "response": []
+    },
+    {
+      "name": "KYC request",
+      "id": "a904d426-1e75-4ece-bee4-178fbbda0df5",
+      "request": {
+        "auth": {
+          "type": "bearer",
+          "bearer": [
+            {
+              "key": "token",
+              "value": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpZCI6ImEwYzI3ZWVjLThiNGYtNDJlZC05MzY5LTIyZjIxYjk5YmMyYiIsInBob25lIjoiOTk5OTk5OTk5OSIsInJvbGVzIjpbIlVTRVIiLCJNT0RFUkFUT1IiXSwiaWF0IjoxNzY1MDUxNTYxLCJleHAiOjE3Njc2NDM1NjF9._1R7OYbH-WM7lKJxX8A_79FuX56YWR2hrgnDd_PQ2xU",
+              "type": "string"
+            }
+          ]
+        },
+        "method": "POST",
+        "header": [],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"docType\": \"aadhaar\",\n  \"docNumber\": \"123412341234\",\n  \"fullName\": \"Shakti Biplab\"\n}\n",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        },
+        "url": {
+          "raw": "http://localhost:4000/users/kyc",
+          "protocol": "http",
+          "host": [
+            "localhost"
+          ],
+          "port": "4000",
+          "path": [
+            "users",
+            "kyc"
+          ]
+        }
+      },
+      "response": []
+    },
+    {
+      "name": "KYC status",
+      "id": "35f912d0-31b3-4cfc-850b-fbd674f943a5",
+      "request": {
+        "auth": {
+          "type": "bearer",
+          "bearer": [
+            {
+              "key": "token",
+              "value": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpZCI6ImEwYzI3ZWVjLThiNGYtNDJlZC05MzY5LTIyZjIxYjk5YmMyYiIsInBob25lIjoiOTk5OTk5OTk5OSIsInJvbGVzIjpbIlVTRVIiLCJNT0RFUkFUT1IiXSwiaWF0IjoxNzY1MDUxNTYxLCJleHAiOjE3Njc2NDM1NjF9._1R7OYbH-WM7lKJxX8A_79FuX56YWR2hrgnDd_PQ2xU",
+              "type": "string"
+            }
+          ]
+        },
+        "method": "GET",
+        "header": [],
+        "url": {
+          "raw": "http://localhost:4000/users/kyc",
+          "protocol": "http",
+          "host": [
+            "localhost"
+          ],
+          "port": "4000",
+          "path": [
+            "users",
+            "kyc"
+          ]
+        }
+      },
+      "response": []
+    },
+    {
+      "name": "Follow A User",
+      "id": "5bd3738c-d703-41ec-a53b-2fb1ce3107df",
+      "request": {
+        "auth": {
+          "type": "bearer",
+          "bearer": [
+            {
+              "key": "token",
+              "value": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpZCI6IjRlOTFiODFlLWEyODItNDZkYS1hNGU0LWU3ZWVhYjUwMzI0OCIsInBob25lIjoiODg4ODg4ODg4OCIsInJvbGVzIjpbIlVTRVIiLCJNT0RFUkFUT1IiLCJTVVBQT1JUIiwiR09WVCIsIkFETUlOIl0sImlhdCI6MTc2NTEzMTQxMiwiZXhwIjoxNzY3NzIzNDEyfQ.9Ahv1TIkrfVzLllokSI6Xg-Xs8UzasRmwI2S6Hxypng",
+              "type": "string"
+            }
+          ]
+        },
+        "method": "POST",
+        "header": [],
+        "url": {
+          "raw": "http://localhost:4000/follow/a0c27eec-8b4f-42ed-9369-22f21b99bc2b",
+          "protocol": "http",
+          "host": [
+            "localhost"
+          ],
+          "port": "4000",
+          "path": [
+            "follow",
+            "a0c27eec-8b4f-42ed-9369-22f21b99bc2b"
+          ]
+        }
+      },
+      "response": []
+    },
+    {
+      "name": "See my Followers",
+      "id": "e1bb23b8-fb0f-4cf1-9896-1bca1dd96f4d",
+      "request": {
+        "auth": {
+          "type": "bearer",
+          "bearer": [
+            {
+              "key": "token",
+              "value": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpZCI6IjRlOTFiODFlLWEyODItNDZkYS1hNGU0LWU3ZWVhYjUwMzI0OCIsInBob25lIjoiODg4ODg4ODg4OCIsInJvbGVzIjpbIlVTRVIiXSwiaWF0IjoxNzY1MTI1MjA3LCJleHAiOjE3Njc3MTcyMDd9.xcj7vEZAxWkjN1x1jfq3NrpCLlFZdhuTlKoG09qWlLQ",
+              "type": "string"
+            }
+          ]
+        },
+        "method": "GET",
+        "header": [],
+        "url": {
+          "raw": "http://localhost:4000/follow/followers/me",
+          "protocol": "http",
+          "host": [
+            "localhost"
+          ],
+          "port": "4000",
+          "path": [
+            "follow",
+            "followers",
+            "me"
+          ]
+        }
+      },
+      "response": []
+    },
+    {
+      "name": "See Whom I Follow",
+      "id": "355821b3-02ba-4cd1-8ca8-5f85c9241df7",
+      "request": {
+        "auth": {
+          "type": "bearer",
+          "bearer": [
+            {
+              "key": "token",
+              "value": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpZCI6ImEwYzI3ZWVjLThiNGYtNDJlZC05MzY5LTIyZjIxYjk5YmMyYiIsInBob25lIjoiOTk5OTk5OTk5OSIsInJvbGVzIjpbIlVTRVIiLCJNT0RFUkFUT1IiXSwiaWF0IjoxNzY1MDUxNTYxLCJleHAiOjE3Njc2NDM1NjF9._1R7OYbH-WM7lKJxX8A_79FuX56YWR2hrgnDd_PQ2xU",
+              "type": "string"
+            }
+          ]
+        },
+        "method": "GET",
+        "header": [],
+        "url": {
+          "raw": "http://localhost:4000/follow/following/me",
+          "protocol": "http",
+          "host": [
+            "localhost"
+          ],
+          "port": "4000",
+          "path": [
+            "follow",
+            "following",
+            "me"
+          ]
+        }
+      },
+      "response": []
+    },
+    {
+      "name": "List Notifications",
+      "id": "d16acc7a-dec7-4664-938a-01f41a67880a",
+      "request": {
+        "auth": {
+          "type": "bearer",
+          "bearer": [
+            {
+              "key": "token",
+              "value": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpZCI6IjRlOTFiODFlLWEyODItNDZkYS1hNGU0LWU3ZWVhYjUwMzI0OCIsInBob25lIjoiODg4ODg4ODg4OCIsInJvbGVzIjpbIlVTRVIiXSwiaWF0IjoxNzY1MTI1MjA3LCJleHAiOjE3Njc3MTcyMDd9.xcj7vEZAxWkjN1x1jfq3NrpCLlFZdhuTlKoG09qWlLQ",
+              "type": "string"
+            }
+          ]
+        },
+        "method": "GET",
+        "header": [],
+        "url": {
+          "raw": "http://localhost:4000/notifications",
+          "protocol": "http",
+          "host": [
+            "localhost"
+          ],
+          "port": "4000",
+          "path": [
+            "notifications"
+          ]
+        }
+      },
+      "response": []
+    },
+    {
+      "name": "Notification Count",
+      "id": "e58dc379-8c33-4384-91bd-3c8d5583ecc3",
+      "protocolProfileBehavior": {
+        "disableBodyPruning": true
+      },
+      "request": {
+        "auth": {
+          "type": "bearer",
+          "bearer": [
+            {
+              "key": "token",
+              "value": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpZCI6IjRlOTFiODFlLWEyODItNDZkYS1hNGU0LWU3ZWVhYjUwMzI0OCIsInBob25lIjoiODg4ODg4ODg4OCIsInJvbGVzIjpbIlVTRVIiXSwiaWF0IjoxNzY1MTI1MjA3LCJleHAiOjE3Njc3MTcyMDd9.xcj7vEZAxWkjN1x1jfq3NrpCLlFZdhuTlKoG09qWlLQ",
+              "type": "string"
+            }
+          ]
+        },
+        "method": "GET",
+        "header": [],
+        "body": {
+          "mode": "raw",
+          "raw": ""
+        },
+        "url": {
+          "raw": "http://localhost:4000/notifications/count",
+          "protocol": "http",
+          "host": [
+            "localhost"
+          ],
+          "port": "4000",
+          "path": [
+            "notifications",
+            "count"
+          ]
+        }
+      },
+      "response": []
+    },
+    {
+      "name": "Mark Notifications Read",
+      "id": "aaf7af62-0b14-4943-8217-0863e69d2db0",
+      "request": {
+        "auth": {
+          "type": "bearer",
+          "bearer": [
+            {
+              "key": "token",
+              "value": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpZCI6ImEwYzI3ZWVjLThiNGYtNDJlZC05MzY5LTIyZjIxYjk5YmMyYiIsInBob25lIjoiOTk5OTk5OTk5OSIsInJvbGVzIjpbIlVTRVIiLCJNT0RFUkFUT1IiXSwiaWF0IjoxNzY1MDUxNTYxLCJleHAiOjE3Njc2NDM1NjF9._1R7OYbH-WM7lKJxX8A_79FuX56YWR2hrgnDd_PQ2xU",
+              "type": "string"
+            }
+          ]
+        },
+        "method": "POST",
+        "header": [],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"ids\": [\"\"]\n}\n",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        },
+        "url": {
+          "raw": "http://localhost:4000/notifications/mark-read",
+          "protocol": "http",
+          "host": [
+            "localhost"
+          ],
+          "port": "4000",
+          "path": [
+            "notifications",
+            "mark-read"
+          ]
+        }
+      },
+      "response": []
+    },
+    {
+      "name": "Update Profile",
+      "id": "02e1260c-8b0d-4cb5-9c2b-4cb9b4cfe51d",
+      "request": {
+        "auth": {
+          "type": "bearer",
+          "bearer": [
+            {
+              "key": "token",
+              "value": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpZCI6ImEwYzI3ZWVjLThiNGYtNDJlZC05MzY5LTIyZjIxYjk5YmMyYiIsInBob25lIjoiOTk5OTk5OTk5OSIsInJvbGVzIjpbIlVTRVIiLCJNT0RFUkFUT1IiXSwiaWF0IjoxNzY1MDUxNTYxLCJleHAiOjE3Njc2NDM1NjF9._1R7OYbH-WM7lKJxX8A_79FuX56YWR2hrgnDd_PQ2xU",
+              "type": "string"
+            }
+          ]
+        },
+        "method": "PATCH",
+        "header": [],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"displayName\": \"Shakti\",\n  \"username\": \"shakti_01\",\n  \"bio\": \"Fixing India\",\n  \"avatarPath\": \"/files/avatar123.png\",\n  \"profileVisibility\": \"public\",\n  \"defaultAnonymous\": true\n}\n",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        },
+        "url": {
+          "raw": "http://localhost:4000/users/me",
+          "protocol": "http",
+          "host": [
+            "localhost"
+          ],
+          "port": "4000",
+          "path": [
+            "users",
+            "me"
+          ]
+        }
+      },
+      "response": []
+    },
+    {
+      "name": "Check Username",
+      "id": "db666911-c983-436c-a236-048ee9e756f9",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": {
+          "raw": "http://localhost:4000/users/check-username?username=shakti_01",
+          "protocol": "http",
+          "host": [
+            "localhost"
+          ],
+          "port": "4000",
+          "path": [
+            "users",
+            "check-username"
+          ],
+          "query": [
+            {
+              "key": "username",
+              "value": "shakti_01"
+            }
+          ]
+        }
+      },
+      "response": []
+    },
+    {
+      "name": "Get User Profile",
+      "id": "0e99d08d-fc41-4e22-8c44-da3e719b7a68",
+      "request": {
+        "auth": {
+          "type": "bearer",
+          "bearer": [
+            {
+              "key": "token",
+              "value": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpZCI6ImEwYzI3ZWVjLThiNGYtNDJlZC05MzY5LTIyZjIxYjk5YmMyYiIsInBob25lIjoiOTk5OTk5OTk5OSIsInJvbGVzIjpbIlVTRVIiLCJNT0RFUkFUT1IiXSwiaWF0IjoxNzY1MDUxNTYxLCJleHAiOjE3Njc2NDM1NjF9._1R7OYbH-WM7lKJxX8A_79FuX56YWR2hrgnDd_PQ2xU",
+              "type": "string"
+            }
+          ]
+        },
+        "method": "GET",
+        "header": [],
+        "url": {
+          "raw": "http://localhost:4000/users/a0c27eec-8b4f-42ed-9369-22f21b99bc2b",
+          "protocol": "http",
+          "host": [
+            "localhost"
+          ],
+          "port": "4000",
+          "path": [
+            "users",
+            "a0c27eec-8b4f-42ed-9369-22f21b99bc2b"
+          ]
+        }
+      },
+      "response": []
+    },
+    {
+      "name": "Disable My Account",
+      "id": "19683d4b-9883-43c3-af52-c503b9fa9e88",
+      "request": {
+        "auth": {
+          "type": "bearer",
+          "bearer": [
+            {
+              "key": "token",
+              "value": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpZCI6ImEwYzI3ZWVjLThiNGYtNDJlZC05MzY5LTIyZjIxYjk5YmMyYiIsInBob25lIjoiOTk5OTk5OTk5OSIsInJvbGVzIjpbIlVTRVIiLCJNT0RFUkFUT1IiXSwiaWF0IjoxNzY1MDUxNTYxLCJleHAiOjE3Njc2NDM1NjF9._1R7OYbH-WM7lKJxX8A_79FuX56YWR2hrgnDd_PQ2xU",
+              "type": "string"
+            }
+          ]
+        },
+        "method": "POST",
+        "header": [],
+        "url": {
+          "raw": "http://localhost:4000/users/me/disable",
+          "protocol": "http",
+          "host": [
+            "localhost"
+          ],
+          "port": "4000",
+          "path": [
+            "users",
+            "me",
+            "disable"
+          ]
+        }
+      },
+      "response": []
+    },
+    {
+      "name": "Enable My Account",
+      "id": "5479cb2e-401e-47a1-b28c-fe98977bcfdd",
+      "request": {
+        "method": "POST",
+        "header": [],
+        "body": {
+          "mode": "raw",
+          "raw": "{ \"phone\": \"9999999999\" }\n",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        },
+        "url": {
+          "raw": "http://localhost:4000/auth/enable-request-otp",
+          "protocol": "http",
+          "host": [
+            "localhost"
+          ],
+          "port": "4000",
+          "path": [
+            "auth",
+            "enable-request-otp"
+          ]
+        }
+      },
+      "response": []
+    },
+    {
+      "name": "Enable Verify",
+      "id": "84772d94-2768-4262-9212-a478fa78c325",
+      "request": {
+        "method": "POST",
+        "header": [],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"phone\": \"9999999999\",\n  \"otp\": \"585756\"\n}\n",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        },
+        "url": {
+          "raw": "http://localhost:4000/auth/enable-verify",
+          "protocol": "http",
+          "host": [
+            "localhost"
+          ],
+          "port": "4000",
+          "path": [
+            "auth",
+            "enable-verify"
+          ]
+        }
+      },
+      "response": []
+    },
+    {
+      "name": "Delete Account Request",
+      "id": "984f62a2-66fa-4c8d-a225-eb8c4d6bd73e",
+      "request": {
+        "auth": {
+          "type": "bearer",
+          "bearer": [
+            {
+              "key": "token",
+              "value": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpZCI6ImEwYzI3ZWVjLThiNGYtNDJlZC05MzY5LTIyZjIxYjk5YmMyYiIsInBob25lIjoiOTk5OTk5OTk5OSIsInJvbGVzIjpbIlVTRVIiLCJNT0RFUkFUT1IiXSwiaWF0IjoxNzY1MDUxNTYxLCJleHAiOjE3Njc2NDM1NjF9._1R7OYbH-WM7lKJxX8A_79FuX56YWR2hrgnDd_PQ2xU",
+              "type": "string"
+            }
+          ]
+        },
+        "method": "POST",
+        "header": [],
+        "body": {
+          "mode": "raw",
+          "raw": ""
+        },
+        "url": {
+          "raw": "http://localhost:4000/users/me/delete-request",
+          "protocol": "http",
+          "host": [
+            "localhost"
+          ],
+          "port": "4000",
+          "path": [
+            "users",
+            "me",
+            "delete-request"
+          ]
+        }
+      },
+      "response": []
+    },
+    {
+      "name": "Block User",
+      "id": "b91818b7-51a8-47dc-8bc2-7f15dcf6d99e",
+      "request": {
+        "auth": {
+          "type": "bearer",
+          "bearer": [
+            {
+              "key": "token",
+              "value": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpZCI6IjRlOTFiODFlLWEyODItNDZkYS1hNGU0LWU3ZWVhYjUwMzI0OCIsInBob25lIjoiODg4ODg4ODg4OCIsInJvbGVzIjpbIlVTRVIiXSwiaWF0IjoxNzY1MTI1MjA3LCJleHAiOjE3Njc3MTcyMDd9.xcj7vEZAxWkjN1x1jfq3NrpCLlFZdhuTlKoG09qWlLQ",
+              "type": "string"
+            }
+          ]
+        },
+        "method": "POST",
+        "header": [],
+        "body": {
+          "mode": "raw",
+          "raw": ""
+        },
+        "url": {
+          "raw": "http://localhost:4000/users/block/a0c27eec-8b4f-42ed-9369-22f21b99bc2b",
+          "protocol": "http",
+          "host": [
+            "localhost"
+          ],
+          "port": "4000",
+          "path": [
+            "users",
+            "block",
+            "a0c27eec-8b4f-42ed-9369-22f21b99bc2b"
+          ]
+        }
+      },
+      "response": []
+    },
+    {
+      "name": "Unblock User",
+      "id": "af8c5c29-8fe3-4605-a092-3f22a26d2bd7",
+      "request": {
+        "auth": {
+          "type": "bearer",
+          "bearer": [
+            {
+              "key": "token",
+              "value": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpZCI6IjRlOTFiODFlLWEyODItNDZkYS1hNGU0LWU3ZWVhYjUwMzI0OCIsInBob25lIjoiODg4ODg4ODg4OCIsInJvbGVzIjpbIlVTRVIiXSwiaWF0IjoxNzY1MTI1MjA3LCJleHAiOjE3Njc3MTcyMDd9.xcj7vEZAxWkjN1x1jfq3NrpCLlFZdhuTlKoG09qWlLQ",
+              "type": "string"
+            }
+          ]
+        },
+        "method": "DELETE",
+        "header": [],
+        "url": {
+          "raw": "http://localhost:4000/users/block/a0c27eec-8b4f-42ed-9369-22f21b99bc2b",
+          "protocol": "http",
+          "host": [
+            "localhost"
+          ],
+          "port": "4000",
+          "path": [
+            "users",
+            "block",
+            "a0c27eec-8b4f-42ed-9369-22f21b99bc2b"
+          ]
+        }
+      },
+      "response": []
+    },
+    {
+      "name": "List Blocked Users",
+      "id": "5ea04be0-618c-4e42-a887-4e902e4d6e78",
+      "request": {
+        "auth": {
+          "type": "bearer",
+          "bearer": [
+            {
+              "key": "token",
+              "value": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpZCI6IjRlOTFiODFlLWEyODItNDZkYS1hNGU0LWU3ZWVhYjUwMzI0OCIsInBob25lIjoiODg4ODg4ODg4OCIsInJvbGVzIjpbIlVTRVIiXSwiaWF0IjoxNzY1MTI1MjA3LCJleHAiOjE3Njc3MTcyMDd9.xcj7vEZAxWkjN1x1jfq3NrpCLlFZdhuTlKoG09qWlLQ",
+              "type": "string"
+            }
+          ]
+        },
+        "method": "GET",
+        "header": [],
+        "url": {
+          "raw": "http://localhost:4000/users/blocked",
+          "protocol": "http",
+          "host": [
+            "localhost"
+          ],
+          "port": "4000",
+          "path": [
+            "users",
+            "blocked"
+          ]
+        }
+      },
+      "response": []
+    },
+    {
+      "name": "Upload Public Key",
+      "id": "33bd9240-0501-4f92-ba2e-7534130311db",
+      "request": {
+        "auth": {
+          "type": "bearer",
+          "bearer": [
+            {
+              "key": "token",
+              "value": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpZCI6IjRlOTFiODFlLWEyODItNDZkYS1hNGU0LWU3ZWVhYjUwMzI0OCIsInBob25lIjoiODg4ODg4ODg4OCIsInJvbGVzIjpbIlVTRVIiXSwiaWF0IjoxNzY1MTI1MjA3LCJleHAiOjE3Njc3MTcyMDd9.xcj7vEZAxWkjN1x1jfq3NrpCLlFZdhuTlKoG09qWlLQ",
+              "type": "string"
+            }
+          ]
+        },
+        "method": "POST",
+        "header": [],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"publicKey\": \"BASE64_OR_PEM\",\n  \"algorithm\": \"x25519\",\n  \"deviceId\": \"android-01\"\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        },
+        "url": {
+          "raw": "http://localhost:4000/users/keys",
+          "protocol": "http",
+          "host": [
+            "localhost"
+          ],
+          "port": "4000",
+          "path": [
+            "users",
+            "keys"
+          ]
+        }
+      },
+      "response": []
+    },
+    {
+      "name": "Get My Keys",
+      "id": "7ee738bb-ac3f-4aa9-904c-4b7ac7aff660",
+      "request": {
+        "auth": {
+          "type": "bearer",
+          "bearer": [
+            {
+              "key": "token",
+              "value": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpZCI6IjRlOTFiODFlLWEyODItNDZkYS1hNGU0LWU3ZWVhYjUwMzI0OCIsInBob25lIjoiODg4ODg4ODg4OCIsInJvbGVzIjpbIlVTRVIiXSwiaWF0IjoxNzY1MTI1MjA3LCJleHAiOjE3Njc3MTcyMDd9.xcj7vEZAxWkjN1x1jfq3NrpCLlFZdhuTlKoG09qWlLQ",
+              "type": "string"
+            }
+          ]
+        },
+        "method": "GET",
+        "header": [],
+        "url": {
+          "raw": "http://localhost:4000/users/keys/me",
+          "protocol": "http",
+          "host": [
+            "localhost"
+          ],
+          "port": "4000",
+          "path": [
+            "users",
+            "keys",
+            "me"
+          ]
+        }
+      },
+      "response": []
+    },
+    {
+      "name": "Get User Keys",
+      "id": "45923caa-5062-4712-9caa-9850c91a9640",
+      "protocolProfileBehavior": {
+        "disableBodyPruning": true
+      },
+      "request": {
+        "method": "GET",
+        "header": [],
+        "body": {
+          "mode": "raw",
+          "raw": ""
+        },
+        "url": {
+          "raw": "http://localhost:4000/users/keys/4e91b81e-a282-46da-a4e4-e7eeab503248",
+          "protocol": "http",
+          "host": [
+            "localhost"
+          ],
+          "port": "4000",
+          "path": [
+            "users",
+            "keys",
+            "4e91b81e-a282-46da-a4e4-e7eeab503248"
+          ]
+        }
+      },
+      "response": []
+    },
+    {
+      "name": "Create Conversation",
+      "id": "458398f6-6969-484b-ab0d-7c9219435ac5",
+      "request": {
+        "auth": {
+          "type": "bearer",
+          "bearer": [
+            {
+              "key": "token",
+              "value": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpZCI6IjRlOTFiODFlLWEyODItNDZkYS1hNGU0LWU3ZWVhYjUwMzI0OCIsInBob25lIjoiODg4ODg4ODg4OCIsInJvbGVzIjpbIlVTRVIiXSwiaWF0IjoxNzY1MTI1MjA3LCJleHAiOjE3Njc3MTcyMDd9.xcj7vEZAxWkjN1x1jfq3NrpCLlFZdhuTlKoG09qWlLQ",
+              "type": "string"
+            }
+          ]
+        },
+        "method": "POST",
+        "header": [],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"userId\": \"a0c27eec-8b4f-42ed-9369-22f21b99bc2b\"\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        },
+        "url": {
+          "raw": "http://localhost:4000/chat/conversations",
+          "protocol": "http",
+          "host": [
+            "localhost"
+          ],
+          "port": "4000",
+          "path": [
+            "chat",
+            "conversations"
+          ]
+        }
+      },
+      "response": []
+    },
+    {
+      "name": "List Conversations",
+      "id": "cfe56ee5-bc1d-4f7d-a4d1-534d46add5a2",
+      "request": {
+        "auth": {
+          "type": "bearer",
+          "bearer": [
+            {
+              "key": "token",
+              "value": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpZCI6IjRlOTFiODFlLWEyODItNDZkYS1hNGU0LWU3ZWVhYjUwMzI0OCIsInBob25lIjoiODg4ODg4ODg4OCIsInJvbGVzIjpbIlVTRVIiXSwiaWF0IjoxNzY1MTI1MjA3LCJleHAiOjE3Njc3MTcyMDd9.xcj7vEZAxWkjN1x1jfq3NrpCLlFZdhuTlKoG09qWlLQ",
+              "type": "string"
+            }
+          ]
+        },
+        "method": "GET",
+        "header": [],
+        "url": {
+          "raw": "http://localhost:4000/chat/conversations",
+          "protocol": "http",
+          "host": [
+            "localhost"
+          ],
+          "port": "4000",
+          "path": [
+            "chat",
+            "conversations"
+          ]
+        }
+      },
+      "response": []
+    },
+    {
+      "name": "List Messages",
+      "id": "d10f7b76-70bc-4af2-ac3e-7b21a08caaa6",
+      "request": {
+        "auth": {
+          "type": "bearer",
+          "bearer": [
+            {
+              "key": "token",
+              "value": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpZCI6IjRlOTFiODFlLWEyODItNDZkYS1hNGU0LWU3ZWVhYjUwMzI0OCIsInBob25lIjoiODg4ODg4ODg4OCIsInJvbGVzIjpbIlVTRVIiXSwiaWF0IjoxNzY1MTI1MjA3LCJleHAiOjE3Njc3MTcyMDd9.xcj7vEZAxWkjN1x1jfq3NrpCLlFZdhuTlKoG09qWlLQ",
+              "type": "string"
+            }
+          ]
+        },
+        "method": "GET",
+        "header": [],
+        "url": {
+          "raw": "http://localhost:4000/chat/conversations/77848c42-95c1-406c-8e38-6c76971fc0d6/messages",
+          "protocol": "http",
+          "host": [
+            "localhost"
+          ],
+          "port": "4000",
+          "path": [
+            "chat",
+            "conversations",
+            "77848c42-95c1-406c-8e38-6c76971fc0d6",
+            "messages"
+          ]
+        }
+      },
+      "response": []
+    },
+    {
+      "name": "Send Message",
+      "id": "94527da5-955b-46bc-9cc7-5a39254cdf6a",
+      "request": {
+        "auth": {
+          "type": "bearer",
+          "bearer": [
+            {
+              "key": "token",
+              "value": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpZCI6IjRlOTFiODFlLWEyODItNDZkYS1hNGU0LWU3ZWVhYjUwMzI0OCIsInBob25lIjoiODg4ODg4ODg4OCIsInJvbGVzIjpbIlVTRVIiXSwiaWF0IjoxNzY1MTI1MjA3LCJleHAiOjE3Njc3MTcyMDd9.xcj7vEZAxWkjN1x1jfq3NrpCLlFZdhuTlKoG09qWlLQ",
+              "type": "string"
+            }
+          ]
+        },
+        "method": "POST",
+        "header": [],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"type\": \"image\",\n  \"ciphertext\": \"ENCRYPTED_META_JSON\",\n  \"mediaUrl\": \"/files/enc_123.bin\",\n  \"mediaMimeType\": \"application/octet-stream\",\n  \"mediaSizeBytes\": 234567\n}\n",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        },
+        "url": {
+          "raw": "http://localhost:4000/chat/conversations/77848c42-95c1-406c-8e38-6c76971fc0d6/messages",
+          "protocol": "http",
+          "host": [
+            "localhost"
+          ],
+          "port": "4000",
+          "path": [
+            "chat",
+            "conversations",
+            "77848c42-95c1-406c-8e38-6c76971fc0d6",
+            "messages"
+          ]
+        }
+      },
+      "response": []
+    },
+    {
+      "name": "Upload File",
+      "id": "888cf7ee-610a-4052-9622-54e97e9dab37",
+      "request": {
+        "auth": {
+          "type": "bearer",
+          "bearer": [
+            {
+              "key": "token",
+              "value": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpZCI6IjRlOTFiODFlLWEyODItNDZkYS1hNGU0LWU3ZWVhYjUwMzI0OCIsInBob25lIjoiODg4ODg4ODg4OCIsInJvbGVzIjpbIlVTRVIiXSwiaWF0IjoxNzY1MTI1MjA3LCJleHAiOjE3Njc3MTcyMDd9.xcj7vEZAxWkjN1x1jfq3NrpCLlFZdhuTlKoG09qWlLQ",
+              "type": "string"
+            }
+          ]
+        },
+        "method": "POST",
+        "header": [],
+        "body": {
+          "mode": "formdata",
+          "formdata": [
+            {
+              "key": "file",
+              "type": "file",
+              "src": "postman-cloud:///1f09a522-62a2-4f60-a612-7cf7e0be0421"
+            }
+          ]
+        },
+        "url": {
+          "raw": "http://localhost:4000/storage/upload",
+          "protocol": "http",
+          "host": [
+            "localhost"
+          ],
+          "port": "4000",
+          "path": [
+            "storage",
+            "upload"
+          ]
+        }
+      },
+      "response": []
+    },
+    {
+      "name": "Get File",
+      "id": "34e7fec1-c5b2-4270-9177-3a77aec1c572",
+      "protocolProfileBehavior": {
+        "disableBodyPruning": true
+      },
+      "request": {
+        "method": "GET",
+        "header": [],
+        "body": {
+          "mode": "formdata",
+          "formdata": []
+        },
+        "url": {
+          "raw": "http://localhost:4000/files/1765127392869-899130489.pdf",
+          "protocol": "http",
+          "host": [
+            "localhost"
+          ],
+          "port": "4000",
+          "path": [
+            "files",
+            "1765127392869-899130489.pdf"
+          ]
+        }
+      },
+      "response": []
+    },
+    {
+      "name": "Govt List Posts",
+      "id": "34c74db8-dac7-4a39-b6f7-c2f69f6d5a44",
+      "protocolProfileBehavior": {
+        "disableBodyPruning": true
+      },
+      "request": {
+        "auth": {
+          "type": "bearer",
+          "bearer": [
+            {
+              "key": "token",
+              "value": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpZCI6IjRlOTFiODFlLWEyODItNDZkYS1hNGU0LWU3ZWVhYjUwMzI0OCIsInBob25lIjoiODg4ODg4ODg4OCIsInJvbGVzIjpbIlVTRVIiLCJNT0RFUkFUT1IiLCJTVVBQT1JUIiwiR09WVCIsIkFETUlOIl0sImlhdCI6MTc2NTEzMTQxMiwiZXhwIjoxNzY3NzIzNDEyfQ.9Ahv1TIkrfVzLllokSI6Xg-Xs8UzasRmwI2S6Hxypng",
+              "type": "string"
+            }
+          ]
+        },
+        "method": "GET",
+        "header": [],
+        "body": {
+          "mode": "formdata",
+          "formdata": []
+        },
+        "url": {
+          "raw": "http://localhost:4000/govt/posts",
+          "protocol": "http",
+          "host": [
+            "localhost"
+          ],
+          "port": "4000",
+          "path": [
+            "govt",
+            "posts"
+          ]
+        }
+      },
+      "response": []
+    },
+    {
+      "name": "Govt Update Post Status",
+      "id": "a56f4070-aecc-47c4-a745-f3401a4ca50a",
+      "request": {
+        "auth": {
+          "type": "bearer",
+          "bearer": [
+            {
+              "key": "token",
+              "value": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpZCI6IjRlOTFiODFlLWEyODItNDZkYS1hNGU0LWU3ZWVhYjUwMzI0OCIsInBob25lIjoiODg4ODg4ODg4OCIsInJvbGVzIjpbIlVTRVIiLCJNT0RFUkFUT1IiLCJTVVBQT1JUIiwiR09WVCIsIkFETUlOIl0sImlhdCI6MTc2NTEzMTQxMiwiZXhwIjoxNzY3NzIzNDEyfQ.9Ahv1TIkrfVzLllokSI6Xg-Xs8UzasRmwI2S6Hxypng",
+              "type": "string"
+            }
+          ]
+        },
+        "method": "POST",
+        "header": [],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"govtStatus\": \"in_progress\",\n  \"govtNote\": \"Work order issued.\"\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        },
+        "url": {
+          "raw": "http://localhost:4000/govt/posts/2d1061e3-01fb-4ba2-8ba7-b99c585ac934/status",
+          "protocol": "http",
+          "host": [
+            "localhost"
+          ],
+          "port": "4000",
+          "path": [
+            "govt",
+            "posts",
+            "2d1061e3-01fb-4ba2-8ba7-b99c585ac934",
+            "status"
+          ]
+        }
+      },
+      "response": []
+    },
+    {
+      "name": "Admin List Users",
+      "id": "e9463f6a-a3c6-4b92-adf2-f9c0d04a88a6",
+      "protocolProfileBehavior": {
+        "disableBodyPruning": true
+      },
+      "request": {
+        "auth": {
+          "type": "bearer",
+          "bearer": [
+            {
+              "key": "token",
+              "value": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpZCI6IjRlOTFiODFlLWEyODItNDZkYS1hNGU0LWU3ZWVhYjUwMzI0OCIsInBob25lIjoiODg4ODg4ODg4OCIsInJvbGVzIjpbIlVTRVIiLCJNT0RFUkFUT1IiLCJTVVBQT1JUIiwiR09WVCIsIkFETUlOIl0sImlhdCI6MTc2NTEzMTQxMiwiZXhwIjoxNzY3NzIzNDEyfQ.9Ahv1TIkrfVzLllokSI6Xg-Xs8UzasRmwI2S6Hxypng",
+              "type": "string"
+            }
+          ]
+        },
+        "method": "GET",
+        "header": [],
+        "body": {
+          "mode": "formdata",
+          "formdata": []
+        },
+        "url": {
+          "raw": "http://localhost:4000/admin/users",
+          "protocol": "http",
+          "host": [
+            "localhost"
+          ],
+          "port": "4000",
+          "path": [
+            "admin",
+            "users"
+          ]
+        }
+      },
+      "response": []
+    },
+    {
+      "name": "Admin Set Role",
+      "id": "511c33bc-7e37-4cf3-84a9-4c0513e599f3",
+      "request": {
+        "auth": {
+          "type": "bearer",
+          "bearer": [
+            {
+              "key": "token",
+              "value": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpZCI6IjRlOTFiODFlLWEyODItNDZkYS1hNGU0LWU3ZWVhYjUwMzI0OCIsInBob25lIjoiODg4ODg4ODg4OCIsInJvbGVzIjpbIlVTRVIiLCJNT0RFUkFUT1IiLCJTVVBQT1JUIiwiR09WVCIsIkFETUlOIl0sImlhdCI6MTc2NTEzMTQxMiwiZXhwIjoxNzY3NzIzNDEyfQ.9Ahv1TIkrfVzLllokSI6Xg-Xs8UzasRmwI2S6Hxypng",
+              "type": "string"
+            }
+          ]
+        },
+        "method": "POST",
+        "header": [],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"role\": \"moderator\"\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        },
+        "url": {
+          "raw": "localhost:4000/admin/users/a0c27eec-8b4f-42ed-9369-22f21b99bc2b/role",
+          "host": [
+            "localhost"
+          ],
+          "port": "4000",
+          "path": [
+            "admin",
+            "users",
+            "a0c27eec-8b4f-42ed-9369-22f21b99bc2b",
+            "role"
+          ]
+        }
+      },
+      "response": []
+    },
+    {
+      "name": "Admin Set Status",
+      "id": "b8cc3ab8-7928-4467-9653-5816f41b6d59",
+      "request": {
+        "auth": {
+          "type": "bearer",
+          "bearer": [
+            {
+              "key": "token",
+              "value": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpZCI6IjRlOTFiODFlLWEyODItNDZkYS1hNGU0LWU3ZWVhYjUwMzI0OCIsInBob25lIjoiODg4ODg4ODg4OCIsInJvbGVzIjpbIlVTRVIiLCJNT0RFUkFUT1IiLCJTVVBQT1JUIiwiR09WVCIsIkFETUlOIl0sImlhdCI6MTc2NTEzMTQxMiwiZXhwIjoxNzY3NzIzNDEyfQ.9Ahv1TIkrfVzLllokSI6Xg-Xs8UzasRmwI2S6Hxypng",
+              "type": "string"
+            }
+          ]
+        },
+        "method": "POST",
+        "header": [],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"status\": \"banned\"\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        },
+        "url": {
+          "raw": "localhost:4000/admin/users/a0c27eec-8b4f-42ed-9369-22f21b99bc2b/status",
+          "host": [
+            "localhost"
+          ],
+          "port": "4000",
+          "path": [
+            "admin",
+            "users",
+            "a0c27eec-8b4f-42ed-9369-22f21b99bc2b",
+            "status"
+          ]
+        }
+      },
+      "response": []
+    },
+    {
+      "name": "Create Ticket",
+      "id": "b51bcd3f-0150-432f-8689-ba5d27cd502f",
+      "request": {
+        "auth": {
+          "type": "bearer",
+          "bearer": [
+            {
+              "key": "token",
+              "value": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpZCI6IjRlOTFiODFlLWEyODItNDZkYS1hNGU0LWU3ZWVhYjUwMzI0OCIsInBob25lIjoiODg4ODg4ODg4OCIsInJvbGVzIjpbIlVTRVIiLCJNT0RFUkFUT1IiLCJTVVBQT1JUIiwiR09WVCIsIkFETUlOIl0sImlhdCI6MTc2NTEzMTQxMiwiZXhwIjoxNzY3NzIzNDEyfQ.9Ahv1TIkrfVzLllokSI6Xg-Xs8UzasRmwI2S6Hxypng",
+              "type": "string"
+            }
+          ]
+        },
+        "method": "POST",
+        "header": [],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"subject\": \"Issue with KYC\",\n  \"category\": \"kyc\",\n  \"message\": \"My KYC is stuck.\"\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        },
+        "url": {
+          "raw": "localhost:4000/support/tickets",
+          "host": [
+            "localhost"
+          ],
+          "port": "4000",
+          "path": [
+            "support",
+            "tickets"
+          ]
+        }
+      },
+      "response": []
+    },
+    {
+      "name": "My Tickets",
+      "id": "3c98d99b-a8f7-45ce-b20c-d82596866601",
+      "request": {
+        "auth": {
+          "type": "bearer",
+          "bearer": [
+            {
+              "key": "token",
+              "value": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpZCI6IjRlOTFiODFlLWEyODItNDZkYS1hNGU0LWU3ZWVhYjUwMzI0OCIsInBob25lIjoiODg4ODg4ODg4OCIsInJvbGVzIjpbIlVTRVIiLCJNT0RFUkFUT1IiLCJTVVBQT1JUIiwiR09WVCIsIkFETUlOIl0sImlhdCI6MTc2NTEzMTQxMiwiZXhwIjoxNzY3NzIzNDEyfQ.9Ahv1TIkrfVzLllokSI6Xg-Xs8UzasRmwI2S6Hxypng",
+              "type": "string"
+            }
+          ]
+        },
+        "method": "GET",
+        "header": [],
+        "url": {
+          "raw": "localhost:4000/support/tickets",
+          "host": [
+            "localhost"
+          ],
+          "port": "4000",
+          "path": [
+            "support",
+            "tickets"
+          ]
+        }
+      },
+      "response": []
+    },
+    {
+      "name": "View Ticket",
+      "id": "875a133b-10be-4d5c-9202-0766344ea145",
+      "request": {
+        "auth": {
+          "type": "bearer",
+          "bearer": [
+            {
+              "key": "token",
+              "value": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpZCI6IjRlOTFiODFlLWEyODItNDZkYS1hNGU0LWU3ZWVhYjUwMzI0OCIsInBob25lIjoiODg4ODg4ODg4OCIsInJvbGVzIjpbIlVTRVIiLCJNT0RFUkFUT1IiLCJTVVBQT1JUIiwiR09WVCIsIkFETUlOIl0sImlhdCI6MTc2NTEzMTQxMiwiZXhwIjoxNzY3NzIzNDEyfQ.9Ahv1TIkrfVzLllokSI6Xg-Xs8UzasRmwI2S6Hxypng",
+              "type": "string"
+            }
+          ]
+        },
+        "method": "GET",
+        "header": [],
+        "url": {
+          "raw": "localhost:4000/support/tickets/b3c404d2-936d-41aa-af9f-904a26245737",
+          "host": [
+            "localhost"
+          ],
+          "port": "4000",
+          "path": [
+            "support",
+            "tickets",
+            "b3c404d2-936d-41aa-af9f-904a26245737"
+          ]
+        }
+      },
+      "response": []
+    },
+    {
+      "name": "Reply Ticket",
+      "id": "58b45dc4-943b-40f8-be1a-c2e95eeb3317",
+      "request": {
+        "auth": {
+          "type": "bearer",
+          "bearer": [
+            {
+              "key": "token",
+              "value": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpZCI6IjRlOTFiODFlLWEyODItNDZkYS1hNGU0LWU3ZWVhYjUwMzI0OCIsInBob25lIjoiODg4ODg4ODg4OCIsInJvbGVzIjpbIlVTRVIiLCJNT0RFUkFUT1IiLCJTVVBQT1JUIiwiR09WVCIsIkFETUlOIl0sImlhdCI6MTc2NTEzMTQxMiwiZXhwIjoxNzY3NzIzNDEyfQ.9Ahv1TIkrfVzLllokSI6Xg-Xs8UzasRmwI2S6Hxypng",
+              "type": "string"
+            }
+          ]
+        },
+        "method": "POST",
+        "header": [],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"text\": \"Any update please?\"\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        },
+        "url": {
+          "raw": "localhost:4000/support/tickets/b3c404d2-936d-41aa-af9f-904a26245737/messages",
+          "host": [
+            "localhost"
+          ],
+          "port": "4000",
+          "path": [
+            "support",
+            "tickets",
+            "b3c404d2-936d-41aa-af9f-904a26245737",
+            "messages"
+          ]
+        }
+      },
+      "response": []
+    },
+    {
+      "name": "Staff List Tickets",
+      "id": "76f3958f-4b3b-4b79-93e3-cc98bdec0e09",
+      "request": {
+        "auth": {
+          "type": "bearer",
+          "bearer": [
+            {
+              "key": "token",
+              "value": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpZCI6IjRlOTFiODFlLWEyODItNDZkYS1hNGU0LWU3ZWVhYjUwMzI0OCIsInBob25lIjoiODg4ODg4ODg4OCIsInJvbGVzIjpbIlVTRVIiLCJNT0RFUkFUT1IiLCJTVVBQT1JUIiwiR09WVCIsIkFETUlOIl0sImlhdCI6MTc2NTEzMTQxMiwiZXhwIjoxNzY3NzIzNDEyfQ.9Ahv1TIkrfVzLllokSI6Xg-Xs8UzasRmwI2S6Hxypng",
+              "type": "string"
+            }
+          ]
+        },
+        "method": "GET",
+        "header": [],
+        "url": {
+          "raw": "localhost:4000/support/staff/tickets",
+          "host": [
+            "localhost"
+          ],
+          "port": "4000",
+          "path": [
+            "support",
+            "staff",
+            "tickets"
+          ]
+        }
+      },
+      "response": []
+    },
+    {
+      "name": "Assign Ticket",
+      "id": "e976b7d9-0c34-4c16-be49-44d4a0a197c8",
+      "request": {
+        "auth": {
+          "type": "bearer",
+          "bearer": [
+            {
+              "key": "token",
+              "value": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpZCI6IjRlOTFiODFlLWEyODItNDZkYS1hNGU0LWU3ZWVhYjUwMzI0OCIsInBob25lIjoiODg4ODg4ODg4OCIsInJvbGVzIjpbIlVTRVIiLCJNT0RFUkFUT1IiLCJTVVBQT1JUIiwiR09WVCIsIkFETUlOIl0sImlhdCI6MTc2NTEzMTQxMiwiZXhwIjoxNzY3NzIzNDEyfQ.9Ahv1TIkrfVzLllokSI6Xg-Xs8UzasRmwI2S6Hxypng",
+              "type": "string"
+            }
+          ]
+        },
+        "method": "POST",
+        "header": [],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"assignedToId\": \"a0c27eec-8b4f-42ed-9369-22f21b99bc2b\"\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        },
+        "url": {
+          "raw": "localhost:4000/support/tickets/b3c404d2-936d-41aa-af9f-904a26245737/assign",
+          "host": [
+            "localhost"
+          ],
+          "port": "4000",
+          "path": [
+            "support",
+            "tickets",
+            "b3c404d2-936d-41aa-af9f-904a26245737",
+            "assign"
+          ]
+        }
+      },
+      "response": []
+    },
+    {
+      "name": "Set Ticket Status",
+      "id": "8778dee6-9664-41e4-9ccb-85347e1ce097",
+      "request": {
+        "auth": {
+          "type": "bearer",
+          "bearer": [
+            {
+              "key": "token",
+              "value": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpZCI6IjRlOTFiODFlLWEyODItNDZkYS1hNGU0LWU3ZWVhYjUwMzI0OCIsInBob25lIjoiODg4ODg4ODg4OCIsInJvbGVzIjpbIlVTRVIiLCJNT0RFUkFUT1IiLCJTVVBQT1JUIiwiR09WVCIsIkFETUlOIl0sImlhdCI6MTc2NTEzMTQxMiwiZXhwIjoxNzY3NzIzNDEyfQ.9Ahv1TIkrfVzLllokSI6Xg-Xs8UzasRmwI2S6Hxypng",
+              "type": "string"
+            }
+          ]
+        },
+        "method": "POST",
+        "header": [],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"status\": \"resolved\"\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        },
+        "url": {
+          "raw": "localhost:4000/support/tickets/b3c404d2-936d-41aa-af9f-904a26245737/status",
+          "host": [
+            "localhost"
+          ],
+          "port": "4000",
+          "path": [
+            "support",
+            "tickets",
+            "b3c404d2-936d-41aa-af9f-904a26245737",
+            "status"
+          ]
+        }
+      },
+      "response": []
+    },
+    {
+      "name": "Ticket Internal Note",
+      "id": "352ebb65-4dd4-4bfc-8298-1ed23ec2be7a",
+      "request": {
+        "auth": {
+          "type": "bearer",
+          "bearer": [
+            {
+              "key": "token",
+              "value": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpZCI6IjRlOTFiODFlLWEyODItNDZkYS1hNGU0LWU3ZWVhYjUwMzI0OCIsInBob25lIjoiODg4ODg4ODg4OCIsInJvbGVzIjpbIlVTRVIiLCJNT0RFUkFUT1IiLCJTVVBQT1JUIiwiR09WVCIsIkFETUlOIl0sImlhdCI6MTc2NTEzMTQxMiwiZXhwIjoxNzY3NzIzNDEyfQ.9Ahv1TIkrfVzLllokSI6Xg-Xs8UzasRmwI2S6Hxypng",
+              "type": "string"
+            }
+          ]
+        },
+        "method": "POST",
+        "header": [],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"text\": \"User reported abuse, escalate if repeats.\"\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        },
+        "url": {
+          "raw": "localhost:4000/support/tickets/b3c404d2-936d-41aa-af9f-904a26245737/internal-note",
+          "host": [
+            "localhost"
+          ],
+          "port": "4000",
+          "path": [
+            "support",
+            "tickets",
+            "b3c404d2-936d-41aa-af9f-904a26245737",
+            "internal-note"
+          ]
+        }
+      },
+      "response": []
+    },
+    {
+      "name": "Consents",
+      "id": "5075b487-565e-4f59-bc18-bed05414e288",
+      "request": {
+        "auth": {
+          "type": "bearer",
+          "bearer": [
+            {
+              "key": "token",
+              "value": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpZCI6IjRlOTFiODFlLWEyODItNDZkYS1hNGU0LWU3ZWVhYjUwMzI0OCIsInBob25lIjoiODg4ODg4ODg4OCIsInJvbGVzIjpbIlVTRVIiLCJNT0RFUkFUT1IiLCJTVVBQT1JUIiwiR09WVCIsIkFETUlOIl0sImlhdCI6MTc2NTEzMTQxMiwiZXhwIjoxNzY3NzIzNDEyfQ.9Ahv1TIkrfVzLllokSI6Xg-Xs8UzasRmwI2S6Hxypng",
+              "type": "string"
+            }
+          ]
+        },
+        "method": "POST",
+        "header": [],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"type\": \"terms\",      // or \"privacy\" or \"marketing\"\n  \"version\": \"1.0\",\n  \"accepted\": true\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        },
+        "url": {
+          "raw": "localhost:4000/users/consent",
+          "host": [
+            "localhost"
+          ],
+          "port": "4000",
+          "path": [
+            "users",
+            "consent"
+          ]
+        }
+      },
+      "response": []
+    },
+    {
+      "name": "Lists Consents",
+      "id": "0d876eb6-5ec6-451d-b5bb-3c2e94164445",
+      "protocolProfileBehavior": {
+        "disableBodyPruning": true
+      },
+      "request": {
+        "auth": {
+          "type": "bearer",
+          "bearer": [
+            {
+              "key": "token",
+              "value": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpZCI6IjRlOTFiODFlLWEyODItNDZkYS1hNGU0LWU3ZWVhYjUwMzI0OCIsInBob25lIjoiODg4ODg4ODg4OCIsInJvbGVzIjpbIlVTRVIiLCJNT0RFUkFUT1IiLCJTVVBQT1JUIiwiR09WVCIsIkFETUlOIl0sImlhdCI6MTc2NTEzMTQxMiwiZXhwIjoxNzY3NzIzNDEyfQ.9Ahv1TIkrfVzLllokSI6Xg-Xs8UzasRmwI2S6Hxypng",
+              "type": "string"
+            }
+          ]
+        },
+        "method": "GET",
+        "header": [],
+        "body": {
+          "mode": "raw",
+          "raw": ""
+        },
+        "url": {
+          "raw": "localhost:4000/users/consent",
+          "host": [
+            "localhost"
+          ],
+          "port": "4000",
+          "path": [
+            "users",
+            "consent"
+          ]
+        }
+      },
+      "response": []
+    },
+    {
+      "name": "Specific Posts",
+      "id": "3848650c-2666-4ad6-b864-bf34548b3aae",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": {
+          "raw": "localhost:4000/posts/d5e9f121-773d-40b9-8c70-5fef533d608d",
+          "host": [
+            "localhost"
+          ],
+          "port": "4000",
+          "path": [
+            "posts",
+            "d5e9f121-773d-40b9-8c70-5fef533d608d"
+          ]
+        }
+      },
+      "response": []
+    },
+    {
+      "name": "Unfollow User",
+      "id": "1db0437f-d798-423a-af5f-3242294fc18f",
+      "request": {
+        "auth": {
+          "type": "bearer",
+          "bearer": [
+            {
+              "key": "token",
+              "value": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpZCI6IjRlOTFiODFlLWEyODItNDZkYS1hNGU0LWU3ZWVhYjUwMzI0OCIsInBob25lIjoiODg4ODg4ODg4OCIsInJvbGVzIjpbIlVTRVIiLCJNT0RFUkFUT1IiLCJTVVBQT1JUIiwiR09WVCIsIkFETUlOIl0sImlhdCI6MTc2NTEzMTQxMiwiZXhwIjoxNzY3NzIzNDEyfQ.9Ahv1TIkrfVzLllokSI6Xg-Xs8UzasRmwI2S6Hxypng",
+              "type": "string"
+            }
+          ]
+        },
+        "method": "DELETE",
+        "header": [],
+        "url": {
+          "raw": "localhost:4000/follow/a0c27eec-8b4f-42ed-9369-22f21b99bc2b",
+          "host": [
+            "localhost"
+          ],
+          "port": "4000",
+          "path": [
+            "follow",
+            "a0c27eec-8b4f-42ed-9369-22f21b99bc2b"
+          ]
+        }
+      },
+      "response": []
+    },
+    {
+      "name": "Whatsapp QR",
+      "id": "652740a4-1520-47c2-b47c-f8165ad2bc1e",
+      "request": {
+        "auth": {
+          "type": "bearer",
+          "bearer": [
+            {
+              "key": "token",
+              "value": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpZCI6IjRlOTFiODFlLWEyODItNDZkYS1hNGU0LWU3ZWVhYjUwMzI0OCIsInBob25lIjoiODg4ODg4ODg4OCIsInJvbGVzIjpbIlVTRVIiLCJNT0RFUkFUT1IiLCJTVVBQT1JUIiwiR09WVCIsIkFETUlOIl0sImlhdCI6MTc2NTMwNTk0MSwiZXhwIjoxNzY3ODk3OTQxfQ.8t1qqijHaqXipvuv4k1LYQ_d29Kp0mJiCQFbJ2K3vNk",
+              "type": "string"
+            }
+          ]
+        },
+        "method": "GET",
+        "header": [],
+        "url": {
+          "raw": "http://localhost:4000/whatsapp/admin/qr",
+          "protocol": "http",
+          "host": [
+            "localhost"
+          ],
+          "port": "4000",
+          "path": [
+            "whatsapp",
+            "admin",
+            "qr"
+          ]
+        }
+      },
+      "response": []
+    },
+    {
+      "name": "Whatsapp Reset",
+      "id": "261f43f0-5121-4499-8953-c8b2b7adc57f",
+      "request": {
+        "auth": {
+          "type": "bearer",
+          "bearer": [
+            {
+              "key": "token",
+              "value": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpZCI6IjRlOTFiODFlLWEyODItNDZkYS1hNGU0LWU3ZWVhYjUwMzI0OCIsInBob25lIjoiODg4ODg4ODg4OCIsInJvbGVzIjpbIlVTRVIiLCJNT0RFUkFUT1IiLCJTVVBQT1JUIiwiR09WVCIsIkFETUlOIl0sImlhdCI6MTc2NTMwNTk0MSwiZXhwIjoxNzY3ODk3OTQxfQ.8t1qqijHaqXipvuv4k1LYQ_d29Kp0mJiCQFbJ2K3vNk",
+              "type": "string"
+            }
+          ]
+        },
+        "method": "POST",
+        "header": [],
+        "url": {
+          "raw": "http://localhost:4000/whatsapp/admin/reset",
+          "protocol": "http",
+          "host": [
+            "localhost"
+          ],
+          "port": "4000",
+          "path": [
+            "whatsapp",
+            "admin",
+            "reset"
+          ]
+        }
+      },
+      "response": []
+    },
+    {
+      "name": "Whatsapp Status",
+      "id": "6edacdd3-1802-4f39-9170-f86621539a67",
+      "request": {
+        "method": "GET",
+        "header": []
+      },
+      "response": []
+    }
+  ]
+}
