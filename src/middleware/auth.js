@@ -2,6 +2,12 @@
 const jwt = require('jsonwebtoken');
 const prisma = require('../config/prisma');
 
+// Helper to extract user id from token payload (supports both sub and id)
+function extractUserIdFromPayload(payload) {
+  if (!payload) return null;
+  return payload.sub || payload.id || null;
+}
+
 // ✅ Normal auth: blocks disabled / banned / deleted users
 async function authRequired(req, res, next) {
   const authHeader = req.headers.authorization;
@@ -14,9 +20,14 @@ async function authRequired(req, res, next) {
 
   try {
     const payload = jwt.verify(token, process.env.JWT_SECRET);
+    const userId = extractUserIdFromPayload(payload);
+
+    if (!userId) {
+      return res.status(401).json({ error: 'Invalid token payload' });
+    }
 
     const user = await prisma.user.findUnique({
-      where: { id: payload.id },
+      where: { id: userId },
       select: {
         id: true,
         phone: true,
@@ -41,7 +52,7 @@ async function authRequired(req, res, next) {
       id: user.id,
       phone: user.phone,
       role: user.role,
-      roles: payload.roles
+      roles: Array.isArray(payload.roles) ? payload.roles : []
     };
 
     next();
@@ -62,9 +73,14 @@ async function authAllowDisabled(req, res, next) {
 
   try {
     const payload = jwt.verify(token, process.env.JWT_SECRET);
+    const userId = extractUserIdFromPayload(payload);
+
+    if (!userId) {
+      return res.status(401).json({ error: 'Invalid token payload' });
+    }
 
     const user = await prisma.user.findUnique({
-      where: { id: payload.id },
+      where: { id: userId },
       select: {
         id: true,
         phone: true,
@@ -81,12 +97,12 @@ async function authAllowDisabled(req, res, next) {
       return res.status(403).json({ error: 'Account permanently blocked' });
     }
 
-    // ✅ disabled is allowed here
+    // disabled is allowed here
     req.user = {
       id: user.id,
       phone: user.phone,
       role: user.role,
-      roles: payload.roles
+      roles: Array.isArray(payload.roles) ? payload.roles : []
     };
 
     next();
@@ -95,7 +111,7 @@ async function authAllowDisabled(req, res, next) {
   }
 }
 
-// ✅ Role helpers
+// Role helpers
 function requireRole(role) {
   return (req, res, next) => {
     if (!req.user || req.user.role !== role) {

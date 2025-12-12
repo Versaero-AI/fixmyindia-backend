@@ -3,6 +3,8 @@ const express = require('express');
 const router = express.Router();
 const prisma = require('../../config/prisma');
 const { authRequired, requireKycVerified } = require('../../middleware/auth');
+const { notifyRecipients } = require('./notify'); // adjust path if needed
+
 
 // Helper: ensure current user is participant in conversation
 async function ensureParticipant(conversationId, userId) {
@@ -195,6 +197,7 @@ router.post('/conversations/:id/messages', authRequired, async (req, res) => {
       return res.status(403).json({ error: 'Not a participant in this conversation' });
     }
 
+    // 1) Create message
     const message = await prisma.message.create({
       data: {
         conversationId,
@@ -207,12 +210,29 @@ router.post('/conversations/:id/messages', authRequired, async (req, res) => {
       }
     });
 
+    // 2) Update conversation timestamp
     await prisma.conversation.update({
       where: { id: conversationId },
       data: { updatedAt: new Date() }
     });
 
+    // 3) Fetch participants (to notify recipients)
+    const participants = await prisma.conversationParticipant.findMany({
+      where: { conversationId },
+      select: { userId: true }
+    });
+
+    const recipients = participants
+      .map(p => p.userId)
+      .filter(id => id !== meId);
+
+    // 4) Fire the notification system (WS + MQTT)
+    notifyRecipients(recipients, message)
+      .catch(err => console.error('notify error', err));
+
+    // 5) Respond immediately
     res.json(message);
+
   } catch (err) {
     console.error('Error sending message:', err);
     res.status(500).json({ error: 'Server error' });

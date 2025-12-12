@@ -3,6 +3,7 @@ const express = require('express');
 const router = express.Router();
 const prisma = require('../../config/prisma');
 const { authRequired, requireKycVerified } = require('../../middleware/auth');
+const { createAndPushNotifications } = require('../notifications/service');
 
 // simple username pattern: @username
 const MENTION_REGEX = /@([a-z0-9_]{3,20})/gi;
@@ -35,23 +36,33 @@ router.post('/:postId', authRequired, requireKycVerified, async (req, res) => {
       }
     });
 
-    // 1️⃣ Notify post owner (if commenter != owner)
-    if (post.userId !== userId) {
-      await prisma.notification.create({
+    // prepare commenter display
+    const commenter = await prisma.user.findUnique({
+      where: { id: userId },
+      select: { displayName: true, username: true }
+    });
+    const display = commenter?.displayName || commenter?.username || 'Someone';
+    const shortPreview = text.length > 120 ? text.slice(0, 120) + '...' : text;
+
+    // 1) Notify post owner (if commenter != owner)
+    if (post.userId && post.userId !== userId) {
+      // send a comment notification specifically to post owner
+      await createAndPushNotifications({
+        type: 'comment',
+        actorId: userId,
+        recipients: [post.userId],
+        
+        title: `${display} commented on your issue`,
+        body: shortPreview,
         data: {
-          userId: post.userId,
-          type: 'comment',
-          message: 'Someone commented on your issue',
-          data: {
-            postId: post.id,
-            commentId: comment.id
-          }
+          postId: post.id,
+          commentId: comment.id,
+          deepLink: `app://post/${post.id}#comment-${comment.id}`
         }
       });
     }
 
-    // 2️⃣ Handle @mentions as invitations
-
+    // 2) Handle @mentions separately (send mention notifications)
     // Collect unique usernames from text
     const mentionedUsernames = new Set();
     let match;
@@ -68,32 +79,26 @@ router.post('/:postId', authRequired, requireKycVerified, async (req, res) => {
         select: { id: true, username: true }
       });
 
-      // Create notifications for mentioned users
-      const commenter = await prisma.user.findUnique({
-        where: { id: userId },
-        select: { displayName: true, username: true }
-      });
+      // Filter out the commenter themself and the post owner if already notified (avoid duplicate)
+      const mentionRecipients = users
+        .map(u => u.id)
+        .filter(id => id !== userId && id !== post.userId);
 
-      const display =
-        commenter.displayName || commenter.username || 'Someone';
-
-      const notifData = users
-        .filter((u) => u.id !== userId) // don't notify yourself
-        .map((u) =>
-          prisma.notification.create({
-            data: {
-              userId: u.id,
-              type: 'mention',
-              message: `${display} mentioned you in a comment`,
-              data: {
-                postId: post.id,
-                commentId: comment.id
-              }
-            }
-          })
-        );
-
-      await Promise.all(notifData);
+      if (mentionRecipients.length > 0) {
+        await createAndPushNotifications({
+          type: 'mention',
+          actorId: userId,
+          recipients: mentionRecipients,
+          
+          title: `${display} mentioned you`,
+          body: shortPreview,
+          data: {
+            postId: post.id,
+            commentId: comment.id,
+            deepLink: `app://post/${post.id}#comment-${comment.id}`
+          }
+        });
+      }
     }
 
     res.json(comment);

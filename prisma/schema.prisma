@@ -60,6 +60,11 @@ model User {
 
   // 👇 NEW
   whatsappSessions  WhatsAppSession[]  @relation("UserWhatsAppSessions")
+
+  // Devices & message deliveries
+  devices            Device[]            // 1:N devices for this user
+  messageDeliveries  MessageDelivery[]   // delivery receipts referencing this user
+
 }
 
 
@@ -241,6 +246,10 @@ model Message {
   conversation   Conversation  @relation(fields: [conversationId], references: [id])
   sender         User          @relation(fields: [senderId], references: [id])
 
+  // Delivery receipts for this message
+  deliveries MessageDelivery[] 
+
+
   @@index([conversationId])
   @@index([senderId])
 }
@@ -350,4 +359,51 @@ model WhatsAppSession {
   createdAt     DateTime @default(now())
   updatedAt     DateTime @updatedAt
 }
+
+model Device {
+  id           String   @id @default(uuid())
+  userId       String
+  user         User     @relation(fields: [userId], references: [id])
+  clientId     String?  // e.g. "android:abcdef" or "web:chrome-123"
+  deviceLabel  String?  // readable device name
+  lastSeenAt   DateTime?
+  connected    Boolean  @default(false)
+  capabilities Json?    // e.g. { "mqtt": true, "ws": true, "canKeepWs": true }
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  // Back-reference to delivery receipts for this device
+  deliveries MessageDelivery[]
+
+
+  @@index([userId])
+}
+
+model MessageDelivery {
+  id         String   @id @default(uuid())
+  messageId  String
+  userId     String
+  deviceId   String?  // optional per-device ack; null if aggregate per-user
+  deliveredAt DateTime?
+  readAt     DateTime?
+
+  message    Message  @relation(fields: [messageId], references: [id])
+  user       User     @relation(fields: [userId], references: [id])
+  device     Device?  @relation(fields: [deviceId], references: [id])
+
+  @@index([messageId])
+  @@index([userId])
+}
+
+model ConversationMute {
+  id             String   @id @default(uuid())
+  conversationId String
+  userId         String
+  mutedUntil     DateTime?  // null = muted indefinitely; or use boolean
+  createdAt      DateTime @default(now())
+
+  @@unique([conversationId, userId])
+  @@index([userId])
+}
+
 
