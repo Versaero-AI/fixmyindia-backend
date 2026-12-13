@@ -6,6 +6,7 @@ const { authRequired, optionalAuth } = require('../../middleware/auth');
 const { sensitiveLimiter } = require('../../middleware/rateLimit');
 const { hashDoc, docHashLookupCandidates, normalizeDocNumber, validateDocNumber } = require('../../lib/docHash');
 const { validateUpload } = require('../../lib/fileType');
+const { describeProviderError } = require('../../lib/providerLog');
 
 const axios = require('axios');
 const multer = require('multer');
@@ -18,6 +19,15 @@ const CF_BASE_URL = process.env.CASHFREE_BASE_URL || 'https://sandbox.cashfree.c
 const CF_CLIENT_ID = process.env.CASHFREE_CLIENT_ID;
 const CF_CLIENT_SECRET = process.env.CASHFREE_CLIENT_SECRET;
 const CF_API_VERSION = process.env.CASHFREE_API_VERSION || '2024-12-01';
+
+// Provider timeout (finding 2C): never leave a KYC request hanging
+// indefinitely. Exactly ONE attempt per submission — no automatic retries,
+// so a transient failure can never double-submit a document to the provider
+// (idempotency would otherwise depend solely on verification_id reuse).
+const CF_TIMEOUT_MS = (() => {
+  const n = Number.parseInt(process.env.CASHFREE_TIMEOUT_MS, 10);
+  return Number.isFinite(n) && n > 0 ? n : 15000;
+})();
 
 // ---------- Helpers ----------
 // Document hashing lives in src/lib/docHash.js (keyed HMAC-SHA256).
@@ -202,7 +212,30 @@ router.get('/me', authRequired, async (req, res) => {
     const user = await prisma.user.findUnique({
       where: { id: userId },
       include: {
-        kyc: true,
+        // Explicit allowlist (privacy finding 2A): the full UserKyc row used
+        // to be returned here, leaking docHash, providerVerificationId,
+        // docMeta and reviewer diagnostics. Mirror the sanitized
+        // GET /users/kyc field set instead — nothing the client does not
+        // legitimately need is selected.
+        kyc: {
+          select: {
+            id: true,
+            userId: true,
+            docType: true,
+            fullName: true,
+            nameOnDoc: true,
+            dob: true,
+            addressSummary: true,
+            maskedDocNumber: true,
+            aadhaarLast4: true,
+            method: true,
+            provider: true,
+            status: true,
+            rejectionReason: true,
+            verifiedAt: true,
+            createdAt: true,
+          },
+        },
         _count: {
           select: {
             posts: true,
@@ -418,11 +451,11 @@ router.post(
         'x-api-version': CF_API_VERSION,
       };
 
-      // 2) Call Cashfree Smart OCR API
+      // 2) Call Cashfree Smart OCR API — one attempt, bounded timeout
       const cfResp = await axios.post(
         `${CF_BASE_URL}/verification/bharat-ocr`,
         formData,
-        { headers }
+        { headers, timeout: CF_TIMEOUT_MS }
       );
 
       const data = cfResp.data || {};
@@ -674,15 +707,15 @@ router.post(
           error: 'This document is already linked to another account',
         });
       }
-      if (err.response) {
-        console.error(
-          'Cashfree Smart OCR error:',
-          err.response.status,
-          err.response.data
-        );
-      } else {
-        console.error('Cashfree Smart OCR error:', err);
-      }
+      // Sanitized provider logging (finding 2B): HTTP status, safe error code
+      // and our own correlation id ONLY — never the response body (it echoes
+      // OCR'd Aadhaar/PAN fields), never headers (x-client-id/secret), never
+      // raw error objects. Timeouts get a distinct `kind` in the log (2C).
+      // The client response stays generic below.
+      console.error('[kyc] provider request failed', describeProviderError(err, {
+        verificationId,
+        timeoutMs: CF_TIMEOUT_MS,
+      }));
       return res.status(502).json({ error: 'KYC provider error' });
     }
   }

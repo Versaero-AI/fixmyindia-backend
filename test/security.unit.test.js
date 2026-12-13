@@ -970,3 +970,86 @@ describe('doc hash (item 8)', () => {
     }
   });
 });
+
+describe('describeProviderError — KYC provider failures never log response bodies', () => {
+  const { describeProviderError } = require('../src/lib/providerLog');
+
+  const PII = {
+    // A realistic Cashfree-ish error body that ECHOES submitted data back.
+    status: 'ERROR',
+    code: 'invalid_file',
+    message: 'Document rejected: aadhaar 1234 5678 9012, name Ravi Kumar, pan ABCDE1234F',
+    raw_ocr: { uid: '123456789012', name: 'Ravi Kumar' },
+  };
+
+  test('HTTP error logs status + safe code + correlation id, never the body', () => {
+    const err = Object.assign(new Error('Request failed with status code 422'), {
+      response: { status: 422, data: PII },
+    });
+    const rec = describeProviderError(err, { verificationId: 'kyc_user1_1700000000000' });
+    const json = JSON.stringify(rec);
+
+    assert.equal(rec.kind, 'http');
+    assert.equal(rec.status, 422);
+    assert.equal(rec.providerCode, 'invalid_file');
+    assert.equal(rec.verificationId, 'kyc_user1_1700000000000');
+    for (const secret of ['123456789012', 'Ravi Kumar', 'ABCDE1234F', 'raw_ocr', 'Document rejected']) {
+      assert.ok(!json.includes(secret), `leaked provider data: ${secret} in ${json}`);
+    }
+  });
+
+  test('HTTP error ignores message-like fields even without a code', () => {
+    const err = Object.assign(new Error('boom'), {
+      response: { status: 500, data: { message: 'PAN ABCDE1234F invalid' } },
+    });
+    const rec = describeProviderError(err, { verificationId: 'cid' });
+    assert.equal(rec.kind, 'http');
+    assert.equal(rec.providerCode, null);
+    assert.ok(!JSON.stringify(rec).includes('ABCDE1234F'));
+  });
+
+  test('timeouts are logged as a distinct kind with the configured timeout', () => {
+    const err = Object.assign(new Error('timeout of 15000ms exceeded'), { code: 'ECONNABORTED' });
+    const rec = describeProviderError(err, { verificationId: 'cid', timeoutMs: 15000 });
+    assert.equal(rec.kind, 'timeout');
+    assert.equal(rec.timeoutMs, 15000);
+    assert.equal(rec.verificationId, 'cid');
+  });
+
+  test('ETIMEDOUT is also recognised as a timeout', () => {
+    const err = Object.assign(new Error('connect ETIMEDOUT'), { code: 'ETIMEDOUT' });
+    assert.equal(describeProviderError(err, {}).kind, 'timeout');
+  });
+
+  test('Prisma failures log identifiers only — never the message (it embeds values)', () => {
+    const err = Object.assign(
+      new Error('Argument `fullName`: Invalid value "Ravi Kumar". Provided `docNumber`, expected `pan ABCDE1234F`'),
+      { code: 'P2003', meta: { target: ['docHash'] } }
+    );
+    const rec = describeProviderError(err, { verificationId: 'cid' });
+    const json = JSON.stringify(rec);
+    assert.equal(rec.kind, 'internal');
+    assert.equal(rec.errCode, 'P2003');
+    assert.equal(rec.errName, 'Error');
+    assert.ok(!json.includes('Ravi Kumar'));
+    assert.ok(!json.includes('ABCDE1234F'));
+    assert.ok(!json.includes('Argument'), 'raw Prisma message must not be logged');
+  });
+
+  test('network failures (no response) are classified as internal with safe ids', () => {
+    const err = Object.assign(new Error('connect ECONNREFUSED 127.0.0.1:9999'), { code: 'ECONNREFUSED' });
+    const rec = describeProviderError(err, { verificationId: 'cid' });
+    assert.equal(rec.kind, 'internal');
+    assert.equal(rec.errCode, 'ECONNREFUSED');
+    assert.ok(!JSON.stringify(rec).includes('ECONNREFUSED 127.0.0.1'), 'host details stay out of the record');
+  });
+
+  test('never throws on missing/garbage input', () => {
+    assert.equal(describeProviderError(null, {}).kind, 'unknown');
+    assert.equal(describeProviderError(undefined, {}).kind, 'unknown');
+    const rec = describeProviderError({ response: { status: 'weird', data: 'not-an-object' } }, {});
+    assert.equal(rec.kind, 'http');
+    assert.equal(rec.status, null);
+    assert.equal(rec.providerCode, null);
+  });
+});

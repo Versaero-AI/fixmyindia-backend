@@ -508,6 +508,55 @@ test('item3: public profile still readable anonymously (behavior preserved)', { 
 });
 
 // ===========================================================================
+// Finding 2A/2B — KYC privacy on profile responses.
+// Both endpoints here are NOT under sensitiveLimiter (only POST /users/kyc
+// is), so this adds no requests to the suite's rate-limit budget.
+// ===========================================================================
+test('privacy: GET /users/me returns KYC status but never internal KYC fields', { skip: SKIP }, async () => {
+  const r = await api('/users/me', { token: mintToken(U.legacyHolder) });
+  assert.equal(r.status, 200);
+
+  const kyc = r.body.kyc;
+  assert.ok(kyc, 'fixture account must carry a KYC row');
+
+  // Fields the frontend legitimately needs must survive the explicit select
+  assert.equal(kyc.docType, 'pan');
+  assert.equal(kyc.status, 'pending');
+  assert.equal(kyc.fullName, 'Ravi Kumar');
+  assert.ok(kyc.id, 'kyc id must be present');
+  assert.ok(kyc.createdAt, 'createdAt must be present');
+
+  // Internal fields must never be present in the response
+  for (const field of ['docHash', 'providerVerificationId', 'docMeta', 'reviewedById', 'reviewedAt']) {
+    assert.ok(!(field in kyc), `${field} must not be returned by GET /users/me`);
+  }
+
+  // Belt and braces: the actual stored hash value must not appear ANYWHERE
+  // in the response body, regardless of field naming.
+  const row = await prisma.userKyc.findUnique({ where: { userId: U.legacyHolder.id } });
+  assert.ok(row, 'fixture KYC row must exist');
+  const raw = JSON.stringify(r.body);
+  assert.ok(!raw.includes(row.docHash), 'stored docHash leaked in /users/me response');
+});
+
+test('privacy: dedicated GET /users/kyc response remains functional and sanitized', { skip: SKIP }, async () => {
+  const row = await prisma.userKyc.findUnique({ where: { userId: U.legacyHolder.id } });
+  assert.ok(row, 'fixture KYC row must exist');
+
+  const r = await api('/users/kyc', { token: mintToken(U.legacyHolder) });
+  assert.equal(r.status, 200);
+  assert.equal(r.body.kycId, row.id);
+  assert.equal(r.body.docType, 'pan');
+  assert.equal(r.body.status, 'pending');
+  assert.ok(r.body.createdAt, 'sanitized response keeps createdAt');
+
+  for (const field of ['docHash', 'providerVerificationId', 'docMeta', 'reviewedById', 'reviewedAt']) {
+    assert.ok(!(field in r.body), `${field} must not be returned by GET /users/kyc`);
+  }
+  assert.ok(!JSON.stringify(r.body).includes(row.docHash), 'stored docHash leaked in /users/kyc response');
+});
+
+// ===========================================================================
 // Item 7 — upload MIME + real content validation
 // ===========================================================================
 test('item7: storage upload accepts a genuine PNG', { skip: SKIP }, async () => {
