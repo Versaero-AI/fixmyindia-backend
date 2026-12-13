@@ -22,14 +22,32 @@ function validateConfig() {
     process.exit(1);
   }
 
-  // Optional dedicated key for KYC document hashing (see src/lib/docHash.js).
-  // If set it must be strong; if unset a key is derived from JWT_SECRET.
+  // Document-hash key (src/lib/docHash.js): REQUIRED in production so the
+  // service can never silently fall back to a derived key after a key
+  // change — that would mint hashes unable to match previously stored rows.
+  if (process.env.NODE_ENV === 'production' && !process.env.KYC_DOC_HMAC_KEY) {
+    // eslint-disable-next-line no-console
+    console.error(
+      '[config] FATAL: KYC_DOC_HMAC_KEY must be set in production (>= 32 characters).\n' +
+      '         Generate one with: openssl rand -hex 32\n' +
+      '         Persist it in your secret store — losing it breaks duplicate-document matching.'
+    );
+    process.exit(1);
+  }
+
   if (process.env.KYC_DOC_HMAC_KEY && process.env.KYC_DOC_HMAC_KEY.length < 32) {
     // eslint-disable-next-line no-console
     console.error(
       '[config] FATAL: KYC_DOC_HMAC_KEY must be at least 32 characters when set.\n' +
       '         Generate one with: openssl rand -hex 32'
     );
+    process.exit(1);
+  }
+
+  // Previous key kept during rotation (see README "HMAC key rotation").
+  if (process.env.KYC_DOC_HMAC_KEY_PREVIOUS && process.env.KYC_DOC_HMAC_KEY_PREVIOUS.length < 32) {
+    // eslint-disable-next-line no-console
+    console.error('[config] FATAL: KYC_DOC_HMAC_KEY_PREVIOUS must be at least 32 characters when set.');
     process.exit(1);
   }
 

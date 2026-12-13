@@ -21,6 +21,31 @@ This document describes the complete REST API specification for the FixMyIndia b
 
 All API endpoints are relative to the base URL.
 
+### 2.1 Running the Tests  
+
+```bash
+npm test   # node --test test/ — unit + integration
+```
+
+**Unit tests** (`test/*.unit.test.js`, `test/config.test.js`) always run and need no database.
+
+**Integration tests** (`test/security.integration.test.js`) spawn the real API server and exercise the security fixes over HTTP. They require an **explicitly configured, isolated test database**:
+
+```bash
+createdb fixmyindia_test
+DATABASE_URL=postgresql://fixmy:fixmy@localhost:5432/fixmyindia_test npx prisma migrate deploy
+TEST_DATABASE_URL=postgresql://fixmy:fixmy@localhost:5432/fixmyindia_test npm test
+```
+
+- **Without `TEST_DATABASE_URL`** the integration tests are *skipped* (reported as skipped) — unit tests still run.
+- **With `TEST_DATABASE_URL` set**, a safety guard (`test/helpers/testDbGuard.js`) *refuses execution with an error* — never a silent pass — unless the target is a recognizable test database:
+  - valid `postgresql://` URL naming a database whose name contains **`test`**,
+  - **loopback host only** (`localhost` / `127.0.0.1` / `::1`),
+  - **different from `DATABASE_URL`** (so fixtures can never touch the dev/production database),
+  - `NODE_ENV` not `production`.
+- If `TEST_DATABASE_URL` is set but unreachable, the suite fails with create/migrate instructions instead of pretending to pass.
+- Fixtures are tracked by id and cleanup deletes only what the run created; the suite also asserts `current_database()` matches the configured test database before touching any data.
+
 ---
 
 ## 3. Authentication & Authorization  
@@ -375,8 +400,11 @@ GET /users/check-username?username=shakti_01
 }
 ```
 **Notes:** `status` is `verified` or `rejected`; when rejected, `rejectionReason` is one of `fraud_suspected` | `poor_image_quality` | `qr_invalid_or_missing` | `missing_ocr_fields` | `name_mismatch` | `aadhaar_number_mismatch` | `document_number_mismatch`.  
+**Aadhaar validation:** the supplied number must normalize to exactly 12 digits with a leading digit 2–9 (spaces/dashes are allowed and stripped); anything else returns **400** before the provider is contacted. The verification decision requires a valid last-four comparison: both the OCR value and the supplied number must yield exactly 4 digits. If the comparison cannot be performed (missing/non-numeric OCR last-four), the KYC is **rejected** with `missing_ocr_fields` — verification never succeeds without the comparison; a differing last-four yields `aadhaar_number_mismatch`.  
 **Fail-closed OCR:** verification never succeeds with missing identity fields — if the provider omits the name, or the document number (Aadhaar: last 4 digits), the KYC is rejected with `missing_ocr_fields` instead of being silently verified.  
-**Duplicate documents:** the document number is stored as a **keyed HMAC-SHA256** (`hmac-sha256:` prefix, key = `KYC_DOC_HMAC_KEY` or derived from `JWT_SECRET` — never an unsalted hash). Submitting a document already linked to another account returns **409** (legacy unsalted-SHA256 rows are still matched, so identity matching survives the migration).  
+**Document normalization:** every document identifier is normalized per type **before** hashing and duplicate lookup — `pan` is case-insensitive (separators dropped: `" abcde 1234f "` ≡ `"ABCDE1234F"`), `aadhaar` is digits-only (`"1234 5678 9012"` ≡ `"123456789012"`), `dl`/`voter`/`passport` are uppercased with whitespace removed (other separators such as DL hyphens are preserved). Case and formatting variations of the same document therefore hash identically and match each other as duplicates.  
+**Duplicate documents:** the **normalized** document number is stored as a **keyed HMAC-SHA256** (`hmac-sha256:` prefix, key = `KYC_DOC_HMAC_KEY` — never an unsalted hash). Submitting a document already linked to another account returns **409** (legacy unsalted-SHA256 rows are still matched via raw/normalized/lowercased candidates, so identity matching survives the migration).  
+**HMAC key management (production):** `KYC_DOC_HMAC_KEY` (≥ 32 chars, generate with `openssl rand -hex 32`) is **required in production** — boot fails without it, and hashing throws rather than silently deriving a replacement key after a key change (a derived fallback would mint hashes that can never match previously stored rows). **Persist the key in your secret store**: losing it breaks duplicate-document matching. **Rotation:** set the outgoing key as `KYC_DOC_HMAC_KEY_PREVIOUS` (≥ 32 chars) alongside the new `KYC_DOC_HMAC_KEY` — duplicate lookups check both keys while rotating; new rows always hash with the current key. Remove the previous key once no stored rows depend on it. In non-production only, an unset key is derived from `JWT_SECRET` with domain separation (never the raw JWT secret).  
 **File validation:** the uploaded file must be an allowed type (`image/jpeg|png|webp|gif` or `application/pdf`) whose extension and **actual file bytes** agree with the declared MIME type; anything else returns **415** before the provider is contacted.  
 **Authorization:** User  
 
@@ -1185,6 +1213,7 @@ GET /posts?offset=0&limit=20&state=Odisha
 - `state` outside the assignment → **403** `Requested state is outside your assigned jurisdiction`
 - `district` outside an assigned district → **403** `Requested district is outside your assigned jurisdiction`
 
+**Normalization:** assignment and comparison use the same normalization — values are trimmed and internal whitespace is collapsed, and comparisons are **case-insensitive** (`?state=ODISHA` ≡ `Odisha`, `?district=%20bhubaneswar%20` ≡ `Bhubaneswar`; query filters are matched case-insensitively against stored post values too). Normalization never widens authorization: a case variant of a state/district **outside** the assignment is still **403**.  
 `admin` accounts are unrestricted (parameters behave as plain filters, as before).  
 **Authorization:** Govt  
 
@@ -1518,6 +1547,8 @@ GET /posts?offset=0&limit=20&state=Odisha
 ```
 - `govtState` — required as a key; a non-empty string assigns, `null` / `""` clears.  
 - `govtDistrict` — optional; requires `govtState` to be set.  
+
+**Normalization:** assigned values are stored trimmed with internal whitespace collapsed (e.g. `"  odisha  "` → `"odisha"`); later `/govt/*` comparisons are case- and whitespace-insensitive on both sides, so assignment and query/post values agree regardless of casing (see §7.16.1).  
 
 **Errors:** `400` (missing `govtState` key, district without state, target not a govt user, value > 100 chars), `404` (unknown user), `403` (non-admin caller).  
 **Sample Success Response:**  

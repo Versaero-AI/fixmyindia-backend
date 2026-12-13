@@ -4,7 +4,7 @@ const router = express.Router();
 const prisma = require('../../config/prisma');
 const { authRequired, optionalAuth } = require('../../middleware/auth');
 const { sensitiveLimiter } = require('../../middleware/rateLimit');
-const { hashDoc, legacyHashDoc } = require('../../lib/docHash');
+const { hashDoc, docHashLookupCandidates, normalizeDocNumber } = require('../../lib/docHash');
 const { validateUpload } = require('../../lib/fileType');
 
 const axios = require('axios');
@@ -366,6 +366,23 @@ router.post(
       });
     }
 
+    // Normalize the document identifier once, per document type — used for
+    // format validation, hashing and duplicate lookup (consistent forms).
+    const normalizedDocNumber = normalizeDocNumber(docType, docNumber);
+    if (!normalizedDocNumber) {
+      return res.status(400).json({ error: 'docNumber is required' });
+    }
+
+    // Aadhaar: validate the supplied number format BEFORE contacting the
+    // provider. 12 digits, first digit 2-9 (UIDAI rule); spaces/dashes typed
+    // by the user are allowed because normalization strips them.
+    if (docType === 'aadhaar' && !/^[2-9]\d{11}$/.test(normalizedDocNumber)) {
+      return res.status(400).json({
+        error:
+          'Invalid Aadhaar number. Enter the 12-digit number (spaces or dashes allowed).',
+      });
+    }
+
     // Content validation: declared MIME + extension + actual bytes (magic
     // numbers) must agree — the client-provided mimetype alone is never
     // trusted. KYC documents are images or PDFs (README §7.x).
@@ -534,14 +551,29 @@ router.post(
       if (status === 'verified') {
         // Doc number match
         if (docType === 'aadhaar') {
-          const userLast4 = last4(docNumber);
-          if (aadhaarLast4 && userLast4 && userLast4 !== aadhaarLast4) {
+          // The last-four comparison MUST be performable and valid before an
+          // Aadhaar KYC can stay "verified": the OCR value has to be exactly
+          // 4 digits and the supplied (normalized) number has to yield a last
+          // four. If either side is unusable the comparison cannot be done —
+          // fail closed, never verify.
+          const userLast4 = last4(normalizedDocNumber);
+          const ocrLast4 =
+            aadhaarLast4 && /^\d{4}$/.test(String(aadhaarLast4))
+              ? String(aadhaarLast4)
+              : null;
+
+          if (!ocrLast4 || !userLast4) {
+            status = 'rejected';
+            rejectionReason = 'missing_ocr_fields';
+          } else if (userLast4 !== ocrLast4) {
             status = 'rejected';
             rejectionReason = 'aadhaar_number_mismatch';
           }
         } else {
-          const userDocNorm = String(docNumber).trim().toUpperCase();
-          const docNorm = String(numberOnDoc || '').trim().toUpperCase();
+          // Same per-type normalization as hashing/duplicate lookup, so
+          // " abcde 1234f " typed by the user matches OCR "ABCDE1234F".
+          const userDocNorm = normalizeDocNumber(docType, docNumber);
+          const docNorm = normalizeDocNumber(docType, numberOnDoc);
           if (userDocNorm && docNorm && userDocNorm !== docNorm) {
             status = 'rejected';
             rejectionReason = 'document_number_mismatch';
@@ -549,17 +581,19 @@ router.post(
         }
       }
 
-      const trimmedDocNumber = String(docNumber).trim();
-      const docHash = hashDoc(trimmedDocNumber); // keyed HMAC (see lib/docHash)
+      // Hash of the NORMALIZED identifier (see lib/docHash) — case and
+      // formatting variations of the same document hash identically.
+      const docHash = hashDoc(docType, docNumber);
       const now = new Date();
 
-      // Duplicate protection across accounts: match both current HMAC rows
-      // and legacy unsalted SHA-256 rows from before the keyed-hash change,
-      // excluding this user's own row so resubmission still works.
+      // Duplicate protection across accounts: current HMAC (+ previous key
+      // during rotation) AND every legacy unsalted SHA-256 form a historical
+      // submission could have produced, excluding this user's own row so
+      // resubmission still works.
       const existingDoc = await prisma.userKyc.findFirst({
         where: {
           docType,
-          docHash: { in: [docHash, legacyHashDoc(trimmedDocNumber)] },
+          docHash: { in: docHashLookupCandidates(docType, docNumber) },
           NOT: { userId },
         },
         select: { id: true },

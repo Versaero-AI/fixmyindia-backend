@@ -31,9 +31,10 @@ stubModule.exports = prismaStub;
 require.cache[prismaPath] = stubModule;
 
 const { authRequired, authAllowDisabled, optionalAuth } = require('../src/middleware/auth');
-const { resolveGovtScope, isPostInJurisdiction } = require('../src/lib/jurisdiction');
+const { resolveGovtScope, isPostInJurisdiction, cleanPlace, normalizePlace } = require('../src/lib/jurisdiction');
 const { validateUpload, sniffMime } = require('../src/lib/fileType');
-const { hashDoc, legacyHashDoc, isCurrentHash } = require('../src/lib/docHash');
+const { hashDoc, legacyHashDoc, legacyHashCandidates, docHashLookupCandidates, normalizeDocNumber, isCurrentHash } = require('../src/lib/docHash');
+const { assertSafeTestDatabase } = require('./helpers/testDbGuard');
 
 // ---------------------------------------------------------------------------
 // helpers
@@ -301,6 +302,192 @@ describe('isPostInJurisdiction', () => {
 });
 
 // ---------------------------------------------------------------------------
+// Review 4 — jurisdiction normalization regression (assignment vs comparison)
+// ---------------------------------------------------------------------------
+describe('jurisdiction normalization (review 4)', () => {
+  test('cleanPlace trims, collapses internal whitespace and maps empty to null', () => {
+    assert.equal(cleanPlace('  Odisha  '), 'Odisha');
+    assert.equal(cleanPlace('North \t Goa'), 'North Goa');
+    assert.equal(cleanPlace('   '), null);
+    assert.equal(cleanPlace(''), null);
+    assert.equal(cleanPlace(null), null);
+    assert.equal(cleanPlace(undefined), null);
+  });
+
+  test('normalizePlace additionally case-folds for comparison', () => {
+    assert.equal(normalizePlace(' ODISHA '), 'odisha');
+    assert.equal(normalizePlace('Odisha'), 'odisha');
+    assert.equal(normalizePlace(null), null);
+    assert.equal(normalizePlace('  '), null);
+  });
+
+  test('case-variant query params inside the assignment are accepted', () => {
+    const byState = resolveGovtScope({
+      isAdmin: false,
+      jurisdiction: { state: 'Odisha', district: 'Bhubaneswar' },
+      query: { state: 'ODISHA' }
+    });
+    assert.equal(byState.ok, true);
+
+    const byDistrict = resolveGovtScope({
+      isAdmin: false,
+      jurisdiction: { state: 'Odisha', district: 'Bhubaneswar' },
+      query: { district: '  bhubaneswar ' }
+    });
+    assert.equal(byDistrict.ok, true);
+    assert.equal(byDistrict.filters.district, 'Bhubaneswar');
+  });
+
+  test('case-variant query params OUTSIDE the assignment are still 403 (boundaries preserved)', () => {
+    const state = resolveGovtScope({
+      isAdmin: false,
+      jurisdiction: { state: 'Odisha', district: 'Bhubaneswar' },
+      query: { state: 'MAHARASHTRA' }
+    });
+    assert.equal(state.ok, false);
+    assert.equal(state.status, 403);
+
+    const district = resolveGovtScope({
+      isAdmin: false,
+      jurisdiction: { state: 'Odisha', district: 'Bhubaneswar' },
+      query: { district: 'CUTTACK' }
+    });
+    assert.equal(district.ok, false);
+    assert.equal(district.status, 403);
+  });
+
+  test('assignment values with different casing still match post values case-insensitively', () => {
+    assert.equal(
+      isPostInJurisdiction({
+        isAdmin: false,
+        jurisdiction: { state: 'ODISHA', district: 'BHUBANESWAR' },
+        post: { state: 'Odisha', district: 'Bhubaneswar' }
+      }),
+      true
+    );
+    assert.equal(
+      isPostInJurisdiction({
+        isAdmin: false,
+        jurisdiction: { state: ' odisha ', district: null },
+        post: { state: 'Odisha', district: 'Cuttack' }
+      }),
+      true,
+      'state-wide user matches despite casing'
+    );
+  });
+
+  test('case-insensitivity never widens the boundary (other state still blocked)', () => {
+    assert.equal(
+      isPostInJurisdiction({
+        isAdmin: false,
+        jurisdiction: { state: 'odisha', district: 'bhubaneswar' },
+        post: { state: 'MAHARASHTRA', district: 'Bhubaneswar' }
+      }),
+      false
+    );
+    assert.equal(
+      isPostInJurisdiction({
+        isAdmin: false,
+        jurisdiction: { state: 'odisha', district: 'bhubaneswar' },
+        post: { state: 'Odisha', district: 'CUTTACK' }
+      }),
+      false
+    );
+  });
+
+  test('admin query params are cleaned the same way as assignments', () => {
+    const r = resolveGovtScope({ isAdmin: true, jurisdiction: null, query: { state: '  Odisha  ', district: ' ' } });
+    assert.equal(r.ok, true);
+    assert.deepEqual(r.filters, { state: 'Odisha', district: null });
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Review 3 — integration test-database safety guard
+// ---------------------------------------------------------------------------
+describe('assertSafeTestDatabase (review 3)', () => {
+  const OK_URL = 'postgresql://fixmy:fixmy@localhost:5432/fixmyindia_test';
+  const opts = (over = {}) => ({
+    testUrl: OK_URL,
+    devUrl: 'postgresql://fixmy:fixmy@localhost:5432/fixmyindia',
+    nodeEnv: 'test',
+    ...over
+  });
+
+  test('accepts an explicitly configured loopback test database', () => {
+    const info = assertSafeTestDatabase(opts());
+    assert.equal(info.database, 'fixmyindia_test');
+    assert.equal(info.host, 'localhost');
+  });
+
+  test('accepts 127.0.0.1 and ::1 loopback hosts', () => {
+    assert.equal(assertSafeTestDatabase(opts({ testUrl: 'postgresql://u:p@127.0.0.1:5432/app_test' })).host, '127.0.0.1');
+    assert.equal(assertSafeTestDatabase(opts({ testUrl: 'postgresql://u:p@[::1]:5432/app_test' })).host, '[::1]');
+  });
+
+  test('REFUSES when TEST_DATABASE_URL is not set (never a silent pass)', () => {
+    assert.throws(() => assertSafeTestDatabase(opts({ testUrl: undefined })), /TEST_DATABASE_URL is not set/);
+    assert.throws(() => assertSafeTestDatabase(opts({ testUrl: '   ' })), /TEST_DATABASE_URL is not set/);
+  });
+
+  test('REFUSES NODE_ENV=production outright', () => {
+    assert.throws(() => assertSafeTestDatabase(opts({ nodeEnv: 'production' })), /NODE_ENV=production/);
+    assert.throws(() => assertSafeTestDatabase(opts({ nodeEnv: 'Production' })), /NODE_ENV=production/);
+  });
+
+  test('REFUSES unrecognized database names (no "test" marker)', () => {
+    assert.throws(
+      () => assertSafeTestDatabase(opts({ testUrl: 'postgresql://u:p@localhost:5432/fixmyindia' })),
+      /unrecognized database "fixmyindia"/
+    );
+    assert.throws(
+      () => assertSafeTestDatabase(opts({ testUrl: 'postgresql://u:p@localhost:5432/production' })),
+      /unrecognized database/
+    );
+  });
+
+  test('REFUSES non-loopback hosts (remote/production databases)', () => {
+    assert.throws(
+      () => assertSafeTestDatabase(opts({ testUrl: 'postgresql://u:p@db.example.com:5432/app_test' })),
+      /non-loopback database host "db.example.com"/
+    );
+    assert.throws(
+      () => assertSafeTestDatabase(opts({ testUrl: 'postgresql://u:p@10.0.0.5:5432/app_test' })),
+      /non-loopback database host/
+    );
+  });
+
+  test('REFUSES non-postgres protocols', () => {
+    assert.throws(
+      () => assertSafeTestDatabase(opts({ testUrl: 'mysql://u:p@localhost:5432/app_test' })),
+      /only postgresql:\/\//);
+    assert.throws(
+      () => assertSafeTestDatabase(opts({ testUrl: 'file:./app_test.db' })),
+      /only postgresql:\/\//);
+  });
+
+  test('REFUSES when TEST_DATABASE_URL equals DATABASE_URL', () => {
+    assert.throws(
+      () => assertSafeTestDatabase(opts({ testUrl: OK_URL, devUrl: OK_URL })),
+      /must differ from DATABASE_URL/
+    );
+    // Trailing-slash variants are still the same database.
+    assert.throws(
+      () => assertSafeTestDatabase(opts({ testUrl: OK_URL + '/', devUrl: OK_URL })),
+      /must differ from DATABASE_URL/
+    );
+  });
+
+  test('REFUSES URLs that are invalid or name no database', () => {
+    assert.throws(() => assertSafeTestDatabase(opts({ testUrl: 'not a url' })), /not a valid URL/);
+    assert.throws(
+      () => assertSafeTestDatabase(opts({ testUrl: 'postgresql://localhost:5432/' })),
+      /does not name a database/
+    );
+  });
+});
+
+// ---------------------------------------------------------------------------
 // Item 7 — upload content validation (magic bytes + declared type + ext)
 // ---------------------------------------------------------------------------
 const PNG_BYTES = Buffer.concat([
@@ -395,11 +582,11 @@ describe('validateUpload (item 7)', () => {
 });
 
 // ---------------------------------------------------------------------------
-// Item 8 — keyed HMAC document hashing
+// Item 8 — keyed HMAC document hashing + per-type normalization (review 2)
 // ---------------------------------------------------------------------------
 describe('doc hash (item 8)', () => {
   test('stored hash is a keyed HMAC with a distinguishable prefix', () => {
-    const h = hashDoc('ABCDE1234F');
+    const h = hashDoc('pan', 'ABCDE1234F');
     assert.equal(h.startsWith('hmac-sha256:'), true);
     assert.equal(isCurrentHash(h), true);
   });
@@ -407,16 +594,45 @@ describe('doc hash (item 8)', () => {
   test('stored hash is NOT the plain SHA-256 of the document number', () => {
     const doc = 'ABCDE1234F';
     const plain = crypto.createHash('sha256').update(doc).digest('hex');
-    assert.notEqual(hashDoc(doc), plain);
-    assert.notEqual(hashDoc(doc), legacyHashDoc(doc));
+    assert.notEqual(hashDoc('pan', doc), plain);
+    assert.notEqual(hashDoc('pan', doc), legacyHashDoc(doc));
   });
 
   test('hashing is deterministic for the same input and key', () => {
-    assert.equal(hashDoc('ABCDE1234F'), hashDoc('ABCDE1234F'));
+    assert.equal(hashDoc('pan', 'ABCDE1234F'), hashDoc('pan', 'ABCDE1234F'));
   });
 
   test('different document numbers produce different hashes', () => {
-    assert.notEqual(hashDoc('ABCDE1234F'), hashDoc('ABCDE1234G'));
+    assert.notEqual(hashDoc('pan', 'ABCDE1234F'), hashDoc('pan', 'ABCDE1234G'));
+  });
+
+  test('PAN hashing is case-insensitive and separator-insensitive', () => {
+    assert.equal(hashDoc('pan', 'abcde1234f'), hashDoc('pan', 'ABCDE1234F'));
+    assert.equal(hashDoc('pan', 'AbCdE-1234-F'), hashDoc('pan', 'ABCDE1234F'));
+    assert.equal(hashDoc('pan', '  abcde 1234f  '), hashDoc('pan', 'ABCDE1234F'));
+    // …but a genuinely different PAN still differs.
+    assert.notEqual(hashDoc('pan', 'abcde1234g'), hashDoc('pan', 'ABCDE1234F'));
+  });
+
+  test('Aadhaar hashing uses a digits-only representation', () => {
+    assert.equal(hashDoc('aadhaar', '2345 6789 0123'), hashDoc('aadhaar', '234567890123'));
+    assert.equal(hashDoc('aadhaar', '2345-6789-0123'), hashDoc('aadhaar', '234567890123'));
+    assert.notEqual(hashDoc('aadhaar', '234567890123'), hashDoc('aadhaar', '234567890124'));
+  });
+
+  test('DL/voter/passport hashing uppercases and strips whitespace but keeps separators', () => {
+    assert.equal(hashDoc('dl', 'mh12 20200012345'), hashDoc('dl', 'MH1220200012345'));
+    // Hyphens are significant for DL — preserved, not stripped.
+    assert.notEqual(hashDoc('dl', 'mh12-20200012345'), hashDoc('dl', 'mh1220200012345'));
+    assert.equal(hashDoc('passport', ' ab1234567 '), hashDoc('passport', 'AB1234567'));
+  });
+
+  test('normalizeDocNumber applies the per-type rules', () => {
+    assert.equal(normalizeDocNumber('pan', ' abcde 1234f '), 'ABCDE1234F');
+    assert.equal(normalizeDocNumber('aadhaar', '2345 6789-0123'), '234567890123');
+    assert.equal(normalizeDocNumber('DL', 'mh12 2020'), 'MH122020');
+    assert.equal(normalizeDocNumber(null, '  x  '), 'x');
+    assert.equal(normalizeDocNumber('pan', null), '');
   });
 
   test('legacyHashDoc reproduces the pre-fix unsalted SHA-256 (legacy matching)', () => {
@@ -426,11 +642,46 @@ describe('doc hash (item 8)', () => {
     assert.equal(isCurrentHash(legacy), false);
   });
 
+  test('legacy candidates cover raw, normalized and lowercased legacy forms', () => {
+    const cands = legacyHashCandidates('pan', ' abcde 1234f ');
+    const expect = new Set([
+      crypto.createHash('sha256').update('abcde 1234f').digest('hex'), // raw as typed (trimmed by the legacy scheme)
+      crypto.createHash('sha256').update('ABCDE1234F').digest('hex'), // normalized
+      crypto.createHash('sha256').update('abcde1234f').digest('hex') // lowercased
+    ]);
+    assert.deepEqual(new Set(cands), expect);
+  });
+
+  test('docHashLookupCandidates includes the current HMAC and legacy forms', () => {
+    const cands = docHashLookupCandidates('pan', 'ABCDE1234F');
+    assert.equal(cands.includes(hashDoc('pan', 'ABCDE1234F')), true);
+    assert.equal(cands.includes(legacyHashDoc('ABCDE1234F')), true);
+    assert.equal(cands.length, new Set(cands).size, 'no duplicate candidates');
+  });
+
+  test('KYC_DOC_HMAC_KEY_PREVIOUS adds a rotation candidate for the old key', () => {
+    const primary = 'primary-key-at-least-32-characters-long!';
+    const previous = 'previous-key-at-least-32-characters-long!';
+    process.env.KYC_DOC_HMAC_KEY = primary;
+    process.env.KYC_DOC_HMAC_KEY_PREVIOUS = previous;
+    try {
+      const cands = docHashLookupCandidates('pan', 'ABCDE1234F');
+      const oldHash = 'hmac-sha256:' + crypto
+        .createHmac('sha256', previous).update('ABCDE1234F').digest('hex');
+      assert.equal(cands.includes(oldHash), true, 'old-key hash must be looked up during rotation');
+      // New rows still hash with the CURRENT key.
+      assert.equal(hashDoc('pan', 'ABCDE1234F'), cands[0]);
+    } finally {
+      delete process.env.KYC_DOC_HMAC_KEY;
+      delete process.env.KYC_DOC_HMAC_KEY_PREVIOUS;
+    }
+  });
+
   test('a different KYC_DOC_HMAC_KEY produces different hashes (key actually used)', () => {
-    const before = hashDoc('ABCDE1234F');
+    const before = hashDoc('pan', 'ABCDE1234F');
     process.env.KYC_DOC_HMAC_KEY = 'another-key-at-least-32-characters-long!!';
     try {
-      const after = hashDoc('ABCDE1234F');
+      const after = hashDoc('pan', 'ABCDE1234F');
       assert.notEqual(before, after);
       assert.equal(after.startsWith('hmac-sha256:'), true);
     } finally {
@@ -438,13 +689,31 @@ describe('doc hash (item 8)', () => {
     }
   });
 
-  test('falls back to a key derived from JWT_SECRET when KYC_DOC_HMAC_KEY is unset', () => {
+  test('falls back to a key derived from JWT_SECRET when KYC_DOC_HMAC_KEY is unset (non-production)', () => {
     delete process.env.KYC_DOC_HMAC_KEY;
-    const h = hashDoc('ABCDE1234F');
+    const h = hashDoc('pan', 'ABCDE1234F');
     const expected = 'hmac-sha256:' + crypto
       .createHmac('sha256', crypto.createHmac('sha256', JWT_SECRET).update('fixmyindia.kyc-doc-hash.v1').digest('base64'))
       .update('ABCDE1234F')
       .digest('hex');
     assert.equal(h, expected);
+  });
+
+  test('production never silently derives a key (review 5)', () => {
+    delete process.env.KYC_DOC_HMAC_KEY;
+    const savedNodeEnv = process.env.NODE_ENV;
+    process.env.NODE_ENV = 'production';
+    try {
+      assert.throws(
+        () => hashDoc('pan', 'ABCDE1234F'),
+        /KYC_DOC_HMAC_KEY .* required in production/
+      );
+      // …even when a previous (rotation) key is present.
+      process.env.KYC_DOC_HMAC_KEY_PREVIOUS = 'previous-key-at-least-32-characters-long!';
+      assert.throws(() => hashDoc('pan', 'ABCDE1234F'), /required in production/);
+    } finally {
+      process.env.NODE_ENV = savedNodeEnv;
+      delete process.env.KYC_DOC_HMAC_KEY_PREVIOUS;
+    }
   });
 });

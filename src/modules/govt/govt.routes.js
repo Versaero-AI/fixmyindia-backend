@@ -60,8 +60,14 @@ router.get('/posts', authRequired, govtOnly, async (req, res) => {
   }
 
   const where = {};
-  if (resolution.filters.state) where.state = resolution.filters.state;
-  if (resolution.filters.district) where.district = resolution.filters.district;
+  // Case/whitespace-insensitive matching so assignment and stored post
+  // values agree regardless of casing ("odisha" ≡ "Odisha").
+  if (resolution.filters.state) {
+    where.state = { equals: resolution.filters.state, mode: 'insensitive' };
+  }
+  if (resolution.filters.district) {
+    where.district = { equals: resolution.filters.district, mode: 'insensitive' };
+  }
   if (status) where.status = status;
   if (govtStatus) where.govtStatus = govtStatus;
 

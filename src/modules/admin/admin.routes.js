@@ -120,8 +120,11 @@ router.post('/users/:id/jurisdiction', async (req, res) => {
       .json({ error: 'govtState is required (null to clear the assignment)' });
   }
 
-  const clean = (v) =>
-    v == null || String(v).trim() === '' ? null : String(v).trim();
+  const clean = (v) => {
+    if (v == null) return null;
+    const s = String(v).trim().replace(/\s+/g, ' ');
+    return s === '' ? null : s;
+  };
   const govtState = clean(req.body.govtState);
   const govtDistrict = clean(req.body.govtDistrict);
 

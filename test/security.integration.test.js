@@ -1,11 +1,14 @@
 // test/security.integration.test.js — Phase 1 security regression INTEGRATION
-// tests. Spawns the real API server (src/server.js) against the local
-// PostgreSQL database, mints real JWTs and exercises every fix over HTTP.
+// tests. Spawns the real API server (src/server.js) against an ISOLATED
+// PostgreSQL test database, mints real JWTs and exercises every fix over HTTP.
 //
-// If PostgreSQL is unreachable the whole file is skipped (npm test stays green
-// on machines without a database); with a database present every test runs.
+// Database safety (review finding 3): the suite only runs when
+// TEST_DATABASE_URL is explicitly configured, and the safety guard refuses
+// (throws, never silently proceeds) any target that is not a recognizable
+// loopback test database distinct from DATABASE_URL. Fixtures are tracked by
+// id and cleanup only ever deletes what this run created.
 //
-// Covers items 1-8 of Phase 1.
+// Without TEST_DATABASE_URL the whole file is skipped (npm test stays green).
 const { test, before, after } = require('node:test');
 const assert = require('node:assert/strict');
 const { spawn, spawnSync } = require('child_process');
@@ -16,11 +19,32 @@ const crypto = require('crypto');
 const jwt = require('jsonwebtoken');
 require('dotenv').config();
 
+const { assertSafeTestDatabase } = require('./helpers/testDbGuard');
+const { hashDoc } = require('../src/lib/docHash');
+
 const REPO_ROOT = path.join(__dirname, '..');
 const PORT = Number(process.env.TEST_PORT || 4310);
 const BASE = `http://127.0.0.1:${PORT}`;
 const JWT_SECRET = process.env.JWT_SECRET;
 const UPLOADS_DIR = path.join(REPO_ROOT, 'uploads');
+
+// ---------------------------------------------------------------------------
+// Safety guard (runs at load): refuse unsafe database targets outright.
+// ---------------------------------------------------------------------------
+const TEST_DATABASE_URL = process.env.TEST_DATABASE_URL;
+let testDbInfo = null;
+
+if (TEST_DATABASE_URL) {
+  try {
+    testDbInfo = assertSafeTestDatabase({ testUrl: TEST_DATABASE_URL });
+  } catch (err) {
+    // Refusal — never fall through to executing against an unsafe target.
+    throw new Error(`Integration test safety guard refused execution: ${err.message}`);
+  }
+  // Redirect every DB touch in this process (probe, fixtures, cleanup) and
+  // the spawned API server to the isolated test database.
+  process.env.DATABASE_URL = TEST_DATABASE_URL;
+}
 
 // ---------------------------------------------------------------------------
 // Database probe (synchronous, at load time) — decides skip vs run.
@@ -38,8 +62,24 @@ function probeDb() {
   return r.status === 0;
 }
 
-const dbOk = probeDb();
-const SKIP = dbOk ? false : 'PostgreSQL unavailable — integration tests skipped';
+let dbOk = false;
+if (TEST_DATABASE_URL) {
+  dbOk = probeDb();
+  if (!dbOk) {
+    // Configured but unreachable: fail loudly with instructions instead of
+    // pretending the integration tests passed.
+    throw new Error(
+      `TEST_DATABASE_URL is set but the test database is unreachable: ${TEST_DATABASE_URL}\n` +
+      'Create and migrate it first, e.g.:\n' +
+      '  createdb fixmyindia_test\n' +
+      '  DATABASE_URL=<TEST_DATABASE_URL> npx prisma migrate deploy'
+    );
+  }
+}
+
+const SKIP = dbOk
+  ? false
+  : 'TEST_DATABASE_URL not set — integration tests skipped (explicit test database required)';
 
 const prisma = dbOk ? require('../src/config/prisma') : null;
 
@@ -189,6 +229,8 @@ async function createFixtures() {
   await makeUser('kycC', { displayName: 'KYC C' });
   await makeUser('kycD', { displayName: 'KYC D' });
   await makeUser('kycE', { displayName: 'KYC E' });
+  await makeUser('kycF', { displayName: 'KYC F (PAN case variant)' });
+  await makeUser('kycG', { displayName: 'KYC G (Aadhaar)' });
   await makeUser('legacyHolder', { displayName: 'Legacy Holder' });
 
   // Posts for visibility + jurisdiction tests
@@ -248,10 +290,10 @@ async function upload(token, { name, type, bytes }) {
   return api('/storage/upload', { method: 'POST', token, body: fd });
 }
 
-async function kyc(token, { docNumber, name = 'doc.png', type = 'image/png', bytes = PNG_BYTES }) {
+async function kyc(token, { docType = 'pan', docNumber, name = 'doc.png', type = 'image/png', bytes = PNG_BYTES }) {
   const fd = new FormData();
   fd.append('file', new Blob([bytes], { type }), name);
-  fd.append('docType', 'pan');
+  fd.append('docType', docType);
   fd.append('docNumber', docNumber);
   fd.append('fullName', 'Ravi Kumar');
   return api('/users/kyc', { method: 'POST', token, body: fd });
@@ -266,6 +308,16 @@ before(async () => {
   // Loud failure if the branch's migration has not been applied.
   await prisma.user.findFirst({ select: { govtState: true, govtDistrict: true } });
 
+  // Belt-and-braces: prove we are really connected to the configured test
+  // database before touching any data (guard finding 3).
+  const rows = await prisma.$queryRawUnsafe('SELECT current_database() AS db');
+  const currentDb = rows && rows[0] && String(rows[0].db);
+  assert.equal(
+    currentDb,
+    testDbInfo.database,
+    `integration tests must run against test database "${testDbInfo.database}", connected to "${currentDb}"`
+  );
+
   mockOcr = await startMockOcr();
   mockOcrPort = mockOcr.address().port;
 
@@ -273,6 +325,8 @@ before(async () => {
     cwd: REPO_ROOT,
     env: {
       ...process.env,
+      // Explicit: the spawned API server must use the same isolated test DB.
+      DATABASE_URL: TEST_DATABASE_URL,
       PORT: String(PORT),
       CASHFREE_BASE_URL: `http://127.0.0.1:${mockOcrPort}`,
       CASHFREE_CLIENT_ID: 'test-client',
@@ -760,4 +814,176 @@ test('item4: KYC fails closed when OCR omits the document number', { skip: SKIP 
   assert.equal(row.status, 'rejected');
   assert.equal(row.rejectionReason, 'missing_ocr_fields');
   created.kycs.push(row.id);
+});
+
+// ===========================================================================
+// Review finding 1 — Aadhaar format validation + fail-closed last-four
+// ===========================================================================
+// Mock OCR payloads for Aadhaar. expectQr is true for aadhaar, so qr.status
+// must be present and processable.
+const OCR_AADHAAR = (lastFour, uid) => ({
+  qr_details: {
+    status: 'VERIFIED',
+    name: 'Ravi Kumar',
+    ...(lastFour !== undefined ? { aadhaar_last_four_digit: lastFour } : {})
+  },
+  document_fields: { name: 'Ravi Kumar', ...(uid ? { uid } : {}) },
+  verification_details: {},
+  quality_checks: {},
+  fraud_checks: {}
+});
+
+test('review1: malformed Aadhaar numbers are rejected 400 before contacting the provider', { skip: SKIP }, async () => {
+  // Too short after normalization (spaces stripped → 8 digits).
+  const short = await kyc(mintToken(U.kycG), {
+    docType: 'aadhaar',
+    docNumber: '1234 5678'
+  });
+  assert.equal(short.status, 400);
+  assert.ok(short.body.error.includes('Invalid Aadhaar number'));
+
+  // First digit 0 violates the UIDAI 2-9 rule.
+  const badFirst = await kyc(mintToken(U.kycG), {
+    docType: 'aadhaar',
+    docNumber: '012345678901'
+  });
+  assert.equal(badFirst.status, 400);
+
+  // No provider call, no KYC row created by the rejected attempts.
+  const row = await prisma.userKyc.findUnique({ where: { userId: U.kycG.id } });
+  assert.equal(row, null, 'invalid-format attempts must not create a KYC row');
+});
+
+test('review1: Aadhaar fails closed with missing_ocr_fields when the last-four comparison cannot be performed', { skip: SKIP }, async () => {
+  // OCR returns a non-numeric last-four → comparison is impossible.
+  nextOcrResponse = OCR_AADHAAR('AB1');
+  const r = await kyc(mintToken(U.kycC), {
+    docType: 'aadhaar',
+    docNumber: '9876 5432 1098'
+  });
+  assert.equal(r.status, 200);
+  assert.equal(r.body.status, 'rejected');
+  assert.equal(r.body.rejectionReason, 'missing_ocr_fields');
+
+  const row = await prisma.userKyc.findUnique({ where: { userId: U.kycC.id } });
+  assert.equal(row.status, 'rejected');
+  assert.notEqual(row.status, 'verified', 'must never verify when comparison cannot be performed');
+  created.kycs.push(row.id);
+});
+
+test('review1: Aadhaar last-four mismatch rejects with aadhaar_number_mismatch', { skip: SKIP }, async () => {
+  // Supplied number ends 0123, OCR says 9999.
+  nextOcrResponse = OCR_AADHAAR('9999');
+  const r = await kyc(mintToken(U.kycB), {
+    docType: 'aadhaar',
+    docNumber: '2345 6789 0123'
+  });
+  assert.equal(r.status, 200);
+  assert.equal(r.body.status, 'rejected');
+  assert.equal(r.body.rejectionReason, 'aadhaar_number_mismatch');
+
+  const row = await prisma.userKyc.findUnique({ where: { userId: U.kycB.id } });
+  assert.equal(row.status, 'rejected');
+  created.kycs.push(row.id);
+});
+
+test('review1: Aadhaar happy path verifies when the (normalized) last-four matches', { skip: SKIP }, async () => {
+  // Spaced input normalizes to digits-only: last four 1234. Distinct from
+  // the numbers used by the rejected attempts above so the duplicate check
+  // (which is status-agnostic) does not fire.
+  nextOcrResponse = OCR_AADHAAR('1234');
+  const r = await kyc(mintToken(U.kycG), {
+    docType: 'aadhaar',
+    docNumber: '3456 7890 1234'
+  });
+  assert.equal(r.status, 200);
+  assert.equal(r.body.status, 'verified');
+  assert.equal(r.body.rejectionReason, null);
+
+  const row = await prisma.userKyc.findUnique({ where: { userId: U.kycG.id } });
+  assert.ok(row, 'KYC row must exist');
+  assert.ok(row.docHash.startsWith('hmac-sha256:'));
+  // Formatting-variant hashing: the spaced form equals the digits-only form.
+  assert.equal(row.docHash, hashDoc('aadhaar', '345678901234'));
+  created.kycs.push(row.id);
+});
+
+// ===========================================================================
+// Review finding 2 — document hash normalization (case / formatting)
+// ===========================================================================
+test('review2: PAN submitted with different case/spacing hits the same HMAC (duplicate detected)', { skip: SKIP }, async () => {
+  // kycA stored 'ABCDE1234F'; kycF submits a messy variant of the same PAN.
+  nextOcrResponse = OCR_FULL_PAN('ABCDE1234F');
+  const r = await kyc(mintToken(U.kycF), { docNumber: ' abcde 1234f ' });
+  assert.equal(r.status, 409);
+  assert.equal(r.body.error, 'This document is already linked to another account');
+
+  // And the stored hash equals the hash of the normalized form.
+  const rowA = await prisma.userKyc.findUnique({ where: { userId: U.kycA.id } });
+  assert.equal(rowA.docHash, hashDoc('pan', 'ABCDE1234F'));
+  assert.equal(hashDoc('pan', ' abcde 1234f '), hashDoc('pan', 'ABCDE1234F'));
+  assert.equal(hashDoc('pan', 'abcde1234f'), hashDoc('pan', 'ABCDE1234F'));
+});
+
+test('review2: Aadhaar formatted and unformatted inputs hash identically', { skip: SKIP }, async () => {
+  assert.equal(hashDoc('aadhaar', '2345 6789 0123'), hashDoc('aadhaar', '234567890123'));
+  assert.equal(hashDoc('aadhaar', '2345-6789-0123'), hashDoc('aadhaar', '234567890123'));
+  assert.notEqual(hashDoc('aadhaar', '234567890123'), hashDoc('aadhaar', '234567890124'));
+});
+
+// ===========================================================================
+// Review finding 4 — jurisdiction normalization (regression)
+// ===========================================================================
+test('review4: state/district query params are case- and whitespace-insensitive within jurisdiction', { skip: SKIP }, async () => {
+  const byState = await api('/govt/posts?state=ODISHA', { token: mintToken(U.govtAssigned) });
+  assert.equal(byState.status, 200);
+  const sids = byState.body.map((p) => p.id);
+  assert.equal(sids.includes(U.postActive.id), true, 'in-jurisdiction post visible for ODISHA');
+  assert.equal(sids.includes(U.postOtherState.id), false);
+
+  const byDistrict = await api('/govt/posts?district=%20bhubaneswar%20', { token: mintToken(U.govtAssigned) });
+  assert.equal(byDistrict.status, 200);
+  const dids = byDistrict.body.map((p) => p.id);
+  assert.equal(dids.includes(U.postActive.id), true, 'in-jurisdiction post visible for padded district');
+  assert.equal(dids.includes(U.postOtherDistrict.id), false);
+});
+
+test('review4: out-of-jurisdiction params still 403 regardless of case (boundaries preserved)', { skip: SKIP }, async () => {
+  const state = await api('/govt/posts?state=MAHARASHTRA', { token: mintToken(U.govtAssigned) });
+  assert.equal(state.status, 403);
+  assert.equal(state.body.error, 'Requested state is outside your assigned jurisdiction');
+
+  const district = await api('/govt/posts?district=%20CUTTACK%20', { token: mintToken(U.govtAssigned) });
+  assert.equal(district.status, 403);
+  assert.equal(district.body.error, 'Requested district is outside your assigned jurisdiction');
+});
+
+test('review4: admin assignment normalizes stored values and scope comparison follows', { skip: SKIP }, async () => {
+  // Padded input must be stored trimmed.
+  const assign = await api(`/admin/users/${U.govtTarget.id}/jurisdiction`, {
+    method: 'POST',
+    token: mintToken(U.admin),
+    body: { govtState: '  odisha  ', govtDistrict: ' Bhubaneswar  ' }
+  });
+  assert.equal(assign.status, 200);
+  assert.equal(assign.body.govtState, 'odisha');
+  assert.equal(assign.body.govtDistrict, 'Bhubaneswar');
+
+  // The assignment is applied case-insensitively against stored post values.
+  const list = await api('/govt/posts', { token: mintToken(U.govtTarget) });
+  assert.equal(list.status, 200);
+  const ids = list.body.map((p) => p.id);
+  assert.equal(ids.includes(U.postActive.id), true, 'Odisha/Bhubaneswar post visible to odisha/Bhubaneswar assignment');
+  assert.equal(ids.includes(U.postOtherState.id), false);
+
+  // Narrowing with a case variant of the assignment is still authorized…
+  const narrowed = await api('/govt/posts?state=ODISHA', { token: mintToken(U.govtTarget) });
+  assert.equal(narrowed.status, 200);
+
+  // …while a case variant of an outside state is still refused.
+  const outside = await api('/govt/posts?state=maharashtra', { token: mintToken(U.govtTarget) });
+  assert.equal(outside.status, 403);
+  // (govtTarget's fixture row is deleted by the after() cleanup, so no
+  // explicit reset is needed — and this keeps the sensitive-rate-limit
+  // budget of the suite intact.)
 });
