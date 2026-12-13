@@ -1,12 +1,14 @@
 // src/modules/users/user.routes.js
 const express = require('express');
 const router = express.Router();
+const crypto = require('crypto');
 const prisma = require('../../config/prisma');
 const { authRequired, optionalAuth } = require('../../middleware/auth');
-const { sensitiveLimiter } = require('../../middleware/rateLimit');
+const { sensitiveLimiter, wsTicketLimiter } = require('../../middleware/rateLimit');
 const { hashDoc, docHashLookupCandidates, normalizeDocNumber, validateDocNumber } = require('../../lib/docHash');
 const { validateUpload } = require('../../lib/fileType');
 const { describeProviderError } = require('../../lib/providerLog');
+const { redis } = require('../../lib/redis');
 
 const axios = require('axios');
 const multer = require('multer');
@@ -327,6 +329,32 @@ router.patch('/me', authRequired, async (req, res) => {
     console.error('Error updating user:', err);
     res.status(500).json({ error: 'Server error' });
   }
+});
+
+// POST /users/ws-ticket — short-lived, single-use WebSocket ticket.
+// Finding 3B: JWTs must never travel in query strings (URLs are recorded in
+// reverse-proxy and monitoring logs). The client exchanges its normal
+// Authorization-header JWT for a ticket that:
+//   - expires after WS_TICKET_TTL_SEC (Redis TTL),
+//   - is single-use (ws-server.js redeems it with an atomic GET+DEL),
+//   - is bound to this user (the stored value IS the user id),
+//   - is never logged.
+// ws-server.js accepts ONLY tickets — there is deliberately no `?token=`
+// JWT fallback. CLIENT CHANGE: call this endpoint before connecting.
+const WS_TICKET_TTL_SEC = 30;
+router.post('/ws-ticket', wsTicketLimiter, authRequired, async (req, res) => {
+  const userId = req.user.id;
+  // 24 random bytes → 32-char base64url string (unguessable, URL-safe)
+  const ticket = crypto.randomBytes(24).toString('base64url');
+  try {
+    await redis.set(`ws-ticket:${ticket}`, userId, 'EX', WS_TICKET_TTL_SEC);
+  } catch (err) {
+    // Fail CLOSED — without Redis the WS server cannot verify tickets anyway.
+    console.error('ws-ticket issue failed:', err && err.name, err && err.code);
+    return res.status(503).json({ error: 'Service temporarily unavailable' });
+  }
+  // The ticket value itself is never written to any log.
+  res.json({ ticket, expiresIn: WS_TICKET_TTL_SEC });
 });
 
 // GET /users/check-username?username=...

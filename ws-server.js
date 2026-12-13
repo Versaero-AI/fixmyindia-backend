@@ -21,7 +21,6 @@ require('dotenv').config();
 const crypto = require('crypto');
 const path = require('path');
 const WebSocket = require('ws');
-const jwt = require('jsonwebtoken');
 
 const log = require('./src/lib/logger');
 const { validateConfig } = require('./src/lib/config');
@@ -38,6 +37,50 @@ const __wsPortRaw = process.env.WS_PORT || process.env.PORT_WS || process.env.PO
 const parsed = parseInt(String(__wsPortRaw).replace(/[^0-9]/g, ''), 10);
 const WS_PORT = Number.isFinite(parsed) && parsed > 0 ? parsed : 4001;
 
+// ---------------------------------------------------------------------------
+// Connection policy (findings 3B / 3C)
+// ---------------------------------------------------------------------------
+
+// Origin allowlist — the SAME list the HTTP API uses for CORS (validateConfig
+// above already refuses localhost/'*' when NODE_ENV=production). Browsers
+// always send Origin on a WS handshake; non-browser clients (mobile apps)
+// may send none, which is allowed — identical to the HTTP CORS policy.
+const ALLOWED_ORIGINS = (process.env.CORS_ORIGINS ||
+  'http://localhost:3000,http://localhost:5173,http://localhost:4000')
+  .split(',')
+  .map((s) => s.trim())
+  .filter(Boolean);
+
+// Per-IP handshake rate limit, shared by every WS worker through Redis so
+// multiple instances cannot each grant the full budget.
+const CONN_RATE_LIMIT = (() => {
+  const n = Number.parseInt(process.env.WS_CONN_RATE_LIMIT, 10);
+  return Number.isFinite(n) && n > 0 ? n : 60; // handshakes per IP per window
+})();
+const CONN_RATE_WINDOW_SEC = 60;
+
+// Hard cap for a single inbound frame. The protocol only ever carries tiny
+// control messages (ping / resume / ack) — anything larger is abuse or a
+// client bug, and must not be buffered.
+const MAX_PAYLOAD_BYTES = 64 * 1024;
+
+// Single-use ticket redemption, atomic in Redis: GET then DEL in one script
+// so two simultaneous handshakes can never both redeem the same ticket
+// (replay-proof), and an expired ticket simply yields nil.
+const TICKET_CONSUME_SCRIPT = `
+local v = redis.call('GET', KEYS[1])
+if v then redis.call('DEL', KEYS[1]) end
+return v
+`;
+
+function clientIp(req) {
+  const raw = (req.socket && req.socket.remoteAddress) || '';
+  // Node reports IPv4-mapped IPv6 (::ffff:127.0.0.1) — normalise so one
+  // client cannot burn two budgets. NOT X-Forwarded-For: that header is
+  // client-controlled unless a trusted proxy strips it (see README).
+  return String(raw).replace(/^::ffff:/, '') || 'unknown';
+}
+
 // In-process registry of sockets owned by THIS node only.
 const socketMap = new Map(); // socketId -> { ws, userId, sessionId }
 
@@ -45,17 +88,26 @@ function makeSocketId(userId) {
   return `${userId}:${Date.now()}:${crypto.randomInt(1e6)}`;
 }
 
-function extractUserIdFromPayload(payload) {
-  if (!payload) return null;
-  return payload.sub || payload.id || null;
-}
-
 // ---------------------------------------------------------------------------
 // WebSocket server
 // ---------------------------------------------------------------------------
 let wss;
 try {
-  wss = new WebSocket.Server({ port: WS_PORT });
+  wss = new WebSocket.Server({
+    port: WS_PORT,
+    // Finding 3C: cap inbound frame size (protocol messages are tiny).
+    maxPayload: MAX_PAYLOAD_BYTES,
+    // Finding 3C: reject disallowed origins DURING the handshake (HTTP 403),
+    // before any Redis or database work happens. Allowed: exact allowlist
+    // matches and requests with no Origin header (non-browser clients).
+    verifyClient: (info, callback) => {
+      const origin = info.origin;
+      const allowed = !origin || ALLOWED_ORIGINS.includes(origin);
+      // callback(result, code): ws defaults the failure code to 401 — an
+      // origin violation is explicitly a 403.
+      callback(allowed, allowed ? undefined : 403, allowed ? undefined : 'Origin not allowed');
+    },
+  });
 } catch (e) {
   log.error({ mod: 'ws' }, 'failed to start WebSocket server:', e && e.message);
   process.exit(1);
@@ -139,31 +191,84 @@ wss.on('connection', async (ws, req) => {
   let socketId = null;
   let userId = null;
 
-  try {
-    const url = new URL(req.url, `http://${req.headers.host}`);
-    const token = url.searchParams.get('token') || null;
-    if (!token) {
-      log.warn({ mod: 'ws' }, 'connection rejected — no token provided');
-      ws.close(4001, 'no_token');
-      return;
-    }
+  // Failure handlers FIRST (finding 3C): an 'error' event with no listener
+  // crashes the process, and a client that disconnects while we are still
+  // authenticating must never leave a registry entry behind.
+  ws.on('error', (err) => log.warn({ mod: 'ws' }, 'socket error', err && err.message));
 
-    let payload;
+  ws.on('close', async (code, reason) => {
+    log.info({ mod: 'ws' }, 'closed', { userId, socketId, code, reason: String(reason || '') });
+    if (!socketId) return; // never finished auth — nothing was registered
     try {
-      payload = jwt.verify(token, process.env.JWT_SECRET);
+      // Only remove OUR socket id — never another node's.
+      await redis.srem(`user:sockets:${userId}`, socketId);
+      await redis.del(`socket:${socketId}`);
     } catch (e) {
-      log.warn({ mod: 'ws' }, 'token verify failed:', e.message);
-      ws.close(4002, 'invalid_token');
+      log.warn({ mod: 'ws' }, 'redis cleanup err', e.message);
+    }
+    socketMap.delete(socketId);
+    metrics.setGauge('ws_active_connections', {}, socketMap.size);
+  });
+
+  try {
+    const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
+
+    // Finding 3B: JWTs are NEVER accepted in the query string — URLs end up
+    // in reverse-proxy and monitoring logs. Legacy clients are told exactly
+    // what changed; there is deliberately no `?token=` JWT fallback.
+    if (url.searchParams.has('token')) {
+      log.warn({ mod: 'ws' }, 'connection rejected — JWT query auth removed; fetch POST /users/ws-ticket first');
+      ws.close(4001, 'ticket_required');
       return;
     }
 
-    userId = extractUserIdFromPayload(payload);
-    if (!userId) {
-      log.warn({ mod: 'ws' }, 'token payload missing user id');
-      ws.close(4003, 'invalid_payload');
+    const ticket = url.searchParams.get('ticket');
+    if (!ticket || !/^[A-Za-z0-9_-]{16,128}$/.test(ticket)) {
+      log.warn({ mod: 'ws' }, 'connection rejected — missing or malformed ticket');
+      ws.close(4001, 'no_ticket');
       return;
     }
 
+    // Per-IP handshake rate limit (finding 3C) — Redis-backed so all WS
+    // workers share one budget. Runs BEFORE ticket/DB work so floods are
+    // cheap to reject. Fails CLOSED: if Redis is unreachable we cannot
+    // verify tickets either, so refusing the connection is the safe outcome.
+    let connCount = 0;
+    try {
+      const key = `ws:conn:${clientIp(req)}`;
+      connCount = await redis.incr(key);
+      if (connCount === 1) await redis.expire(key, CONN_RATE_WINDOW_SEC);
+    } catch (e) {
+      log.warn({ mod: 'ws' }, 'rate-limit unavailable — rejecting connection', e.message);
+      ws.close(1013, 'try_again_later');
+      return;
+    }
+    if (connCount > CONN_RATE_LIMIT) {
+      log.warn({ mod: 'ws' }, 'connection rate limit exceeded', { ip: clientIp(req) });
+      ws.close(4029, 'rate_limited');
+      return;
+    }
+
+    // Single-use ticket redemption (atomic GET+DEL): unknown, expired and
+    // REPLAYED tickets all yield nil. The stored value IS the bound user id.
+    let ticketUserId = null;
+    try {
+      ticketUserId = await redis.eval(TICKET_CONSUME_SCRIPT, 1, `ws-ticket:${ticket}`);
+    } catch (e) {
+      log.warn({ mod: 'ws' }, 'ticket verification unavailable — rejecting connection', e.message);
+      ws.close(1013, 'try_again_later');
+      return;
+    }
+    if (!ticketUserId || typeof ticketUserId !== 'string') {
+      log.warn({ mod: 'ws' }, 'connection rejected — unknown, expired or replayed ticket');
+      ws.close(4002, 'invalid_ticket');
+      return;
+    }
+    userId = ticketUserId;
+
+    // Finding 3A: FRESH database status check — ticket and JWT claims are
+    // never trusted for account state (it may have changed within the
+    // ticket's 30s lifetime). Same rules as HTTP authRequired.
     const user = await prisma.user.findUnique({
       where: { id: userId },
       select: { id: true, status: true, role: true }
@@ -174,14 +279,27 @@ wss.on('connection', async (ws, req) => {
       ws.close(4004, 'user_not_found');
       return;
     }
-    if (['banned', 'deleted'].includes(user.status)) {
-      log.warn({ mod: 'ws' }, 'auth failed: user banned/deleted', userId, user.status);
+    if (['banned', 'deleted', 'suspended'].includes(user.status)) {
+      log.warn({ mod: 'ws' }, 'auth failed: account not active', userId, user.status);
       ws.close(4005, 'forbidden');
       return;
     }
     if (user.status === 'disabled') {
       log.warn({ mod: 'ws' }, 'auth failed: user disabled', userId);
       ws.close(4006, 'disabled');
+      return;
+    }
+    if (user.status !== 'active') {
+      // Default-deny for any future status value.
+      log.warn({ mod: 'ws' }, 'auth failed: non-active status', userId, user.status);
+      ws.close(4005, 'forbidden');
+      return;
+    }
+
+    // The client may have vanished while we were checking — never register
+    // a dead socket (the close handler above already ran with socketId null).
+    if (ws.readyState !== WebSocket.OPEN) {
+      log.warn({ mod: 'ws' }, 'client disconnected during auth', userId);
       return;
     }
 
@@ -193,6 +311,18 @@ wss.on('connection', async (ws, req) => {
     // Registry + heartbeat (the sweeper relies on the `socket:` key expiring)
     await redis.sadd(`user:sockets:${userId}`, socketId);
     await redis.set(`socket:${socketId}`, JSON.stringify({ userId, nodeId: NODE_ID, sessionId }), 'EX', 60 * 60 * 24);
+
+    // Re-check AFTER the awaited writes: if the client closed while we were
+    // registering, the early close handler may have run before socketId was
+    // set — clean up inline so no stale registry entry survives.
+    if (ws.readyState !== WebSocket.OPEN) {
+      socketMap.delete(socketId);
+      try {
+        await redis.srem(`user:sockets:${userId}`, socketId);
+        await redis.del(`socket:${socketId}`);
+      } catch (e) { /* best effort — the sweeper covers any leftover */ }
+      return;
+    }
 
     ws.__socketId = socketId;
     ws.__userId = userId;
@@ -251,21 +381,6 @@ wss.on('connection', async (ws, req) => {
         log.warn({ mod: 'ws' }, 'message handler error:', e.message);
       }
     });
-
-    ws.on('close', async (code, reason) => {
-      log.info({ mod: 'ws' }, 'closed', { userId, socketId, code, reason: String(reason || '') });
-      try {
-        // Only remove OUR socket id — never another node's.
-        await redis.srem(`user:sockets:${userId}`, socketId);
-        await redis.del(`socket:${socketId}`);
-      } catch (e) {
-        log.warn({ mod: 'ws' }, 'redis cleanup err', e.message);
-      }
-      socketMap.delete(socketId);
-      metrics.setGauge('ws_active_connections', {}, socketMap.size);
-    });
-
-    ws.on('error', (err) => log.warn({ mod: 'ws' }, 'socket error', err && err.message));
 
     ws.send(JSON.stringify({ type: 'connected', userId, socketId, sessionId, nodeId: NODE_ID }));
   } catch (err) {
