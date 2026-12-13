@@ -1,9 +1,18 @@
 // src/server.js
 require('dotenv').config();
+
 const express = require('express');
 const cors = require('cors');
 const helmet = require('helmet');
 const path = require('path');
+
+const { validateConfig } = require('./lib/config');
+validateConfig(); // fail fast on missing/weak secrets before anything binds
+
+const log = require('./lib/logger');
+const metrics = require('./lib/metrics');
+const { ping: redisPing, quit: quitRedis } = require('./lib/redis');
+const prisma = require('./config/prisma');
 const { sensitiveLimiter, authLimiter, otpRequestLimiter } = require('./middleware/rateLimit');
 
 const authRoutes = require('./modules/auth/auth.routes');
@@ -26,6 +35,7 @@ const deviceRoutes = require('./modules/devices/device.routes');
 const app = express();
 
 app.use(helmet());
+app.use(metrics.httpRequestMiddleware());
 
 // CORS: explicit allowlist via CORS_ORIGINS (comma-separated).
 // Falls back to common local dev origins; never reflects arbitrary origins.
@@ -51,9 +61,46 @@ app.use(express.urlencoded({ extended: true }));
 // Serve uploaded files (GET http://IP:PORT/files/<filename>)
 app.use('/files', express.static(path.join(__dirname, '..', 'uploads')));
 
+// ---------------------------------------------------------------------------
+// Health & observability
+// ---------------------------------------------------------------------------
+
+// Liveness: process is up. Never touches dependencies (k8s restarts on fail).
+app.get('/healthz', (req, res) => {
+  res.json({ status: 'ok', uptime: process.uptime(), nodeId: process.pid });
+});
+
+// Readiness: can we actually serve traffic? LB/k8s removes us on failure.
+app.get('/readyz', async (req, res) => {
+  const checks = {};
+
+  try {
+    await prisma.$queryRaw`SELECT 1`;
+    checks.database = 'ok';
+  } catch (err) {
+    checks.database = 'error';
+    log.error({ mod: 'readyz' }, 'database check failed', err);
+  }
+
+  checks.redis = (await redisPing(1500)) ? 'ok' : 'error';
+
+  const ready = Object.values(checks).every((v) => v === 'ok');
+  res.status(ready ? 200 : 503).json({ status: ready ? 'ready' : 'unavailable', checks });
+});
+
+// Prometheus metrics
+app.get('/metrics', (req, res) => {
+  res.set('Content-Type', 'text/plain; version=0.0.4');
+  res.send(metrics.render());
+});
+
 app.get('/', (req, res) => {
   res.json({ status: 'ok', service: 'FixMyIndia API' });
 });
+
+// ---------------------------------------------------------------------------
+// Routes
+// ---------------------------------------------------------------------------
 
 // Public / auth (rate-limited: OTP endpoints are the abuse hotspot)
 app.use('/auth/request-otp', otpRequestLimiter);
@@ -89,7 +136,8 @@ app.use((req, res) => {
 // Global error handler — JSON per README §5.2 (Express 5 forwards async errors here)
 // eslint-disable-next-line no-unused-vars
 app.use((err, req, res, next) => {
-  console.error(`[${new Date().toISOString()}] Unhandled error:`, err);
+  log.error({ mod: 'http', method: req.method, path: req.path }, err);
+  metrics.inc('http_errors_total', {}, 1);
   if (res.headersSent) return next(err);
   res.status(err.status || 500).json({
     error: err.code || 'INTERNAL_ERROR',
@@ -97,13 +145,55 @@ app.use((err, req, res, next) => {
   });
 });
 
-// init WhatsApp on startup
-whatsapp.init().catch(err => {
-  console.error('WhatsApp init error:', err);
+// ---------------------------------------------------------------------------
+// Boot
+// ---------------------------------------------------------------------------
+
+// init WhatsApp on startup (non-fatal if it fails)
+whatsapp.init().catch((err) => {
+  log.error({ mod: 'whatsapp' }, 'WhatsApp init error:', err);
 });
 
-
 const PORT = process.env.PORT || 4000;
-app.listen(PORT, () => {
-  console.log(`FixMyIndia API running on port ${PORT}`);
+const server = app.listen(PORT, () => {
+  log.info({ mod: 'http' }, `FixMyIndia API running on port ${PORT} (env: ${process.env.NODE_ENV || 'development'})`);
+});
+
+// ---------------------------------------------------------------------------
+// Graceful shutdown — drain connections, then close DB/Redis cleanly so
+// in-flight requests finish instead of being cut off (PM2/k8s send SIGTERM).
+// ---------------------------------------------------------------------------
+let shuttingDown = false;
+
+async function shutdown(signal) {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  log.info({ mod: 'http' }, `received ${signal}, draining...`);
+
+  // Stop accepting new connections; give in-flight requests 10s to finish
+  server.close(async () => {
+    log.info({ mod: 'http' }, 'http server closed');
+    try {
+      await quitRedis();
+      await prisma.$disconnect();
+      log.info({ mod: 'http' }, 'graceful shutdown complete');
+      process.exit(0);
+    } catch (err) {
+      log.error({ mod: 'http' }, 'shutdown error', err);
+      process.exit(1);
+    }
+  });
+
+  setTimeout(() => {
+    log.error({ mod: 'http' }, 'forced shutdown after timeout');
+    process.exit(1);
+  }, 10 * 1000).unref();
+}
+
+process.on('SIGTERM', () => shutdown('SIGTERM'));
+process.on('SIGINT', () => shutdown('SIGINT'));
+process.on('unhandledRejection', (reason) => log.error({ mod: 'http' }, 'unhandledRejection', reason));
+process.on('uncaughtException', (err) => {
+  log.error({ mod: 'http' }, 'uncaughtException', err);
+  shutdown('uncaughtException');
 });

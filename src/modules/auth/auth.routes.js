@@ -2,34 +2,14 @@
 const express = require('express');
 const router = express.Router();
 const jwt = require('jsonwebtoken');
-const crypto = require('crypto');
 const prisma = require('../../config/prisma');
 const whatsapp = require('../../services/whatsapp');
+const { normalizePhone, generateOtp, pruneStore, checkOtp } = require('../../lib/otp');
 
 // In-memory OTP stores (dev only — use Redis for multi-instance deployments)
 // phone -> { otp, createdAt, attempts }
 const loginOtpStore = new Map();
 const enableOtpStore = new Map();
-
-const OTP_TTL_MS = 5 * 60 * 1000;        // OTPs expire after 5 minutes
-const MAX_OTP_ATTEMPTS = 5;              // brute-force protection per OTP
-const MAX_STORE_SIZE = 10000;            // prevent unbounded memory growth
-
-// Normalise Indian phone numbers: strips +91 / 0 prefix, validates 10 digits starting 6-9
-function normalizePhone(raw) {
-  if (typeof raw !== 'string') return null;
-  let p = raw.replace(/[\s\-().]/g, '');
-  if (p.startsWith('+91')) p = p.slice(3);
-  else if (p.startsWith('91') && p.length === 12) p = p.slice(2);
-  if (p.startsWith('0') && p.length === 11) p = p.slice(1);
-  if (!/^[6-9]\d{9}$/.test(p)) return null;
-  return p;
-}
-
-// Cryptographically secure 6-digit OTP (Math.random is not CSPRNG)
-function generateOtp() {
-  return crypto.randomInt(100000, 1000000).toString();
-}
 
 // Only log OTPs outside production — logs are often shipped to third parties
 function logFallbackOtp(kind, phone, otp) {
@@ -38,27 +18,6 @@ function logFallbackOtp(kind, phone, otp) {
     return;
   }
   console.log(`(FALLBACK) ${kind} OTP for ${phone}: ${otp}`);
-}
-
-function isExpired(record) {
-  return !record || Date.now() - record.createdAt > OTP_TTL_MS;
-}
-
-// Drop expired entries so the stores can't grow forever
-function pruneStore(store) {
-  if (store.size < MAX_STORE_SIZE) return;
-  for (const [key, record] of store) {
-    if (isExpired(record)) store.delete(key);
-  }
-  // Still oversized after pruning (all fresh) — drop oldest entries
-  if (store.size >= MAX_STORE_SIZE) {
-    const excess = store.size - MAX_STORE_SIZE;
-    let i = 0;
-    for (const key of store.keys()) {
-      if (i++ >= excess) break;
-      store.delete(key);
-    }
-  }
 }
 
 function issueToken(user) {
@@ -121,15 +80,13 @@ router.post('/verify-otp', async (req, res) => {
 
   const record = loginOtpStore.get(phone);
 
-  if (isExpired(record)) {
-    loginOtpStore.delete(phone);
-    return res.status(400).json({ error: 'OTP expired, please request a new one' });
-  }
-
-  // Count every failed attempt; wipe the OTP after too many guesses
-  if (record.otp !== otp) {
-    record.attempts += 1;
-    if (record.attempts >= MAX_OTP_ATTEMPTS) {
+  const result = checkOtp(record, otp);
+  if (!result.ok) {
+    if (result.reason === 'expired') {
+      loginOtpStore.delete(phone);
+      return res.status(400).json({ error: 'OTP expired, please request a new one' });
+    }
+    if (result.reason === 'locked') {
       loginOtpStore.delete(phone);
       return res.status(429).json({ error: 'Too many wrong attempts, please request a new OTP' });
     }
@@ -219,14 +176,13 @@ router.post('/enable-verify', async (req, res) => {
 
   const record = enableOtpStore.get(phone);
 
-  if (isExpired(record)) {
-    enableOtpStore.delete(phone);
-    return res.status(400).json({ error: 'OTP expired, please request a new one' });
-  }
-
-  if (record.otp !== otp) {
-    record.attempts += 1;
-    if (record.attempts >= MAX_OTP_ATTEMPTS) {
+  const result = checkOtp(record, otp);
+  if (!result.ok) {
+    if (result.reason === 'expired') {
+      enableOtpStore.delete(phone);
+      return res.status(400).json({ error: 'OTP expired, please request a new one' });
+    }
+    if (result.reason === 'locked') {
       enableOtpStore.delete(phone);
       return res.status(429).json({ error: 'Too many wrong attempts, please request a new OTP' });
     }

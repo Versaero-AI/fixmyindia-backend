@@ -1,8 +1,8 @@
 // src/modules/notifications/service.js
 const prisma = require('../../config/prisma');
-const Redis = require('ioredis');
-const redis = new Redis(process.env.REDIS_URL || 'redis://localhost:6379');
-const { publishUserPush } = require('../../lib/mqtt'); // your mqtt helper
+const { redis, publishUserEvent } = require('../../lib/redis');
+const { publishUserPush } = require('../../lib/mqtt');
+const log = require('../../lib/logger');
 
 /**
  * createAndPushNotifications(opts)
@@ -86,7 +86,7 @@ async function createAndPushNotifications(opts = {}) {
       });
       return row;
     } catch (e) {
-      console.error('[notify] prisma.notification.create error for user', uId, e && e.message);
+      log.error({ mod: 'notify' }, 'prisma.notification.create error for user', uId, e);
       return null;
     }
   });
@@ -100,7 +100,7 @@ async function createAndPushNotifications(opts = {}) {
       // ensure referenced message exists to avoid FK violation
       const messageExists = await prisma.message.findUnique({ where: { id: messageId }, select: { id: true } });
       if (!messageExists) {
-        console.warn('[notify] referenced messageId does not exist, skipping MessageDelivery creation:', messageId);
+        log.warn({ mod: 'notify' }, 'referenced messageId does not exist, skipping MessageDelivery creation:', messageId);
       } else {
         const deliveries = toNotify.map(uId => ({ messageId, userId: uId }));
         try {
@@ -108,7 +108,7 @@ async function createAndPushNotifications(opts = {}) {
           await prisma.messageDelivery.createMany({ data: deliveries, skipDuplicates: true });
         } catch (e) {
           // fallback per-row create with best-effort ignore of FK/duplicate errors
-          console.warn('[notify] createMany messageDelivery failed, falling back to per-row create:', e && e.message);
+          log.warn({ mod: 'notify' }, 'createMany messageDelivery failed, falling back to per-row create:', e);
           for (const d of deliveries) {
             try {
               await prisma.messageDelivery.create({
@@ -124,14 +124,14 @@ async function createAndPushNotifications(opts = {}) {
               if (msg.includes('Foreign key') || msg.includes('constraint') || msg.includes('duplicate')) {
                 // expected possible error - ignore
               } else {
-                console.warn('[notify] messageDelivery.create error for', d, ee && ee.message);
+                log.warn({ mod: 'notify' }, 'messageDelivery.create error for', d, ee);
               }
             }
           }
         }
       }
     } catch (outerErr) {
-      console.warn('[notify] error while handling messageDelivery creation:', outerErr && outerErr.message);
+      log.warn({ mod: 'notify' }, 'error while handling messageDelivery creation:', outerErr);
     }
   }
 
@@ -149,9 +149,9 @@ async function createAndPushNotifications(opts = {}) {
     };
 
     try {
-      await redis.publish(`user:${uId}`, JSON.stringify(payload));
+      await publishUserEvent(uId, payload);
     } catch (e) {
-      console.warn('[notify] redis.publish error for user', uId, e && e.message);
+      log.warn({ mod: 'notify' }, 'publish error for user', uId, e && e.message);
     }
 
     // check for connected sockets
@@ -159,7 +159,7 @@ async function createAndPushNotifications(opts = {}) {
     try {
       sockets = await redis.smembers(`user:sockets:${uId}`);
     } catch (e) {
-      console.warn('[notify] redis.smembers error', e && e.message);
+      log.warn({ mod: 'notify' }, 'smembers error', e && e.message);
     }
 
     if (!sockets || sockets.length === 0) {
@@ -178,7 +178,7 @@ async function createAndPushNotifications(opts = {}) {
       try {
         publishUserPush(uId, pushPayload, { qos: 1 });
       } catch (e) {
-        console.error('[notify] mqtt publish error', e && e.message);
+        log.error({ mod: 'notify' }, 'mqtt publish error', e);
       }
     }
   }
@@ -207,9 +207,9 @@ async function pushExistingNotificationRow(notificationRow) {
   };
 
   try {
-    await redis.publish(`user:${uId}`, JSON.stringify(payload));
+    await publishUserEvent(uId, payload);
   } catch (e) {
-    console.warn('[notify] redis.publish existing error', e && e.message);
+    log.warn({ mod: 'notify' }, 'publish existing error', e && e.message);
   }
 
   const sockets = await redis.smembers(`user:sockets:${uId}`);
@@ -217,7 +217,7 @@ async function pushExistingNotificationRow(notificationRow) {
     try {
       publishUserPush(uId, payload, { qos: 1 });
     } catch (e) {
-      console.error('[notify] mqtt publishExisting error', e && e.message);
+      log.error({ mod: 'notify' }, 'mqtt publishExisting error', e);
     }
   }
 
