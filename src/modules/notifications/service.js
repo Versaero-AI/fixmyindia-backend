@@ -1,13 +1,26 @@
 // src/modules/notifications/service.js
+// Notification pipeline.
+//
+// A notification row and its `notification.created` outbox event are always
+// committed inside ONE database transaction:
+//   - pass the caller's `tx` when the notification belongs to a larger
+//     mutation (comment creation, govt status change, ...) so the mutation,
+//     the notification and the event commit or roll back together;
+//   - otherwise this module opens its own transaction.
+//
+// Delivery to Redis / MQTT is done later by the outbox worker
+// (src/workers/outbox.worker.js), which also falls back to MQTT push when
+// the recipient has no live socket. This module never talks to Redis or
+// MQTT directly, so an outage can never lose a committed notification.
 const prisma = require('../../config/prisma');
-const { redis, publishUserEvent } = require('../../lib/redis');
-const { publishUserPush } = require('../../lib/mqtt');
+const { enqueue, TX_OPTIONS } = require('../../lib/events/outbox');
+const { formatScope } = require('../../lib/events/scopes');
 const log = require('../../lib/logger');
 
 /**
- * createAndPushNotifications(opts)
+ * createAndPushNotifications(opts, tx?)
  * opts = {
- *   type: 'comment'|'reply'|'mention'|'dm'|'follow'|...,
+ *   type: 'comment'|'reply'|'mention'|'dm'|'follow'|'govt_update'|'support'|...,
  *   actorId: 'user-xxx' | null,
  *   recipients: ['userA','userB',...],
  *   conversationId?: string,
@@ -17,8 +30,16 @@ const log = require('../../lib/logger');
  *   data?: object,
  *   skipIfMuted?: true|false (default true)
  * }
+ * @param {object|null} tx optional Prisma transaction client to join.
+ * @returns {Promise<{created: number}>}
  */
-async function createAndPushNotifications(opts = {}) {
+async function createAndPushNotifications(opts = {}, tx = null) {
+  if (tx) return run(opts, tx);
+  // No transaction supplied -> own one, so rows + events stay atomic anyway.
+  return prisma.$transaction((t) => run(opts, t), TX_OPTIONS);
+}
+
+async function run(opts, tx) {
   const {
     type,
     actorId = null,
@@ -36,12 +57,12 @@ async function createAndPushNotifications(opts = {}) {
   }
 
   // dedupe + remove actor (don't notify self)
-  const uniqueRecipients = Array.from(new Set(recipients)).filter(id => id !== actorId);
+  const uniqueRecipients = Array.from(new Set(recipients)).filter((id) => id !== actorId);
   if (uniqueRecipients.length === 0) return { created: 0 };
 
   // Basic block check: remove recipients who blocked actor or whom actor blocked
   const blocks = actorId
-    ? await prisma.block.findMany({
+    ? await tx.block.findMany({
         where: {
           OR: [
             { blockerId: actorId, blockedId: { in: uniqueRecipients } },
@@ -56,16 +77,27 @@ async function createAndPushNotifications(opts = {}) {
     if (b.blockerId === actorId) blockedSet.add(b.blockedId);
     else blockedSet.add(b.blockerId);
   }
-  const toNotify = uniqueRecipients.filter(id => !blockedSet.has(id));
+  let toNotify = uniqueRecipients.filter((id) => !blockedSet.has(id));
+  if (toNotify.length === 0) return { created: 0 };
+
+  // Only notify users that still exist (also guarantees the FK holds, so a
+  // single bad recipient can never abort the caller's transaction).
+  const existing = await tx.user.findMany({
+    where: { id: { in: toNotify }, status: { not: 'deleted' } },
+    select: { id: true }
+  });
+  const existingSet = new Set(existing.map((u) => u.id));
+  toNotify = toNotify.filter((id) => existingSet.has(id));
   if (toNotify.length === 0) return { created: 0 };
 
   // TODO: check user preferences / mutes here (skipIfMuted)
 
   const now = new Date();
+  const messageString = body || title || null;
 
-  // 1) Create Notification rows (per-row so we can attach JSON)
-  const createPromises = toNotify.map(async (uId) => {
-    const messageString = body || title || null;
+  // 1) Create Notification rows (sequential — one tx client at a time)
+  const createdRows = [];
+  for (const uId of toNotify) {
     const dataJson = Object.assign({}, data || {}, {
       actorId: actorId || null,
       conversationId: conversationId || null,
@@ -74,154 +106,55 @@ async function createAndPushNotifications(opts = {}) {
       body: body || null
     });
 
-    try {
-      const row = await prisma.notification.create({
-        data: {
-          userId: uId,
-          type,
-          message: messageString,
-          data: dataJson,
-          createdAt: now
-        }
-      });
-      return row;
-    } catch (e) {
-      log.error({ mod: 'notify' }, 'prisma.notification.create error for user', uId, e);
-      return null;
-    }
-  });
-
-  const createdRows = (await Promise.all(createPromises)).filter(Boolean);
-  const createdCount = createdRows.length;
+    const row = await tx.notification.create({
+      data: {
+        userId: uId,
+        type,
+        message: messageString,
+        data: dataJson,
+        createdAt: now
+      }
+    });
+    createdRows.push(row);
+  }
 
   // 2) If messageId present -> try to create messageDelivery rows
   if (messageId) {
-    try {
-      // ensure referenced message exists to avoid FK violation
-      const messageExists = await prisma.message.findUnique({ where: { id: messageId }, select: { id: true } });
-      if (!messageExists) {
-        log.warn({ mod: 'notify' }, 'referenced messageId does not exist, skipping MessageDelivery creation:', messageId);
-      } else {
-        const deliveries = toNotify.map(uId => ({ messageId, userId: uId }));
-        try {
-          // bulk insert, skip duplicates if supported
-          await prisma.messageDelivery.createMany({ data: deliveries, skipDuplicates: true });
-        } catch (e) {
-          // fallback per-row create with best-effort ignore of FK/duplicate errors
-          log.warn({ mod: 'notify' }, 'createMany messageDelivery failed, falling back to per-row create:', e);
-          for (const d of deliveries) {
-            try {
-              await prisma.messageDelivery.create({
-                data: {
-                  messageId: d.messageId,
-                  userId: d.userId
-                }
-              });
-            } catch (ee) {
-              // ignore FK/unique errors
-              // log only unexpected errors
-              const msg = (ee && ee.message) || String(ee);
-              if (msg.includes('Foreign key') || msg.includes('constraint') || msg.includes('duplicate')) {
-                // expected possible error - ignore
-              } else {
-                log.warn({ mod: 'notify' }, 'messageDelivery.create error for', d, ee);
-              }
-            }
-          }
-        }
-      }
-    } catch (outerErr) {
-      log.warn({ mod: 'notify' }, 'error while handling messageDelivery creation:', outerErr);
+    const messageExists = await tx.message.findUnique({
+      where: { id: messageId },
+      select: { id: true }
+    });
+    if (!messageExists) {
+      log.warn({ mod: 'notify' }, 'referenced messageId does not exist, skipping MessageDelivery creation:', messageId);
+    } else {
+      await tx.messageDelivery.createMany({
+        data: toNotify.map((uId) => ({ messageId, userId: uId })),
+        skipDuplicates: true
+      });
     }
   }
 
-  // 3) Publish events (Redis & MQTT fallback)
-  for (const notifRow of createdRows) {
-    const uId = notifRow.userId;
-    const payload = {
-      type: 'notification',
-      id: notifRow.id,
-      category: notifRow.type,
-      title: (notifRow.data && notifRow.data.title) || null,
-      body: (notifRow.data && notifRow.data.body) || notifRow.message || null,
-      data: notifRow.data || {},
-      sentAt: notifRow.createdAt ? new Date(notifRow.createdAt).getTime() : Date.now()
-    };
-
-    try {
-      await publishUserEvent(uId, payload);
-    } catch (e) {
-      log.warn({ mod: 'notify' }, 'publish error for user', uId, e && e.message);
-    }
-
-    // check for connected sockets
-    let sockets = [];
-    try {
-      sockets = await redis.smembers(`user:sockets:${uId}`);
-    } catch (e) {
-      log.warn({ mod: 'notify' }, 'smembers error', e && e.message);
-    }
-
-    if (!sockets || sockets.length === 0) {
-      // fallback: MQTT push
-      const pushPayload = {
-        type: 'notification',
-        title: payload.title || 'New activity',
-        body: payload.body || 'You have a new notification',
-        data: {
-          notificationType: payload.category,
-          ...payload.data
-        },
-        ts: Date.now()
-      };
-
-      try {
-        publishUserPush(uId, pushPayload, { qos: 1 });
-      } catch (e) {
-        log.error({ mod: 'notify' }, 'mqtt publish error', e);
+  // 3) Enqueue a notification.created event per row, same transaction.
+  //    The outbox worker publishes to Redis (and MQTT when no socket is
+  //    connected), so the recipient sees it without refreshing.
+  for (const row of createdRows) {
+    await enqueue(tx, {
+      type: 'notification.created',
+      actorId,
+      entityType: 'notification',
+      entityId: row.id,
+      scopes: [formatScope('user', row.userId)],
+      payload: {
+        notificationId: row.id,
+        category: row.type,
+        title: (row.data && row.data.title) || null,
+        body: (row.data && row.data.body) || row.message || null,
+        data: row.data || {}
       }
-    }
+    });
   }
 
-  return { created: createdCount };
+  return { created: createdRows.length };
 }
 
-/**
- * pushExistingNotificationRow(notificationRow)
- * - pushes a single existing notification object (Prisma row) to WS/MQTT
- */
-async function pushExistingNotificationRow(notificationRow) {
-  if (!notificationRow || !notificationRow.userId) return false;
-
-  const uId = notificationRow.userId;
-  const payload = {
-    type: 'notification',
-    notificationType: notificationRow.type,
-    actorId: (notificationRow.data && notificationRow.data.actorId) || null,
-    conversationId: (notificationRow.data && notificationRow.data.conversationId) || null,
-    messageId: (notificationRow.data && notificationRow.data.messageId) || null,
-    title: (notificationRow.data && notificationRow.data.title) || notificationRow.message || null,
-    body: (notificationRow.data && notificationRow.data.body) || notificationRow.message || null,
-    data: notificationRow.data,
-    ts: notificationRow.createdAt ? new Date(notificationRow.createdAt).getTime() : Date.now()
-  };
-
-  try {
-    await publishUserEvent(uId, payload);
-  } catch (e) {
-    log.warn({ mod: 'notify' }, 'publish existing error', e && e.message);
-  }
-
-  const sockets = await redis.smembers(`user:sockets:${uId}`);
-  if (!sockets || sockets.length === 0) {
-    try {
-      publishUserPush(uId, payload, { qos: 1 });
-    } catch (e) {
-      log.error({ mod: 'notify' }, 'mqtt publishExisting error', e);
-    }
-  }
-
-  return true;
-}
-
-module.exports = { createAndPushNotifications, pushExistingNotificationRow };
+module.exports = { createAndPushNotifications };

@@ -28,6 +28,7 @@ model User {
   confirms          PostConfirm[]
   comments          Comment[]
   reports           Report[]           @relation("UserReports")
+  assignedReports  Report[]           @relation("ReportAssignee")
   moderationActions ModerationAction[] @relation("ModeratorActions")
   handledReports    Report[]           @relation("ReportHandledBy")
 
@@ -190,6 +191,13 @@ model Report {
   handledBy    User?    @relation("ReportHandledBy", fields: [handledById], references: [id])
   handledAt    DateTime?
   actionTaken  String?
+
+  // Queue assignment (which staff member is working this report)
+  assigneeId   String?
+  assignee     User?    @relation("ReportAssignee", fields: [assigneeId], references: [id])
+  assignedAt   DateTime?
+
+  @@index([assigneeId])
 }
 
 model ModerationAction {

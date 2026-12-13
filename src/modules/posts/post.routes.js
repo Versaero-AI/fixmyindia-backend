@@ -3,6 +3,9 @@ const express = require('express');
 const router = express.Router();
 const prisma = require('../../config/prisma');
 const { authRequired, requireKycVerified } = require('../../middleware/auth');
+const { enqueue, TX_OPTIONS } = require('../../lib/events/outbox');
+const { formatScope } = require('../../lib/events/scopes');
+const { preview } = require('../../lib/events/envelope');
 
 // India bounds (approx)
 function isInsideIndia(lat, lng) {
@@ -58,21 +61,54 @@ router.post('/', authRequired, requireKycVerified, async (req, res) => {
       finalIsAnonymous = !!user?.defaultAnonymous;
     }
 
-    const post = await prisma.post.create({
-      data: {
-        userId,
-        imageUrl,
-        description,
-        category,
-        lat: latNum,
-        lng: lngNum,
-        state: state || 'Unknown',
-        district: district || 'Unknown',
-        pincode: pincode || null,
-        status: 'active', // for now we auto-approve
-        isAnonymous: finalIsAnonymous,
-      },
-    });
+    // Post row + its `report.created` event commit in the same transaction,
+    // so the live map can never miss a report (or show one that rolled back).
+    const post = await prisma.$transaction(async (tx) => {
+      const created = await tx.post.create({
+        data: {
+          userId,
+          imageUrl,
+          description,
+          category,
+          lat: latNum,
+          lng: lngNum,
+          state: state || 'Unknown',
+          district: district || 'Unknown',
+          pincode: pincode || null,
+          status: 'active', // for now we auto-approve
+          isAnonymous: finalIsAnonymous,
+        },
+      });
+
+      await enqueue(tx, {
+        type: 'report.created',
+        actorId: userId,
+        isAnonymous: finalIsAnonymous, // anonymous posts never expose the author
+        entityType: 'post',
+        entityId: created.id,
+        scopes: [
+          formatScope('district', created.district),
+          formatScope('state', created.state),
+          formatScope('report', created.id),
+          formatScope('user', userId),
+        ],
+        payload: {
+          postId: created.id,
+          category: created.category,
+          lat: created.lat,
+          lng: created.lng,
+          state: created.state,
+          district: created.district,
+          pincode: created.pincode,
+          status: created.status,
+          isAnonymous: created.isAnonymous,
+          descriptionPreview: preview(created.description),
+          createdAt: created.createdAt.toISOString(),
+        },
+      });
+
+      return created;
+    }, TX_OPTIONS);
 
     res.json(post);
   } catch (err) {
@@ -172,6 +208,129 @@ router.get('/:id', async (req, res) => {
     res.json(safePost);
   } catch (err) {
     console.error('Error fetching post:', err);
+    res.status(500).json({ error: 'Server error' });
+  }
+});
+
+// POST /posts/:id/confirm  — citizen confirmation ("I have seen this too").
+// Idempotent: confirming twice does not create a second confirmation or a
+// second event.
+router.post('/:id/confirm', authRequired, requireKycVerified, async (req, res) => {
+  const postId = req.params.id;
+  const userId = req.user.id;
+
+  try {
+    const result = await prisma.$transaction(async (tx) => {
+      const post = await tx.post.findUnique({
+        where: { id: postId },
+        select: { id: true, status: true, district: true, state: true },
+      });
+      // Removed reports behave like non-existent ones (no enumeration).
+      if (!post || post.status === 'removed') return null;
+
+      const inserted = await tx.postConfirm.createMany({
+        data: [{ postId, userId }],
+        skipDuplicates: true,
+      });
+
+      const totalConfirms = await tx.postConfirm.count({ where: { postId } });
+
+      // Only emit when the confirmation actually changed something.
+      if (inserted.count > 0) {
+        await enqueue(tx, {
+          type: 'report.confirmed',
+          actorId: userId,
+          entityType: 'post',
+          entityId: postId,
+          scopes: [
+            formatScope('report', postId),
+            formatScope('district', post.district),
+            formatScope('state', post.state),
+          ],
+          payload: {
+            postId,
+            confirmed: true,
+            totalConfirms,
+            district: post.district,
+            state: post.state,
+          },
+        });
+      }
+
+      return { postId, confirmed: true, totalConfirms };
+    }, TX_OPTIONS);
+
+    if (!result) return res.status(404).json({ error: 'Not found' });
+    res.json(result);
+  } catch (err) {
+    console.error('Error confirming post:', err);
+    res.status(500).json({ error: 'Server error' });
+  }
+});
+
+// DELETE /posts/:id/confirm — withdraw a confirmation.
+router.delete('/:id/confirm', authRequired, requireKycVerified, async (req, res) => {
+  const postId = req.params.id;
+  const userId = req.user.id;
+
+  try {
+    const result = await prisma.$transaction(async (tx) => {
+      const post = await tx.post.findUnique({
+        where: { id: postId },
+        select: { id: true, status: true, district: true, state: true },
+      });
+      if (!post || post.status === 'removed') return null;
+
+      const deleted = await tx.postConfirm.deleteMany({ where: { postId, userId } });
+      const totalConfirms = await tx.postConfirm.count({ where: { postId } });
+
+      if (deleted.count > 0) {
+        await enqueue(tx, {
+          type: 'report.confirmed',
+          actorId: userId,
+          entityType: 'post',
+          entityId: postId,
+          scopes: [
+            formatScope('report', postId),
+            formatScope('district', post.district),
+            formatScope('state', post.state),
+          ],
+          payload: {
+            postId,
+            confirmed: false,
+            totalConfirms,
+            district: post.district,
+            state: post.state,
+          },
+        });
+      }
+
+      return { postId, confirmed: false, totalConfirms };
+    }, TX_OPTIONS);
+
+    if (!result) return res.status(404).json({ error: 'Not found' });
+    res.json(result);
+  } catch (err) {
+    console.error('Error unconfirming post:', err);
+    res.status(500).json({ error: 'Server error' });
+  }
+});
+
+// GET /posts/:id/confirm — who/how many confirmed (public aggregate).
+router.get('/:id/confirm', async (req, res) => {
+  try {
+    const postId = req.params.id;
+    const post = await prisma.post.findUnique({
+      where: { id: postId },
+      select: { id: true, status: true },
+    });
+    if (!post || post.status === 'removed') {
+      return res.status(404).json({ error: 'Not found' });
+    }
+    const totalConfirms = await prisma.postConfirm.count({ where: { postId } });
+    res.json({ postId, totalConfirms });
+  } catch (err) {
+    console.error('Error counting confirms:', err);
     res.status(500).json({ error: 'Server error' });
   }
 });

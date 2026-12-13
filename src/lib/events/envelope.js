@@ -74,6 +74,13 @@ const EVENT_TYPES = Object.freeze({
     version: 1,
     payloadKeys: ['actionId', 'action', 'targetType', 'targetId', 'reportId']
   },
+  // New item in the live moderation queue. Deliberately excludes reasonText
+  // (reporter free text) and everything else internal — moderators fetch
+  // details over REST, the event only announces that the queue changed.
+  'moderation.report_created': {
+    version: 1,
+    payloadKeys: ['reportId', 'targetType', 'targetId', 'reasonCode']
+  },
   'notification.created': {
     version: 1,
     payloadKeys: ['notificationId', 'category', 'title', 'body', 'data']

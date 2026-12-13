@@ -3,6 +3,8 @@ const express = require('express');
 const router = express.Router();
 const prisma = require('../../config/prisma');
 const { authRequired, requireAnyRole } = require('../../middleware/auth');
+const { createAndPushNotifications } = require('../notifications/service');
+const { TX_OPTIONS } = require('../../lib/events/outbox');
 
 // Helpers
 const staffRoles = ['support', 'moderator', 'admin'];
@@ -156,41 +158,45 @@ router.post('/tickets/:id/messages', authRequired, async (req, res) => {
             return res.status(403).json({ error: 'Forbidden' });
         }
 
-        const msg = await prisma.supportMessage.create({
-            data: {
-                ticketId,
-                senderId: userId,
-                text,
-                internal: false // user/staff normal conversation
-            }
-        });
+        // Message + notification commit together and carry their
+        // notification.created events (same transaction).
+        const msg = await prisma.$transaction(async (tx) => {
+            const created = await tx.supportMessage.create({
+                data: {
+                    ticketId,
+                    senderId: userId,
+                    text,
+                    internal: false // user/staff normal conversation
+                }
+            });
 
-        // Notify the other side
-        // If sender is user -> notify assignedTo or any staff
-        // If sender is staff -> notify user
-        if (isStaff) {
-            await prisma.notification.create({
-                data: {
-                    userId: ticket.userId,
+            // Notify the other side
+            // If sender is user -> notify assignedTo or any staff
+            // If sender is staff -> notify user
+            if (isStaff) {
+                await createAndPushNotifications({
                     type: 'support',
-                    message: 'Support replied to your ticket',
+                    actorId: null, // support must never be filtered by blocks
+                    recipients: [ticket.userId],
+                    body: 'Support replied to your ticket',
                     data: {
                         ticketId: ticket.id
                     }
-                }
-            });
-        } else if (ticket.assignedToId) {
-            await prisma.notification.create({
-                data: {
-                    userId: ticket.assignedToId,
+                }, tx);
+            } else if (ticket.assignedToId) {
+                await createAndPushNotifications({
                     type: 'support',
-                    message: 'User replied to a ticket',
+                    actorId: null,
+                    recipients: [ticket.assignedToId],
+                    body: 'User replied to a ticket',
                     data: {
                         ticketId: ticket.id
                     }
-                }
-            });
-        }
+                }, tx);
+            }
+
+            return created;
+        }, TX_OPTIONS);
 
         res.json(msg);
     } catch (err) {
@@ -245,25 +251,28 @@ router.post('/tickets/:id/assign', authRequired, staffOnly, async (req, res) => 
     try {
         const newAssigneeId = assignedToId || staffId;
 
-        const ticket = await prisma.supportTicket.update({
-            where: { id: ticketId },
-            data: {
-                assignedToId: newAssigneeId,
-                status: 'in_progress'
-            }
-        });
-
-        // Notify user that ticket is being handled
-        await prisma.notification.create({
-            data: {
-                userId: ticket.userId,
-                type: 'support',
-                message: 'Your support ticket is being handled',
+        const ticket = await prisma.$transaction(async (tx) => {
+            const updated = await tx.supportTicket.update({
+                where: { id: ticketId },
                 data: {
-                    ticketId: ticket.id
+                    assignedToId: newAssigneeId,
+                    status: 'in_progress'
                 }
-            }
-        });
+            });
+
+            // Notify user that ticket is being handled (same transaction)
+            await createAndPushNotifications({
+                type: 'support',
+                actorId: null,
+                recipients: [updated.userId],
+                body: 'Your support ticket is being handled',
+                data: {
+                    ticketId: updated.id
+                }
+            }, tx);
+
+            return updated;
+        }, TX_OPTIONS);
 
         res.json(ticket);
     } catch (err) {
@@ -284,24 +293,27 @@ router.post('/tickets/:id/status', authRequired, staffOnly, async (req, res) => 
     }
 
     try {
-        const ticket = await prisma.supportTicket.update({
-            where: { id: ticketId },
-            data: { status }
-        });
-
-        // Notify user on important changes
-        if (['escalated', 'resolved', 'closed'].includes(status)) {
-            await prisma.notification.create({
-                data: {
-                    userId: ticket.userId,
-                    type: 'support',
-                    message: `Your support ticket is now "${status}"`,
-                    data: {
-                        ticketId: ticket.id
-                    }
-                }
+        const ticket = await prisma.$transaction(async (tx) => {
+            const updated = await tx.supportTicket.update({
+                where: { id: ticketId },
+                data: { status }
             });
-        }
+
+            // Notify user on important changes (same transaction)
+            if (['escalated', 'resolved', 'closed'].includes(status)) {
+                await createAndPushNotifications({
+                    type: 'support',
+                    actorId: null,
+                    recipients: [updated.userId],
+                    body: `Your support ticket is now "${status}"`,
+                    data: {
+                        ticketId: updated.id
+                    }
+                }, tx);
+            }
+
+            return updated;
+        }, TX_OPTIONS);
 
         res.json(ticket);
     } catch (err) {

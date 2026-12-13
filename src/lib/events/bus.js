@@ -165,46 +165,10 @@ async function streamTail(scope) {
   }
 }
 
-/**
- * Backwards-compatible helper: push a legacy (pre-envelope) payload to a
- * user's private scope. Kept for call sites that are not yet transactional;
- * new code should write to the outbox instead.
- */
-async function publishUserEvent(userId, payload) {
-  const scope = `user:${userId}`;
-  let body = payload;
-  let eventId = null;
-
-  try {
-    const streamId = await redis.xadd(
-      scopeStream(scope),
-      'MAXLEN', '~', String(STREAM_MAXLEN),
-      '*',
-      'payload', typeof payload === 'string' ? payload : JSON.stringify(payload)
-    );
-    eventId = streamId;
-    // stamp the stream id so clients can resume from the live frame
-    if (typeof payload === 'string') {
-      try {
-        const o = JSON.parse(payload);
-        o.eventId = streamId;
-        body = JSON.stringify(o);
-      } catch { body = payload; }
-    } else if (payload && typeof payload === 'object') {
-      body = JSON.stringify({ ...payload, eventId: streamId });
-    }
-  } catch (err) {
-    log.warn({ mod: 'bus' }, 'publishUserEvent xadd failed', userId, err.message);
-  }
-
-  try {
-    await redis.publish(scopeChannel(scope), typeof body === 'string' ? body : JSON.stringify(body));
-  } catch (err) {
-    log.warn({ mod: 'bus' }, 'publishUserEvent publish failed', userId, err.message);
-    return null;
-  }
-  return eventId;
-}
+// NOTE: the legacy direct-publish helper (`publishUserEvent`) and the old
+// `user:events:<id>` stream were removed once every caller migrated to the
+// transactional outbox — there is now exactly one path from a committed
+// mutation to a delivered event.
 
 module.exports = {
   STREAM_MAXLEN,
@@ -213,6 +177,5 @@ module.exports = {
   publishEvent,
   readScopeEvents,
   streamTail,
-  publishUserEvent,
   streamIdMs
 };

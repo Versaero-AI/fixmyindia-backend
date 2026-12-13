@@ -27,7 +27,7 @@ describe('event registry', () => {
       'report.created', 'report.confirmed', 'report.voted', 'report.assigned',
       'report.status_changed', 'report.resolved', 'report.rejected',
       'comment.created', 'comment.removed', 'moderation.action_taken',
-      'notification.created'
+      'moderation.report_created', 'notification.created'
     ];
     for (const t of expected) {
       assert.ok(EVENT_TYPES[t], `${t} missing from registry`);

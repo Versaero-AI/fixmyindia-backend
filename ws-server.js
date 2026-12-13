@@ -183,14 +183,13 @@ metrics.setGauge('ws_nodes_total', {}, 1);
 // ---------------------------------------------------------------------------
 // Redis pub/sub -> forward to local sockets SUBSCRIBED to that scope
 // ---------------------------------------------------------------------------
-redisSub.psubscribe('evt:*', 'user:*').then(() => {
-  log.info({ mod: 'ws' }, 'subscribed to patterns evt:*, user:*');
+redisSub.psubscribe('evt:*').then(() => {
+  log.info({ mod: 'ws' }, 'subscribed to pattern evt:*');
 }).catch((err) => log.error({ mod: 'ws' }, 'psubscribe failed', err));
 
 redisSub.on('pmessage', (pattern, channel, message) => {
   try {
-    // `evt:<scope>` is the event bus; `user:<id>` is the pre-envelope channel
-    // kept alive for older publishers.
+    // `evt:<scope>` is the single event path (outbox worker -> bus -> here).
     const scope = channel.startsWith('evt:') ? channel.slice(4) : channel;
     if (!parseScope(scope)) return;
 

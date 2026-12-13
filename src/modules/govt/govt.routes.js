@@ -3,6 +3,9 @@ const express = require('express');
 const router = express.Router();
 const prisma = require('../../config/prisma');
 const { authRequired, requireRole } = require('../../middleware/auth');
+const { enqueue, TX_OPTIONS } = require('../../lib/events/outbox');
+const { formatScope } = require('../../lib/events/scopes');
+const { createAndPushNotifications } = require('../notifications/service');
 
 // Middleware: only govt (or admin) users
 function govtOnly(req, res, next) {
@@ -65,28 +68,101 @@ router.post('/posts/:id/status', authRequired, govtOnly, async (req, res) => {
   }
 
   try {
-    const post = await prisma.post.update({
-      where: { id: postId },
-      data: {
-        govtStatus,
-        govtNote: govtNote || null,
-        govtStatusUpdatedAt: new Date()
-      }
-    });
-
-    // Notify post owner
-    await prisma.notification.create({
-      data: {
-        userId: post.userId,
-        type: 'govt_update',
-        message: `Government updated status of your issue to "${govtStatus}"`,
-        data: {
-          postId: post.id,
-          govtStatus,
-          govtNote: govtNote || null
+    // Status change, its live event and the owner notification commit in
+    // one transaction — officials' updates propagate to citizens exactly
+    // once, and never without the row that caused them.
+    const post = await prisma.$transaction(async (tx) => {
+      const before = await tx.post.findUnique({
+        where: { id: postId },
+        select: {
+          id: true, userId: true, district: true, state: true, govtStatus: true
         }
+      });
+      if (!before) return null;
+
+      const updated = await tx.post.update({
+        where: { id: postId },
+        data: {
+          govtStatus,
+          govtNote: govtNote || null,
+          govtStatusUpdatedAt: new Date()
+        }
+      });
+
+      const scopes = [
+        formatScope('report', postId),
+        formatScope('district', before.district),
+        formatScope('state', before.state)
+      ];
+
+      if (govtStatus === 'resolved') {
+        await enqueue(tx, {
+          type: 'report.resolved',
+          actorId: req.user.id,
+          entityType: 'post',
+          entityId: postId,
+          scopes,
+          payload: {
+            postId,
+            govtStatus,
+            district: before.district,
+            state: before.state,
+            resolvedAt: updated.govtStatusUpdatedAt.toISOString()
+          }
+        });
+      } else if (govtStatus === 'rejected') {
+        await enqueue(tx, {
+          type: 'report.rejected',
+          actorId: req.user.id,
+          entityType: 'post',
+          entityId: postId,
+          scopes,
+          payload: {
+            postId,
+            govtStatus,
+            district: before.district,
+            state: before.state
+          }
+        });
+      } else {
+        // acknowledged / in_progress -> generic status change
+        await enqueue(tx, {
+          type: 'report.status_changed',
+          actorId: req.user.id,
+          entityType: 'post',
+          entityId: postId,
+          scopes,
+          payload: {
+            postId,
+            field: 'govtStatus',
+            from: before.govtStatus,
+            to: govtStatus,
+            district: before.district,
+            state: before.state
+          }
+        });
       }
-    });
+
+      // Notify post owner through the standard pipeline (same transaction),
+      // which also enqueues notification.created for their private channel.
+      if (before.userId) {
+        await createAndPushNotifications({
+          type: 'govt_update',
+          actorId: null, // official action — never filtered by block lists
+          recipients: [before.userId],
+          body: `Government updated status of your issue to "${govtStatus}"`,
+          data: {
+            postId: updated.id,
+            govtStatus,
+            govtNote: govtNote || null
+          }
+        }, tx);
+      }
+
+      return updated;
+    }, TX_OPTIONS);
+
+    if (!post) return res.status(404).json({ error: 'Post not found' });
 
     res.json(post);
   } catch (err) {
