@@ -40,13 +40,13 @@ The platform supports the following roles, which define access permissions:
 
 | Role        | Description                                                                 |
 |-------------|-----------------------------------------------------------------------------|
-| `USER`      | Standard citizen user. Can report issues, vote, comment, follow, chat.      |
-| `MODERATOR` | Can review reported content and moderate posts/comments.                    |
-| `SUPPORT`   | Handles user support tickets and platform assistance.                       |
-| `GOVT`      | Government officials who can update issue status and add official notes.    |
-| `ADMIN`     | Full system access, including user role management and platform oversight.  |
+| `user`      | Standard citizen user. Can report issues, vote, comment, follow, chat.      |
+| `moderator` | Can review reported content and moderate posts/comments.                    |
+| `support`   | Handles user support tickets and platform assistance.                       |
+| `govt`      | Government officials who can update issue status and add official notes.    |
+| `admin`     | Full system access, including user role management and platform oversight.  |
 
-A user may have multiple roles.
+Each user has exactly **one** role (stored lowercase in the `role` field). The JWT also carries a derived `roles` array (e.g. an `admin` gets `["USER","MODERATOR","SUPPORT","GOVT","ADMIN"]`) for client-side UI gating — but **the server always authorises from the database value**, so role changes take effect immediately without re-login.
 
 ---
 
@@ -75,21 +75,24 @@ A user may have multiple roles.
 | 500  | Internal Server Error                |
 
 ### 5.2 Error Response Format  
+All error responses use a single human-readable `error` field:  
 ```json
 {
-  "error": "ERROR_CODE",
-  "message": "Human-readable error description.",
-  "details": { }
+  "error": "Human-readable error description."
 }
 ```
+Rate-limit responses (429) follow the same shape. Unexpected server errors are returned as `{ "error": "INTERNAL_ERROR", "message": "..." }` (the `message` is omitted in production).
 
 ---
 
 ## 6. Rate Limiting & Security Notes  
-- Authentication endpoints are rate-limited per IP (5 requests per minute).  
+- `POST /auth/request-otp` and `POST /auth/enable-request-otp`: **3 requests per 5 minutes per IP**.  
+- All other `/auth/*` endpoints: **5 requests per minute per IP**.  
+- `/storage/upload`, `POST /users/kyc` and `/admin/*`: **30 requests per 15 minutes per IP**.  
+- OTPs expire after **5 minutes** and are invalidated after **5 wrong attempts** (HTTP 429).  
 - All authenticated endpoints require a valid JWT.  
-- Sensitive endpoints (KYC, admin actions) have stricter rate limits.  
 - File uploads are restricted to 10 MB per file.  
+- CORS is restricted to the origins listed in the `CORS_ORIGINS` env var (comma-separated).  
 - Use HTTPS in production; local development uses HTTP.  
 
 ---
@@ -111,8 +114,7 @@ GET http://localhost:4000/
 ```json
 {
   "status": "ok",
-  "timestamp": "2025-12-08T10:00:00Z",
-  "version": "2.1.0"
+  "service": "FixMyIndia API"
 }
 ```
 **Authorization:** None  
@@ -157,10 +159,16 @@ GET http://localhost:4000/
 ```json
 {
   "token": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...",
-  "userId": "a0c27eec-8b4f-42ed-9369-22f21b99bc2b",
-  "roles": ["USER"]
+  "user": {
+    "id": "a0c27eec-8b4f-42ed-9369-22f21b99bc2b",
+    "phone": "9999999999",
+    "displayName": "User9999",
+    "role": "user",
+    "status": "active"
+  }
 }
 ```
+**Notes:** `phone` is normalised to a 10-digit Indian number (the `+91` / `0` prefix is stripped). OTPs expire after 5 minutes and are invalidated after 5 wrong attempts (429).  
 **Authorization:** None  
 
 #### 7.2.3 Request Enable Account OTP  
@@ -195,11 +203,12 @@ GET http://localhost:4000/
   "otp": "585756"
 }
 ```
-**Sample Success Response:**  
+**Sample Success Response:** (also logs the user in — returns a fresh token)  
 ```json
 {
   "success": true,
-  "message": "Account enabled successfully."
+  "token": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...",
+  "user": { "id": "a0c27eec-8b4f-42ed-9369-22f21b99bc2b", "status": "active" }
 }
 ```
 **Authorization:** None  
@@ -213,7 +222,7 @@ GET http://localhost:4000/
 **Method:** `GET`  
 **Description:** Retrieve authenticated user's profile.  
 **Headers:** `Authorization: Bearer <token>`  
-**Sample Success Response:**  
+**Sample Success Response:** (the full user record, including `kyc` and `_count`)  
 ```json
 {
   "id": "a0c27eec-8b4f-42ed-9369-22f21b99bc2b",
@@ -222,10 +231,13 @@ GET http://localhost:4000/
   "username": "shakti_01",
   "bio": "Fixing India",
   "avatarPath": "/files/avatar123.png",
-  "roles": ["USER", "MODERATOR"],
+  "role": "user",
+  "status": "active",
   "profileVisibility": "public",
   "defaultAnonymous": true,
-  "createdAt": "2025-12-01T12:00:00Z"
+  "createdAt": "2025-12-01T12:00:00Z",
+  "kyc": null,
+  "_count": { "posts": 4, "comments": 12, "votes": 30, "followers": 5, "following": 8 }
 }
 ```
 **Authorization:** User  
@@ -246,18 +258,20 @@ GET http://localhost:4000/
   "defaultAnonymous": true
 }
 ```
-**Sample Success Response:**  
+**Sample Success Response:** (the full updated user record)  
 ```json
 {
-  "success": true,
-  "updated": {
-    "displayName": "Shakti",
-    "username": "shakti_01"
-  }
+  "id": "a0c27eec-8b4f-42ed-9369-22f21b99bc2b",
+  "phone": "9999999999",
+  "displayName": "Shakti",
+  "username": "shakti_01",
+  "bio": "Fixing India",
+  "avatarPath": "/files/avatar123.png",
+  "profileVisibility": "public",
+  "defaultAnonymous": true
 }
 ```
-**Authorization:** User  
-
+**Authorization:** User
 #### 7.3.3 Check Username Availability  
 **Endpoint:** `/users/check-username`  
 **Method:** `GET`  
@@ -281,7 +295,7 @@ GET /users/check-username?username=shakti_01
 **Description:** Retrieve public profile of another user.  
 **Headers:** `Authorization: Bearer <token>`  
 **Path Parameters:** `userId` (UUID)  
-**Sample Success Response:**  
+**Sample Success Response:** (public profile with follower counts)  
 ```json
 {
   "id": "a0c27eec-8b4f-42ed-9369-22f21b99bc2b",
@@ -289,10 +303,13 @@ GET /users/check-username?username=shakti_01
   "username": "shakti_01",
   "bio": "Fixing India",
   "avatarPath": "/files/avatar123.png",
-  "profileVisibility": "public"
+  "profileVisibility": "public",
+  "status": "active",
+  "createdAt": "2025-12-01T12:00:00Z",
+  "_count": { "posts": 4, "followers": 5, "following": 8 }
 }
 ```
-**Authorization:** User  
+**Authorization:** None (public)  
 
 #### 7.3.5 Disable My Account  
 **Endpoint:** `/users/me/disable`  
@@ -303,7 +320,7 @@ GET /users/check-username?username=shakti_01
 ```json
 {
   "success": true,
-  "message": "Account disabled. Use enable flow to reactivate."
+  "user": { "id": "a0c27eec-8b4f-42ed-9369-22f21b99bc2b", "status": "disabled" }
 }
 ```
 **Authorization:** User  
@@ -311,15 +328,16 @@ GET /users/check-username?username=shakti_01
 #### 7.3.6 Delete Account Request  
 **Endpoint:** `/users/me/delete-request`  
 **Method:** `POST`  
-**Description:** Initiate account deletion (30-day grace period).  
+**Description:** Delete the authenticated user's account. The record is immediately anonymised (name, username, bio and avatar are cleared) and the status is set to `deleted`.  
 **Headers:** `Authorization: Bearer <token>`  
 **Sample Success Response:**  
 ```json
 {
   "success": true,
-  "message": "Deletion requested. Account will be removed after 30 days."
+  "user": { "id": "a0c27eec-8b4f-42ed-9369-22f21b99bc2b", "status": "deleted" }
 }
 ```
+**Notes:** There is currently **no grace period** — deletion takes effect immediately.  
 **Authorization:** User  
 
 ---
@@ -329,24 +347,32 @@ GET /users/check-username?username=shakti_01
 #### 7.4.1 Submit KYC Request  
 **Endpoint:** `/users/kyc`  
 **Method:** `POST`  
-**Description:** Submit KYC document for verification.  
-**Headers:** `Authorization: Bearer <token>`, `Content-Type: application/json`  
-**Request Body:**  
-```json
-{
-  "docType": "aadhaar",
-  "docNumber": "123412341234",
-  "fullName": "Shakti Biplab"
-}
-```
-**Sample Success Response:**  
+**Description:** Submit KYC document for verification (smart OCR via provider).  
+**Headers:** `Authorization: Bearer <token>`, `Content-Type: multipart/form-data`  
+**Form Data:**  
+- `docType` (string: `aadhaar` | `pan` | `dl` | `voter` | `passport`)  
+- `docNumber` (string)  
+- `fullName` (string)  
+- `file` (image/PDF of the document, max 10 MB)  
+
+**Sample Success Response:** (verification is synchronous — result is returned immediately)  
 ```json
 {
   "success": true,
   "kycId": "kyc_abc123",
-  "status": "pending"
+  "status": "verified",
+  "rejectionReason": null,
+  "docType": "aadhaar",
+  "fullName": "Shakti Biplab",
+  "method": "smart_ocr",
+  "provider": "cashfree",
+  "verifiedAt": "2025-12-05T14:30:00Z",
+  "aadhaarLast4": "1234",
+  "nameOnDoc": "SHAKTI BIPLAB",
+  "maskedDocNumber": "XXXX-XXXX-1234"
 }
 ```
+**Notes:** `status` is `verified` or `rejected`; when rejected, `rejectionReason` is one of `fraud_suspected` | `poor_image_quality` | `qr_invalid_or_missing` | `name_mismatch` | `aadhaar_number_mismatch` | `document_number_mismatch`.  
 **Authorization:** User  
 
 #### 7.4.2 Get KYC Status  
@@ -381,11 +407,15 @@ GET /users/check-username?username=shakti_01
   "accepted": true
 }
 ```
-**Sample Success Response:**  
+**Sample Success Response:** (the created consent record)  
 ```json
 {
-  "success": true,
-  "recorded": true
+  "id": "consent_123",
+  "userId": "a0c27eec-8b4f-42ed-9369-22f21b99bc2b",
+  "type": "terms",
+  "version": "1.0",
+  "accepted": true,
+  "acceptedAt": "2025-12-01T10:00:00Z"
 }
 ```
 **Authorization:** User  
@@ -395,24 +425,22 @@ GET /users/check-username?username=shakti_01
 **Method:** `GET`  
 **Description:** Retrieve all consent records for the authenticated user.  
 **Headers:** `Authorization: Bearer <token>`  
-**Sample Success Response:**  
+**Sample Success Response:** (a raw array of consent records)  
 ```json
-{
-  "consents": [
-    {
-      "type": "terms",
-      "version": "1.0",
-      "accepted": true,
-      "acceptedAt": "2025-12-01T10:00:00Z"
-    },
-    {
-      "type": "privacy",
-      "version": "1.2",
-      "accepted": true,
-      "acceptedAt": "2025-12-01T10:00:00Z"
-    }
-  ]
-}
+[
+  {
+    "type": "terms",
+    "version": "1.0",
+    "accepted": true,
+    "acceptedAt": "2025-12-01T10:00:00Z"
+  },
+  {
+    "type": "privacy",
+    "version": "1.2",
+    "accepted": true,
+    "acceptedAt": "2025-12-01T10:00:00Z"
+  }
+]
 ```
 **Authorization:** User  
 
@@ -428,7 +456,7 @@ GET /users/check-username?username=shakti_01
 **Request Body:**  
 ```json
 {
-  "imageUrl": "https://example.com/test_road.jpg",
+  "imageUrl": "/files/1765127392869-899130489.jpg",
   "description": "Massive pothole near main market, water filled and dangerous.",
   "category": "road",
   "lat": 20.2961,
@@ -436,63 +464,68 @@ GET /users/check-username?username=shakti_01
   "state": "Odisha",
   "district": "Bhubaneswar",
   "pincode": "751001",
-  "anonymous": false
+  "isAnonymous": false
 }
 ```
-**Sample Success Response:**  
+**Notes:** `imageUrl` should be a path previously obtained from `POST /storage/upload`. Coordinates must be inside India. `isAnonymous` is optional — when omitted, the user's `defaultAnonymous` profile setting is used.  
+**Sample Success Response:** (the full created post)  
 ```json
 {
   "id": "d5e9f121-773d-40b9-8c70-5fef533d608d",
-  "createdAt": "2025-12-08T10:15:00Z",
-  "status": "pending",
-  "votes": 0,
-  "comments": 0
+  "userId": "a0c27eec-8b4f-42ed-9369-22f21b99bc2b",
+  "imageUrl": "/files/1765127392869-899130489.jpg",
+  "description": "Massive pothole...",
+  "category": "road",
+  "lat": 20.2961,
+  "lng": 85.8245,
+  "state": "Odisha",
+  "district": "Bhubaneswar",
+  "pincode": "751001",
+  "status": "active",
+  "isAnonymous": false,
+  "createdAt": "2025-12-08T10:15:00Z"
 }
 ```
-**Authorization:** User  
+**Authorization:** User (KYC verified)  
 
 #### 7.6.2 List Posts  
 **Endpoint:** `/posts`  
 **Method:** `GET`  
 **Description:** Retrieve paginated list of posts (public feed).  
 **Query Parameters:**  
-- `page` (default: 1)  
+- `offset` (default: 0)  
 - `limit` (default: 20)  
-- `category` (optional)  
 - `state` (optional)  
 - `district` (optional)  
+- `sort` (optional: `recent`, default)  
 
 **Sample Request:**  
 ```http
-GET /posts?page=1&limit=20&category=road
+GET /posts?offset=0&limit=20&state=Odisha
 ```
-**Sample Success Response:**  
+**Sample Success Response:** (a raw array — no envelope)  
 ```json
-{
-  "posts": [
-    {
-      "id": "d5e9f121-773d-40b9-8c70-5fef533d608d",
-      "description": "Massive pothole...",
-      "category": "road",
-      "lat": 20.2961,
-      "lng": 85.8245,
-      "state": "Odisha",
-      "district": "Bhubaneswar",
-      "votes": 15,
-      "comments": 3,
-      "createdAt": "2025-12-08T10:15:00Z",
-      "user": {
-        "id": "a0c27eec-8b4f-42ed-9369-22f21b99bc2b",
-        "displayName": "Shakti",
-        "avatarPath": "/files/avatar123.png"
-      }
-    }
-  ],
-  "total": 150,
-  "page": 1,
-  "limit": 20
-}
+[
+  {
+    "id": "d5e9f121-773d-40b9-8c70-5fef533d608d",
+    "description": "Massive pothole...",
+    "category": "road",
+    "lat": 20.2961,
+    "lng": 85.8245,
+    "state": "Odisha",
+    "district": "Bhubaneswar",
+    "isAnonymous": false,
+    "createdAt": "2025-12-08T10:15:00Z",
+    "user": {
+      "id": "a0c27eec-8b4f-42ed-9369-22f21b99bc2b",
+      "displayName": "Shakti",
+      "avatarPath": "/files/avatar123.png"
+    },
+    "_count": { "votes": 15, "comments": 3 }
+  }
+]
 ```
+**Notes:** Only posts with `status: "active"` are returned. For `isAnonymous` posts, `user` and `userId` are `null`.  
 **Authorization:** None (public)  
 
 #### 7.6.3 Get Specific Post  
@@ -500,7 +533,7 @@ GET /posts?page=1&limit=20&category=road
 **Method:** `GET`  
 **Description:** Retrieve a single post by ID.  
 **Path Parameters:** `postId` (UUID)  
-**Sample Success Response:**  
+**Sample Success Response:** (single post, same shape as list items)  
 ```json
 {
   "id": "d5e9f121-773d-40b9-8c70-5fef533d608d",
@@ -510,14 +543,14 @@ GET /posts?page=1&limit=20&category=road
   "lng": 85.8245,
   "state": "Odisha",
   "district": "Bhubaneswar",
-  "votes": 15,
-  "comments": 3,
+  "isAnonymous": false,
   "createdAt": "2025-12-08T10:15:00Z",
   "user": {
     "id": "a0c27eec-8b4f-42ed-9369-22f21b99bc2b",
     "displayName": "Shakti",
     "avatarPath": "/files/avatar123.png"
   },
+  "_count": { "votes": 15, "comments": 3 },
   "govtStatus": null,
   "govtNote": null
 }
@@ -543,11 +576,12 @@ GET /posts?page=1&limit=20&category=road
 **Sample Success Response:**  
 ```json
 {
-  "success": true,
-  "newTotal": 16
+  "postId": "d5e9f121-773d-40b9-8c70-5fef533d608d",
+  "score": 16
 }
 ```
-**Authorization:** User  
+**Notes:** `score` is the net total (+1 per upvote, −1 per downvote). Re-voting updates your previous vote.  
+**Authorization:** User (KYC verified)  
 
 ---
 
@@ -565,37 +599,42 @@ GET /posts?page=1&limit=20&category=road
   "text": "I pass this road daily, super risky!"
 }
 ```
-**Sample Success Response:**  
+**Sample Success Response:** (the created comment record)  
 ```json
 {
   "id": "comment_123",
-  "text": "I pass this road daily, super risky!",
-  "userId": "a0c27eec-8b4f-42ed-9369-22f21b99bc2b",
   "postId": "d5e9f121-773d-40b9-8c70-5fef533d608d",
+  "userId": "a0c27eec-8b4f-42ed-9369-22f21b99bc2b",
+  "text": "I pass this road daily, super risky!",
+  "status": "active",
   "createdAt": "2025-12-08T10:20:00Z"
 }
 ```
-**Authorization:** User  
+**Authorization:** User (KYC verified)  
 
 #### 7.8.2 View Comments for Post  
 **Endpoint:** `/comments/post/{postId}`  
 **Method:** `GET`  
 **Description:** Retrieve all comments for a specific post.  
 **Path Parameters:** `postId` (UUID)  
-**Sample Success Response:**  
+**Sample Success Response:** (a raw array of comment records)  
 ```json
-{
-  "comments": [
-    {
-      "id": "comment_123",
-      "text": "I pass this road daily, super risky!",
-      "userId": "a0c27eec-8b4f-42ed-9369-22f21b99bc2b",
-      "userDisplayName": "Shakti",
-      "createdAt": "2025-12-08T10:20:00Z"
+[
+  {
+    "id": "comment_123",
+    "postId": "d5e9f121-773d-40b9-8c70-5fef533d608d",
+    "userId": "a0c27eec-8b4f-42ed-9369-22f21b99bc2b",
+    "text": "I pass this road daily, super risky!",
+    "status": "active",
+    "createdAt": "2025-12-08T10:20:00Z",
+    "user": {
+      "id": "a0c27eec-8b4f-42ed-9369-22f21b99bc2b",
+      "displayName": "Shakti",
+      "username": "shakti_01",
+      "avatarPath": "/files/avatar123.png"
     }
-  ],
-  "total": 1
-}
+  }
+]
 ```
 **Authorization:** None (public)  
 
@@ -609,14 +648,16 @@ GET /posts?page=1&limit=20&category=road
 **Description:** Follow another user.  
 **Headers:** `Authorization: Bearer <token>`  
 **Path Parameters:** `userId` (UUID)  
-**Sample Success Response:**  
+**Sample Success Response:** (the created follow record)  
 ```json
 {
-  "success": true,
-  "followed": true
+  "followerId": "4e91b81e-a282-46da-a4e4-e7eeab503248",
+  "followingId": "a0c27eec-8b4f-42ed-9369-22f21b99bc2b",
+  "createdAt": "2025-12-08T10:30:00Z"
 }
 ```
-**Authorization:** User  
+**Notes:** Cannot follow yourself; blocked users cannot follow each other.  
+**Authorization:** User (KYC verified)  
 
 #### 7.9.2 Unfollow a User  
 **Endpoint:** `/follow/{userId}`  
@@ -638,20 +679,17 @@ GET /posts?page=1&limit=20&category=road
 **Method:** `GET`  
 **Description:** Retrieve list of users who follow the authenticated user.  
 **Headers:** `Authorization: Bearer <token>`  
-**Sample Success Response:**  
+**Sample Success Response:** (a raw array of user objects)  
 ```json
-{
-  "followers": [
-    {
-      "userId": "4e91b81e-a282-46da-a4e4-e7eeab503248",
-      "displayName": "Another User",
-      "username": "user2",
-      "avatarPath": "/files/avatar456.png",
-      "followedAt": "2025-12-07T09:00:00Z"
-    }
-  ],
-  "total": 1
-}
+[
+  {
+    "id": "4e91b81e-a282-46da-a4e4-e7eeab503248",
+    "displayName": "Another User",
+    "username": "user2",
+    "avatarPath": "/files/avatar456.png",
+    "createdAt": "2025-12-07T09:00:00Z"
+  }
+]
 ```
 **Authorization:** User  
 
@@ -660,20 +698,17 @@ GET /posts?page=1&limit=20&category=road
 **Method:** `GET`  
 **Description:** Retrieve list of users the authenticated user follows.  
 **Headers:** `Authorization: Bearer <token>`  
-**Sample Success Response:**  
+**Sample Success Response:** (a raw array of user objects)  
 ```json
-{
-  "following": [
-    {
-      "userId": "a0c27eec-8b4f-42ed-9369-22f21b99bc2b",
-      "displayName": "Shakti",
-      "username": "shakti_01",
-      "avatarPath": "/files/avatar123.png",
-      "followedAt": "2025-12-07T10:00:00Z"
-    }
-  ],
-  "total": 1
-}
+[
+  {
+    "id": "a0c27eec-8b4f-42ed-9369-22f21b99bc2b",
+    "displayName": "Shakti",
+    "username": "shakti_01",
+    "avatarPath": "/files/avatar123.png",
+    "createdAt": "2025-12-07T10:00:00Z"
+  }
+]
 ```
 **Authorization:** User  
 
@@ -687,11 +722,12 @@ GET /posts?page=1&limit=20&category=road
 **Description:** Block another user.  
 **Headers:** `Authorization: Bearer <token>`  
 **Path Parameters:** `userId` (UUID)  
-**Sample Success Response:**  
+**Sample Success Response:** (the created block record)  
 ```json
 {
-  "success": true,
-  "blocked": true
+  "blockerId": "4e91b81e-a282-46da-a4e4-e7eeab503248",
+  "blockedId": "a0c27eec-8b4f-42ed-9369-22f21b99bc2b",
+  "createdAt": "2025-12-07T11:00:00Z"
 }
 ```
 **Authorization:** User  
@@ -716,19 +752,15 @@ GET /posts?page=1&limit=20&category=road
 **Method:** `GET`  
 **Description:** Retrieve list of users blocked by the authenticated user.  
 **Headers:** `Authorization: Bearer <token>`  
-**Sample Success Response:**  
+**Sample Success Response:** (a raw array of user objects)  
 ```json
-{
-  "blocked": [
-    {
-      "userId": "a0c27eec-8b4f-42ed-9369-22f21b99bc2b",
-      "displayName": "Shakti",
-      "username": "shakti_01",
-      "blockedAt": "2025-12-07T11:00:00Z"
-    }
-  ],
-  "total": 1
-}
+[
+  {
+    "id": "a0c27eec-8b4f-42ed-9369-22f21b99bc2b",
+    "displayName": "Shakti",
+    "username": "shakti_01"
+  }
+]
 ```
 **Authorization:** User  
 
@@ -742,27 +774,24 @@ GET /posts?page=1&limit=20&category=road
 **Description:** Retrieve paginated notifications for the authenticated user.  
 **Headers:** `Authorization: Bearer <token>`  
 **Query Parameters:**  
-- `page` (default: 1)  
+- `offset` (default: 0)  
 - `limit` (default: 50)  
 - `unreadOnly` (boolean, default: false)  
 
-**Sample Success Response:**  
+**Sample Success Response:** (a raw array of notification records)  
 ```json
-{
-  "notifications": [
-    {
-      "id": "notif_123",
-      "type": "new_comment",
-      "title": "New Comment",
-      "body": "Shakti commented on your post.",
-      "data": { "postId": "d5e9f121-773d-40b9-8c70-5fef533d608d" },
-      "read": false,
-      "createdAt": "2025-12-08T10:25:00Z"
-    }
-  ],
-  "total": 5,
-  "unreadCount": 3
-}
+[
+  {
+    "id": "notif_123",
+    "userId": "a0c27eec-8b4f-42ed-9369-22f21b99bc2b",
+    "type": "comment",
+    "title": "New Comment",
+    "body": "Shakti commented on your post.",
+    "data": { "postId": "d5e9f121-773d-40b9-8c70-5fef533d608d" },
+    "isRead": false,
+    "createdAt": "2025-12-08T10:25:00Z"
+  }
+]
 ```
 **Authorization:** User  
 
@@ -774,7 +803,6 @@ GET /posts?page=1&limit=20&category=road
 **Sample Success Response:**  
 ```json
 {
-  "total": 5,
   "unread": 3
 }
 ```
@@ -794,10 +822,10 @@ GET /posts?page=1&limit=20&category=road
 **Sample Success Response:**  
 ```json
 {
-  "success": true,
-  "marked": 2
+  "updated": 2
 }
 ```
+**Notes:** With no `ids`, all unread notifications for the user are marked read.  
 **Authorization:** User  
 
 ---
@@ -815,44 +843,47 @@ GET /posts?page=1&limit=20&category=road
   "userId": "a0c27eec-8b4f-42ed-9369-22f21b99bc2b"
 }
 ```
-**Sample Success Response:**  
+**Sample Success Response:** (the conversation record — an existing one is returned if already present)  
 ```json
 {
-  "conversationId": "77848c42-95c1-406c-8e38-6c76971fc0d6",
-  "participants": ["4e91b81e-a282-46da-a4e4-e7eeab503248", "a0c27eec-8b4f-42ed-9369-22f21b99bc2b"],
-  "createdAt": "2025-12-08T10:30:00Z"
+  "id": "77848c42-95c1-406c-8e38-6c76971fc0d6",
+  "createdAt": "2025-12-08T10:30:00Z",
+  "updatedAt": "2025-12-08T10:30:00Z",
+  "participants": [
+    { "userId": "a0c27eec-8b4f-42ed-9369-22f21b99bc2b", "user": { "id": "a0c27eec-8b4f-42ed-9369-22f21b99bc2b", "displayName": "Shakti" } },
+    { "userId": "4e91b81e-a282-46da-a4e4-e7eeab503248", "user": { "id": "4e91b81e-a282-46da-a4e4-e7eeab503248", "displayName": "Another User" } }
+  ]
 }
 ```
-**Authorization:** User  
+**Authorization:** User (KYC verified)  
 
 #### 7.12.2 List Conversations  
 **Endpoint:** `/chat/conversations`  
 **Method:** `GET`  
 **Description:** Retrieve all conversations for the authenticated user.  
 **Headers:** `Authorization: Bearer <token>`  
-**Sample Success Response:**  
+**Sample Success Response:** (a raw array — one entry per conversation)  
 ```json
-{
-  "conversations": [
-    {
-      "id": "77848c42-95c1-406c-8e38-6c76971fc0d6",
-      "participants": [
-        {
-          "userId": "a0c27eec-8b4f-42ed-9369-22f21b99bc2b",
-          "displayName": "Shakti",
-          "avatarPath": "/files/avatar123.png"
-        }
-      ],
-      "lastMessage": {
-        "type": "text",
-        "preview": "Hello there...",
-        "sentAt": "2025-12-08T10:35:00Z"
-      },
-      "unreadCount": 2
-    }
-  ]
-}
+[
+  {
+    "id": "77848c42-95c1-406c-8e38-6c76971fc0d6",
+    "otherUser": {
+      "id": "4e91b81e-a282-46da-a4e4-e7eeab503248",
+      "displayName": "Another User"
+    },
+    "lastMessage": {
+      "id": "msg_abc",
+      "conversationId": "77848c42-95c1-406c-8e38-6c76971fc0d6",
+      "senderId": "a0c27eec-8b4f-42ed-9369-22f21b99bc2b",
+      "type": "text",
+      "ciphertext": "ENCRYPTED_META_JSON",
+      "createdAt": "2025-12-08T10:35:00Z"
+    },
+    "updatedAt": "2025-12-08T10:35:00Z"
+  }
+]
 ```
+**Notes:** Sorted by most recent activity. `unreadCount` is not computed server-side.  
 **Authorization:** User  
 
 #### 7.12.3 List Messages  
@@ -862,25 +893,27 @@ GET /posts?page=1&limit=20&category=road
 **Headers:** `Authorization: Bearer <token>`  
 **Path Parameters:** `conversationId` (UUID)  
 **Query Parameters:**  
-- `before` (ISO timestamp, optional)  
 - `limit` (default: 50)  
+- `offset` (default: 0)  
 
-**Sample Success Response:**  
+**Sample Success Response:** (a raw array, oldest first)  
 ```json
-{
-  "messages": [
-    {
-      "id": "msg_abc",
-      "type": "text",
-      "ciphertext": "ENCRYPTED_META_JSON",
-      "senderId": "a0c27eec-8b4f-42ed-9369-22f21b99bc2b",
-      "sentAt": "2025-12-08T10:35:00Z",
-      "status": "delivered"
-    }
-  ],
-  "hasMore": false
-}
+[
+  {
+    "id": "msg_abc",
+    "conversationId": "77848c42-95c1-406c-8e38-6c76971fc0d6",
+    "senderId": "a0c27eec-8b4f-42ed-9369-22f21b99bc2b",
+    "type": "text",
+    "ciphertext": "ENCRYPTED_META_JSON",
+    "mediaUrl": null,
+    "mediaMimeType": null,
+    "mediaSizeBytes": null,
+    "createdAt": "2025-12-08T10:35:00Z",
+    "sender": { "id": "a0c27eec-8b4f-42ed-9369-22f21b99bc2b", "displayName": "Shakti" }
+  }
+]
 ```
+**Notes:** Only conversation participants may read messages (403 otherwise).  
 **Authorization:** User  
 
 #### 7.12.4 Send Message  
@@ -899,14 +932,21 @@ GET /posts?page=1&limit=20&category=road
   "mediaSizeBytes": 234567
 }
 ```
-**Sample Success Response:**  
+**Sample Success Response:** (the full created message record)  
 ```json
 {
-  "messageId": "msg_xyz",
-  "sentAt": "2025-12-08T10:40:00Z",
-  "status": "sent"
+  "id": "msg_xyz",
+  "conversationId": "77848c42-95c1-406c-8e38-6c76971fc0d6",
+  "senderId": "a0c27eec-8b4f-42ed-9369-22f21b99bc2b",
+  "type": "image",
+  "ciphertext": "ENCRYPTED_META_JSON",
+  "mediaUrl": "/files/enc_123.bin",
+  "mediaMimeType": "application/octet-stream",
+  "mediaSizeBytes": 234567,
+  "createdAt": "2025-12-08T10:40:00Z"
 }
 ```
+**Notes:** `ciphertext` is required. Other participants are notified in real time over WebSocket / MQTT.  
 **Authorization:** User  
 
 ---
@@ -926,13 +966,19 @@ GET /posts?page=1&limit=20&category=road
   "deviceId": "android-01"
 }
 ```
-**Sample Success Response:**  
+**Sample Success Response:** (the created key record)  
 ```json
 {
-  "success": true,
-  "keyId": "key_123"
+  "id": "key_123",
+  "userId": "a0c27eec-8b4f-42ed-9369-22f21b99bc2b",
+  "publicKey": "BASE64_OR_PEM",
+  "algorithm": "x25519",
+  "deviceId": "android-01",
+  "isActive": true,
+  "createdAt": "2025-12-08T10:45:00Z"
 }
 ```
+**Notes:** Uploading a new key with the same `deviceId` deactivates the previous one.  
 **Authorization:** User  
 
 #### 7.13.2 Get My Keys  
@@ -940,19 +986,19 @@ GET /posts?page=1&limit=20&category=road
 **Method:** `GET`  
 **Description:** Retrieve public keys for the authenticated user.  
 **Headers:** `Authorization: Bearer <token>`  
-**Sample Success Response:**  
+**Sample Success Response:** (a raw array of active key records)  
 ```json
-{
-  "keys": [
-    {
-      "keyId": "key_123",
-      "publicKey": "BASE64_OR_PEM",
-      "algorithm": "x25519",
-      "deviceId": "android-01",
-      "uploadedAt": "2025-12-08T10:45:00Z"
-    }
-  ]
-}
+[
+  {
+    "id": "key_123",
+    "userId": "a0c27eec-8b4f-42ed-9369-22f21b99bc2b",
+    "publicKey": "BASE64_OR_PEM",
+    "algorithm": "x25519",
+    "deviceId": "android-01",
+    "isActive": true,
+    "createdAt": "2025-12-08T10:45:00Z"
+  }
+]
 ```
 **Authorization:** User  
 
@@ -961,19 +1007,19 @@ GET /posts?page=1&limit=20&category=road
 **Method:** `GET`  
 **Description:** Retrieve public keys for another user (for E2E message encryption).  
 **Path Parameters:** `userId` (UUID)  
-**Sample Success Response:**  
+**Sample Success Response:** (a raw array of active key records — same shape as 7.13.2)  
 ```json
-{
-  "keys": [
-    {
-      "keyId": "key_456",
-      "publicKey": "BASE64_OR_PEM",
-      "algorithm": "x25519",
-      "deviceId": "ios-02",
-      "uploadedAt": "2025-12-07T15:00:00Z"
-    }
-  ]
-}
+[
+  {
+    "id": "key_456",
+    "userId": "4e91b81e-a282-46da-a4e4-e7eeab503248",
+    "publicKey": "BASE64_OR_PEM",
+    "algorithm": "x25519",
+    "deviceId": "ios-02",
+    "isActive": true,
+    "createdAt": "2025-12-07T15:00:00Z"
+  }
+]
 ```
 **Authorization:** None (public, but rate-limited)  
 
@@ -992,12 +1038,13 @@ GET /posts?page=1&limit=20&category=road
 **Sample Success Response:**  
 ```json
 {
-  "url": "/files/1765127392869-899130489.pdf",
-  "sizeBytes": 123456,
-  "mimeType": "application/pdf",
-  "uploadedAt": "2025-12-08T10:50:00Z"
+  "path": "/files/1765127392869-899130489.pdf",
+  "originalName": "document.pdf",
+  "size": 123456,
+  "mimeType": "application/pdf"
 }
 ```
+**Notes:** Use the returned `path` as `imageUrl` when creating posts.  
 **Authorization:** User  
 
 #### 7.14.2 Get File  
@@ -1040,29 +1087,25 @@ GET /posts?page=1&limit=20&category=road
 **Method:** `GET`  
 **Description:** Retrieve pending moderation reports (for moderators).  
 **Headers:** `Authorization: Bearer <token>`  
-**Query Parameters:**  
-- `type` (optional: `post`, `comment`, `user`)  
-- `page` (default: 1)  
-- `limit` (default: 20)  
+**Query Parameters:** None yet (returns all pending reports, oldest first).  
 
-**Sample Success Response:**  
+**Sample Success Response:** (a raw array of report records)  
 ```json
-{
-  "reports": [
-    {
-      "id": "fb5174cf-09f9-4dc7-98ae-b8929acd61bd",
-      "targetType": "post",
-      "targetId": "d5e9f121-773d-40b9-8c70-5fef533d608d",
-      "reasonCode": "spam",
-      "reasonText": "Just testing moderation",
-      "reportedBy": "4e91b81e-a282-46da-a4e4-e7eeab503248",
-      "reportedAt": "2025-12-08T11:00:00Z",
-      "status": "pending"
-    }
-  ],
-  "total": 12
-}
+[
+  {
+    "id": "fb5174cf-09f9-4dc7-98ae-b8929acd61bd",
+    "targetType": "post",
+    "targetId": "d5e9f121-773d-40b9-8c70-5fef533d608d",
+    "reasonCode": "spam",
+    "reasonText": "Just testing moderation",
+    "reporterId": "4e91b81e-a282-46da-a4e4-e7eeab503248",
+    "status": "pending",
+    "createdAt": "2025-12-08T11:00:00Z",
+    "reporter": { "id": "4e91b81e-a282-46da-a4e4-e7eeab503248", "displayName": "Another User" }
+  }
+]
 ```
+**Notes:** Returns only `pending` reports, oldest first (no pagination yet).  
 **Authorization:** Moderator  
 
 #### 7.15.3 Resolve Report  
@@ -1078,12 +1121,18 @@ GET /posts?page=1&limit=20&category=road
   "note": "Testing removal"
 }
 ```
+**Notes:** Allowed actions: `approve_post` | `remove_post` (for posts) or `ban_user` (for users).  
 **Sample Success Response:**  
 ```json
 {
-  "success": true,
-  "resolved": true,
-  "actionTaken": "remove_post"
+  "report": {
+    "id": "fb5174cf-09f9-4dc7-98ae-b8929acd61bd",
+    "status": "action_taken",
+    "actionTaken": "remove_post",
+    "handledById": "a0c27eec-8b4f-42ed-9369-22f21b99bc2b",
+    "handledAt": "2025-12-08T11:05:00Z"
+  },
+  "targetUpdated": { "id": "d5e9f121-773d-40b9-8c70-5fef533d608d", "status": "removed" }
 }
 ```
 **Authorization:** Moderator  
@@ -1100,32 +1149,31 @@ GET /posts?page=1&limit=20&category=road
 **Query Parameters:**  
 - `state` (optional)  
 - `district` (optional)  
-- `status` (optional: `pending`, `in_progress`, `resolved`)  
-- `page` (default: 1)  
-- `limit` (default: 20)  
+- `status` (optional: moderation status — `active` (default), `removed`)  
+- `govtStatus` (optional: `acknowledged`, `in_progress`, `resolved`, `rejected`)  
+- `offset` (default: 0)  
+- `limit` (default: 50)  
 
-**Sample Success Response:**  
+**Sample Success Response:** (a raw array of post records, same shape as §7.6.2 with `_count`)  
 ```json
-{
-  "posts": [
-    {
-      "id": "2d1061e3-01fb-4ba2-8ba7-b99c585ac934",
-      "description": "Massive pothole...",
-      "category": "road",
-      "lat": 20.2961,
-      "lng": 85.8245,
-      "state": "Odisha",
-      "district": "Bhubaneswar",
-      "votes": 15,
-      "comments": 3,
-      "createdAt": "2025-12-08T10:15:00Z",
-      "govtStatus": null,
-      "govtNote": null
-    }
-  ],
-  "total": 45
-}
+[
+  {
+    "id": "2d1061e3-01fb-4ba2-8ba7-b99c585ac934",
+    "description": "Massive pothole...",
+    "category": "road",
+    "lat": 20.2961,
+    "lng": 85.8245,
+    "state": "Odisha",
+    "district": "Bhubaneswar",
+    "status": "active",
+    "createdAt": "2025-12-08T10:15:00Z",
+    "govtStatus": null,
+    "govtNote": null,
+    "_count": { "votes": 15, "comments": 3 }
+  }
+]
 ```
+**Notes:** Pagination uses `offset` / `limit` (default 50). `status` filters the moderation status (default `active`); `govtStatus` filters the government workflow status.  
 **Authorization:** Govt  
 
 #### 7.16.2 Update Post Status (Govt)  
@@ -1141,15 +1189,14 @@ GET /posts?page=1&limit=20&category=road
   "govtNote": "Work order issued."
 }
 ```
-**Sample Success Response:**  
+**Notes:** Allowed values for `govtStatus`: `acknowledged` | `in_progress` | `resolved` | `rejected`.  
+**Sample Success Response:** (the full updated post)  
 ```json
 {
-  "success": true,
-  "updated": {
-    "govtStatus": "in_progress",
-    "govtNote": "Work order issued.",
-    "updatedAt": "2025-12-08T11:10:00Z"
-  }
+  "id": "2d1061e3-01fb-4ba2-8ba7-b99c585ac934",
+  "govtStatus": "in_progress",
+  "govtNote": "Work order issued.",
+  "govtStatusUpdatedAt": "2025-12-08T11:10:00Z"
 }
 ```
 **Authorization:** Govt  
@@ -1171,15 +1218,28 @@ GET /posts?page=1&limit=20&category=road
   "message": "My KYC is stuck."
 }
 ```
-**Sample Success Response:**  
+**Sample Success Response:** (the full created ticket, including its messages array)  
 ```json
 {
-  "ticketId": "b3c404d2-936d-41aa-af9f-904a26245737",
+  "id": "b3c404d2-936d-41aa-af9f-904a26245737",
+  "userId": "4e91b81e-a282-46da-a4e4-e7eeab503248",
   "subject": "Issue with KYC",
+  "category": "kyc",
   "status": "open",
-  "createdAt": "2025-12-08T11:15:00Z"
+  "priority": "normal",
+  "createdAt": "2025-12-08T11:15:00Z",
+  "messages": [
+    {
+      "id": "msg_1",
+      "senderId": "4e91b81e-a282-46da-a4e4-e7eeab503248",
+      "text": "My KYC is stuck.",
+      "internal": false,
+      "sentAt": "2025-12-08T11:15:00Z"
+    }
+  ]
 }
 ```
+**Notes:** `subject` must be at least 5 characters.  
 **Authorization:** User  
 
 #### 7.17.2 My Tickets  
@@ -1187,27 +1247,25 @@ GET /posts?page=1&limit=20&category=road
 **Method:** `GET`  
 **Description:** Retrieve tickets created by the authenticated user.  
 **Headers:** `Authorization: Bearer <token>`  
-**Query Parameters:**  
-- `status` (optional: `open`, `pending`, `resolved`, `closed`)  
-- `page` (default: 1)  
-- `limit` (default: 20)  
+**Query Parameters:** None yet (returns all of the caller's tickets).  
 
-**Sample Success Response:**  
+**Sample Success Response:** (a raw array of ticket records, each with its `messages` array)  
 ```json
-{
-  "tickets": [
-    {
-      "id": "b3c404d2-936d-41aa-af9f-904a26245737",
-      "subject": "Issue with KYC",
-      "category": "kyc",
-      "status": "open",
-      "createdAt": "2025-12-08T11:15:00Z",
-      "lastUpdated": "2025-12-08T11:15:00Z"
-    }
-  ],
-  "total": 3
-}
+[
+  {
+    "id": "b3c404d2-936d-41aa-af9f-904a26245737",
+    "userId": "4e91b81e-a282-46da-a4e4-e7eeab503248",
+    "subject": "Issue with KYC",
+    "category": "kyc",
+    "status": "open",
+    "priority": "normal",
+    "createdAt": "2025-12-08T11:15:00Z",
+    "updatedAt": "2025-12-08T11:15:00Z",
+    "messages": []
+  }
+]
 ```
+**Notes:** Returns all of the caller's tickets (no pagination or status filter yet).  
 **Authorization:** User  
 
 #### 7.17.3 View Ticket  
@@ -1216,27 +1274,31 @@ GET /posts?page=1&limit=20&category=road
 **Description:** Retrieve details and messages of a specific ticket.  
 **Headers:** `Authorization: Bearer <token>`  
 **Path Parameters:** `ticketId` (UUID)  
-**Sample Success Response:**  
+**Sample Success Response:** (the full ticket, including `user`, `assignedTo` and `messages` with `sender`)  
 ```json
 {
   "id": "b3c404d2-936d-41aa-af9f-904a26245737",
+  "userId": "4e91b81e-a282-46da-a4e4-e7eeab503248",
   "subject": "Issue with KYC",
   "category": "kyc",
   "status": "open",
-  "createdBy": "4e91b81e-a282-46da-a4e4-e7eeab503248",
-  "assignedTo": null,
+  "assignedToId": null,
   "createdAt": "2025-12-08T11:15:00Z",
+  "user": { "id": "4e91b81e-a282-46da-a4e4-e7eeab503248", "displayName": "Another User" },
+  "assignedTo": null,
   "messages": [
     {
       "id": "msg_1",
       "senderId": "4e91b81e-a282-46da-a4e4-e7eeab503248",
       "text": "My KYC is stuck.",
-      "sentAt": "2025-12-08T11:15:00Z",
-      "internal": false
+      "internal": false,
+      "createdAt": "2025-12-08T11:15:00Z",
+      "sender": { "id": "4e91b81e-a282-46da-a4e4-e7eeab503248", "displayName": "Another User", "role": "user" }
     }
   ]
 }
 ```
+**Notes:** Non-staff callers see only their own tickets (403 otherwise) and internal messages are filtered out.  
 **Authorization:** User (own tickets) or Support  
 
 #### 7.17.4 Reply to Ticket  
@@ -1251,11 +1313,15 @@ GET /posts?page=1&limit=20&category=road
   "text": "Any update please?"
 }
 ```
-**Sample Success Response:**  
+**Sample Success Response:** (the created message record)  
 ```json
 {
-  "messageId": "msg_2",
-  "sentAt": "2025-12-08T11:20:00Z"
+  "id": "msg_2",
+  "ticketId": "b3c404d2-936d-41aa-af9f-904a26245737",
+  "senderId": "a0c27eec-8b4f-42ed-9369-22f21b99bc2b",
+  "text": "Any update please?",
+  "internal": false,
+  "createdAt": "2025-12-08T11:20:00Z"
 }
 ```
 **Authorization:** User (own tickets) or Support  
@@ -1267,8 +1333,8 @@ GET /posts?page=1&limit=20&category=road
 **Headers:** `Authorization: Bearer <token>`  
 **Query Parameters:**  
 - `status` (optional)  
-- `assignedTo` (optional: user ID)  
-- `page` (default: 1)  
+- `unassignedOnly` (boolean)  
+- `offset` (default: 0)  
 - `limit` (default: 50)  
 
 **Sample Success Response:** Same as 7.17.2 but includes all tickets.  
@@ -1286,13 +1352,15 @@ GET /posts?page=1&limit=20&category=road
   "assignedToId": "a0c27eec-8b4f-42ed-9369-22f21b99bc2b"
 }
 ```
-**Sample Success Response:**  
+**Sample Success Response:** (the full updated ticket)  
 ```json
 {
-  "success": true,
-  "assignedTo": "a0c27eec-8b4f-42ed-9369-22f21b99bc2b"
+  "id": "b3c404d2-936d-41aa-af9f-904a26245737",
+  "assignedToId": "a0c27eec-8b4f-42ed-9369-22f21b99bc2b",
+  "status": "in_progress"
 }
 ```
+**Notes:** `assignedToId` is optional — when omitted, the ticket is assigned to the caller. Assigning always sets `status` to `in_progress`.  
 **Authorization:** Support  
 
 #### 7.17.7 Set Ticket Status  
@@ -1307,11 +1375,12 @@ GET /posts?page=1&limit=20&category=road
   "status": "resolved"
 }
 ```
-**Sample Success Response:**  
+**Notes:** Allowed statuses: `open` | `in_progress` | `escalated` | `resolved` | `closed`.  
+**Sample Success Response:** (the full updated ticket)  
 ```json
 {
-  "success": true,
-  "newStatus": "resolved"
+  "id": "b3c404d2-936d-41aa-af9f-904a26245737",
+  "status": "resolved"
 }
 ```
 **Authorization:** Support  
@@ -1328,11 +1397,15 @@ GET /posts?page=1&limit=20&category=road
   "text": "User reported abuse, escalate if repeats."
 }
 ```
-**Sample Success Response:**  
+**Sample Success Response:** (the created internal note)  
 ```json
 {
-  "noteId": "note_123",
-  "addedAt": "2025-12-08T11:25:00Z"
+  "id": "note_123",
+  "ticketId": "b3c404d2-936d-41aa-af9f-904a26245737",
+  "senderId": "a0c27eec-8b4f-42ed-9369-22f21b99bc2b",
+  "text": "User reported abuse, escalate if repeats.",
+  "internal": true,
+  "createdAt": "2025-12-08T11:25:00Z"
 }
 ```
 **Authorization:** Support  
@@ -1348,34 +1421,32 @@ GET /posts?page=1&limit=20&category=road
 **Headers:** `Authorization: Bearer <token>`  
 **Query Parameters:**  
 - `role` (optional)  
-- `status` (optional: `active`, `disabled`, `banned`)  
-- `page` (default: 1)  
+- `status` (optional: `active`, `disabled`, `banned`, `suspended`, `deleted`)  
+- `q` (optional: search phone / username / display name)  
+- `offset` (default: 0)  
 - `limit` (default: 50)  
 
-**Sample Success Response:**  
+**Sample Success Response:** (a raw array of user records — no envelope)  
 ```json
-{
-  "users": [
-    {
-      "id": "a0c27eec-8b4f-42ed-9369-22f21b99bc2b",
-      "phone": "9999999999",
-      "displayName": "Shakti",
-      "username": "shakti_01",
-      "roles": ["USER", "MODERATOR"],
-      "status": "active",
-      "createdAt": "2025-12-01T12:00:00Z",
-      "lastActive": "2025-12-08T10:00:00Z"
-    }
-  ],
-  "total": 1250
-}
+[
+  {
+    "id": "a0c27eec-8b4f-42ed-9369-22f21b99bc2b",
+    "phone": "9999999999",
+    "username": "shakti_01",
+    "displayName": "Shakti",
+    "role": "user",
+    "status": "active",
+    "createdAt": "2025-12-01T12:00:00Z"
+  }
+]
 ```
+**Notes:** Pagination uses `offset` (default 0) and `limit` (default 50); `q` searches phone, username and display name.  
 **Authorization:** Admin  
 
 #### 7.18.2 Set User Role  
 **Endpoint:** `/admin/users/{userId}/role`  
 **Method:** `POST`  
-**Description:** Add or remove a role for a user.  
+**Description:** Set the user's single role.  
 **Headers:** `Authorization: Bearer <token>`, `Content-Type: application/json`  
 **Path Parameters:** `userId` (UUID)  
 **Request Body:**  
@@ -1384,12 +1455,14 @@ GET /posts?page=1&limit=20&category=road
   "role": "moderator"
 }
 ```
-**Sample Success Response:**  
+**Notes:** Allowed roles: `user` | `support` | `moderator` | `govt` | `admin` (lowercase).  
+**Sample Success Response:** (the full updated user record)  
 ```json
 {
-  "success": true,
-  "userId": "a0c27eec-8b4f-42ed-9369-22f21b99bc2b",
-  "roles": ["USER", "MODERATOR"]
+  "id": "a0c27eec-8b4f-42ed-9369-22f21b99bc2b",
+  "phone": "9999999999",
+  "role": "moderator",
+  "status": "active"
 }
 ```
 **Authorization:** Admin  
@@ -1406,15 +1479,70 @@ GET /posts?page=1&limit=20&category=road
   "status": "banned"
 }
 ```
-**Sample Success Response:**  
+**Notes:** Allowed statuses: `active` | `banned` | `suspended` | `disabled` | `deleted`.  
+**Sample Success Response:** (the full updated user record)  
 ```json
 {
-  "success": true,
-  "userId": "a0c27eec-8b4f-42ed-9369-22f21b99bc2b",
-  "newStatus": "banned"
+  "id": "a0c27eec-8b4f-42ed-9369-22f21b99bc2b",
+  "phone": "9999999999",
+  "role": "user",
+  "status": "banned"
 }
 ```
 **Authorization:** Admin  
+
+---
+
+### 7.19 Device Push Tokens  
+
+#### 7.19.1 Register Device  
+**Endpoint:** `/devices/register`  
+**Method:** `POST`  
+**Description:** Register a push-notification device token for the authenticated user.  
+**Headers:** `Authorization: Bearer <token>`, `Content-Type: application/json`  
+**Request Body:**  
+```json
+{
+  "token": "DEVICE_PUSH_TOKEN",
+  "platform": "android"
+}
+```
+**Authorization:** User  
+
+#### 7.19.2 Unregister Device  
+**Endpoint:** `/devices/unregister`  
+**Method:** `POST`  
+**Description:** Remove a previously registered device token.  
+**Headers:** `Authorization: Bearer <token>`, `Content-Type: application/json`  
+**Request Body:**  
+```json
+{
+  "token": "DEVICE_PUSH_TOKEN"
+}
+```
+**Authorization:** User  
+
+---
+
+### 7.20 WhatsApp Admin (internal)  
+
+- `GET /whatsapp/admin/status` — connection status  
+- `POST /whatsapp/admin/reset` — reset the WhatsApp session  
+- `GET /whatsapp/admin/qr` — fetch the QR code for pairing  
+
+**Authorization:** Admin (all three)  
+
+---
+
+### 7.21 WebSocket Server  
+
+A separate WebSocket server (`ws-server.js`, default port `4001`) delivers real-time notifications. Connect with the JWT as a query parameter:  
+
+```text
+ws://host:4001?token=<JWT_TOKEN>
+```
+
+The server validates the token, checks user status, and then forwards any Redis message published on channel `user:<userId>` to that user's open sockets. Clients may send `{ "type": "ping" }` and will receive `{ "type": "pong" }`.  
 
 ---
 
@@ -1433,8 +1561,8 @@ GET /posts?page=1&limit=20&category=road
 
 ### 8.3 Anonymous Posting Logic  
 - User profile has `defaultAnonymous` setting.  
-- When creating post, `anonymous` field overrides default.  
-- Anonymous posts hide user identity in public feeds but are visible to moderators and government roles.  
+- When creating a post, the `isAnonymous` field overrides the default.  
+- Anonymous posts hide user identity in public feeds (`user` and `userId` are `null`) but are visible to moderators and government roles.  
 
 ### 8.4 Geo-Tagged Post Requirements  
 All posts require:  
@@ -1458,7 +1586,7 @@ All posts require:
 
 ### 8.7 Government Issue Resolution Workflow  
 1. Govt officials view posts in their jurisdiction via `/govt/posts`.  
-2. Update status (`pending` → `in_progress` → `resolved`) via `/govt/posts/{id}/status`.  
+2. Update status (`acknowledged` → `in_progress` → `resolved` / `rejected`) via `/govt/posts/{id}/status`.  
 3. Add official notes for public transparency.  
 4. Status changes trigger notifications to post author and voters.  
 
