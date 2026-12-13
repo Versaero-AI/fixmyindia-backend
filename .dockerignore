@@ -1,0 +1,32 @@
+# Build context hygiene — nothing local or secret may enter the image.
+# (The Dockerfile also uses selective COPY; this is defence in depth.)
+
+# VCS / CI
+.git
+.github
+.gitignore
+
+# Secrets — never build these into an image
+.env
+.env.*
+!.env.example
+deploy/mosquitto/passwd
+
+# Local runtime state
+node_modules
+uploads
+wa-auth
+coverage
+*.log
+npm-debug.log*
+
+# Not needed at runtime
+test
+postman
+.postman
+README.md
+nodemon.json
+docker-compose.yml
+docker-compose.dev.yml
+Dockerfile
+.dockerignore

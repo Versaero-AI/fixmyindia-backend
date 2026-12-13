@@ -19,7 +19,8 @@ function makeClient(name) {
     lazyConnect: false
   });
 
-  client.on('connect', () => log.info({ mod: 'redis', client: name }, 'connecting to', url));
+  // URL is redacted — REDIS_URL may embed a password.
+  client.on('connect', () => log.info({ mod: 'redis', client: name }, 'connecting to', log.redactUrl(url)));
   client.on('ready', () => log.info({ mod: 'redis', client: name }, 'ready'));
   client.on('error', (err) => {
     // Never let a Redis error crash the process; ioredis keeps retrying.

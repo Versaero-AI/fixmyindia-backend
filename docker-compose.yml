@@ -1,71 +1,140 @@
-# Full local/prod stack: postgres, redis, mosquitto (MQTT), API, WS
-# Usage: docker compose up -d
+# FixMyIndia — PRODUCTION compose stack.
+#
+#   1. Copy .env.example to .env and fill in every required value.
+#   2. Create the MQTT password file once (never commit it):
+#        docker run --rm -v "$PWD/deploy/mosquitto:/mosquitto/config" eclipse-mosquitto:2 \
+#          mosquitto_passwd -b /mosquitto/config/passwd app "$MQTT_PASSWORD"
+#   3. Apply migrations:  docker compose run --rm api npx prisma migrate deploy
+#   4. Start:             docker compose up -d --build
+#
+# EVERY secret is required from the environment via ${VAR:?...} — compose
+# refuses to start (with a clear message) when one is missing. There are no
+# hard-coded credentials, no database/broker ports published to the host,
+# Redis requires a password, and MQTT forbids anonymous access.
+#
+# Local development with convenient defaults: docker-compose.dev.yml
 services:
+
   postgres:
     image: postgres:16-alpine
+    restart: unless-stopped
     environment:
-      POSTGRES_USER: fixmy
-      POSTGRES_PASSWORD: fixmy
-      POSTGRES_DB: fixmyindia
+      POSTGRES_USER: ${POSTGRES_USER:?POSTGRES_USER is required}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
+      POSTGRES_DB: ${POSTGRES_DB:-fixmyindia}
     volumes:
       - pgdata:/var/lib/postgresql/data
+    # Deliberately NO `ports:` — Postgres is reachable only from services on
+    # this compose network. Add a mapped port only if you knowingly need
+    # host access, and firewall it.
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U fixmy -d fixmyindia"]
+      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
       interval: 5s
       timeout: 3s
       retries: 10
 
   redis:
     image: redis:7-alpine
-    command: ["redis-server", "--appendonly", "yes"]
+    restart: unless-stopped
+    # requirepass: every connection must authenticate, so an accidentally
+    # published port would still be useless. Pick a URL-safe password:
+    #   openssl rand -base64 24 | tr '+/' '-_'
+    # (it is embedded in REDIS_URL below — avoid '@', ':', '/' in the value).
+    command: ["redis-server", "--appendonly", "yes", "--requirepass", "${REDIS_PASSWORD:?REDIS_PASSWORD is required}"]
     volumes:
       - redisdata:/data
+    # Deliberately NO `ports:` — Redis is internal to this network only.
     healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
+      test: ["CMD-SHELL", "redis-cli -a '${REDIS_PASSWORD:?REDIS_PASSWORD is required}' ping | grep -q PONG"]
       interval: 5s
       timeout: 3s
       retries: 10
 
   mosquitto:
     image: eclipse-mosquitto:2
-    # anonymous access for local dev; set a password file for production
+    restart: unless-stopped
+    # allow_anonymous false + password_file (see deploy/mosquitto.conf).
+    # Create deploy/mosquitto/passwd first (step 2 above) — it is git-ignored.
     volumes:
       - ./deploy/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro
+      - ./deploy/mosquitto/passwd:/mosquitto/config/passwd:ro
+      - mosquitto-data:/mosquitto/data
+    # Deliberately NO `ports:` — MQTT is reached at mosquitto:1883 inside
+    # the compose network only.
 
   api:
     build: .
+    restart: unless-stopped
     depends_on:
       postgres:
         condition: service_healthy
       redis:
         condition: service_healthy
+      mosquitto:
+        condition: service_started
     environment:
       NODE_ENV: production
-      PORT: "4000"
-      DATABASE_URL: postgresql://fixmy:fixmy@postgres:5432/fixmyindia?schema=public
-      REDIS_URL: redis://redis:6379
+      PORT: 4000
+      # Built from the compose-level credentials; host `postgres` resolves on
+      # the compose network. Never written to the image — injected at runtime.
+      DATABASE_URL: postgresql://${POSTGRES_USER:?}:${POSTGRES_PASSWORD:?}@postgres:5432/${POSTGRES_DB:-fixmyindia}
+      JWT_SECRET: ${JWT_SECRET:?JWT_SECRET is required (openssl rand -hex 32)}
+      # Same persistent key for API and WebSocket (both validate it at boot).
+      KYC_DOC_HMAC_KEY: ${KYC_DOC_HMAC_KEY:?KYC_DOC_HMAC_KEY is required (openssl rand -hex 32)}
+      KYC_DOC_HMAC_KEY_PREVIOUS: ${KYC_DOC_HMAC_KEY_PREVIOUS:-}
+      # Must be explicit production origins — config.js FATALs on localhost/*.
+      CORS_ORIGINS: ${CORS_ORIGINS:?CORS_ORIGINS is required (comma-separated https origins)}
+      REDIS_URL: redis://:${REDIS_PASSWORD:?}@redis:6379
       MQTT_URL: mqtt://mosquitto:1883
-      JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET in your shell or .env}
-      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:3000,http://localhost:5173}
+      MQTT_USERNAME: ${MQTT_USERNAME:-app}
+      MQTT_PASSWORD: ${MQTT_PASSWORD:?MQTT_PASSWORD is required}
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      # Optional integrations — leave empty to disable.
+      CASHFREE_BASE_URL: ${CASHFREE_BASE_URL:-https://api.cashfree.com}
+      CASHFREE_CLIENT_ID: ${CASHFREE_CLIENT_ID:-}
+      CASHFREE_CLIENT_SECRET: ${CASHFREE_CLIENT_SECRET:-}
+      CASHFREE_API_VERSION: ${CASHFREE_API_VERSION:-2024-12-01}
     ports:
-      - "4000:4000"
-    command: ["sh", "-c", "npx prisma migrate deploy && node src/server.js"]
+      - "${PORT:-4000}:4000"
+    volumes:
+      # Uploaded files MUST survive container replacement — named volume,
+      # owned by the app user (see Dockerfile).
+      - uploads:/app/uploads
+      - wa-auth:/app/wa-auth
 
   ws:
     build: .
+    restart: unless-stopped
+    command: ["node", "ws-server.js"]
     depends_on:
-      - api
-      - redis
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      mosquitto:
+        condition: service_started
     environment:
       NODE_ENV: production
-      WS_PORT: "4001"
-      DATABASE_URL: postgresql://fixmy:fixmy@postgres:5432/fixmyindia?schema=public
-      REDIS_URL: redis://redis:6379
-      JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET in your shell or .env}
+      WS_PORT: 4001
+      DATABASE_URL: postgresql://${POSTGRES_USER:?}:${POSTGRES_PASSWORD:?}@postgres:5432/${POSTGRES_DB:-fixmyindia}
+      JWT_SECRET: ${JWT_SECRET:?JWT_SECRET is required (openssl rand -hex 32)}
+      # The WebSocket service validates the same KYC key at boot — keep both
+      # in sync or one of the two processes will refuse to start.
+      KYC_DOC_HMAC_KEY: ${KYC_DOC_HMAC_KEY:?KYC_DOC_HMAC_KEY is required (openssl rand -hex 32)}
+      KYC_DOC_HMAC_KEY_PREVIOUS: ${KYC_DOC_HMAC_KEY_PREVIOUS:-}
+      # WS origin allowlist shares the API's CORS list.
+      CORS_ORIGINS: ${CORS_ORIGINS:?CORS_ORIGINS is required (comma-separated https origins)}
+      REDIS_URL: redis://:${REDIS_PASSWORD:?}@redis:6379
+      MQTT_URL: mqtt://mosquitto:1883
+      MQTT_USERNAME: ${MQTT_USERNAME:-app}
+      MQTT_PASSWORD: ${MQTT_PASSWORD:?MQTT_PASSWORD is required}
+      LOG_LEVEL: ${LOG_LEVEL:-info}
     ports:
-      - "4001:4001"
-    command: ["node", "ws-server.js"]
+      - "${WS_PORT:-4001}:4001"
 
 volumes:
   pgdata:
   redisdata:
+  uploads:
+  wa-auth:
+  mosquitto-data:

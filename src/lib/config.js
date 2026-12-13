@@ -51,16 +51,37 @@ function validateConfig() {
     process.exit(1);
   }
 
-  if (process.env.NODE_ENV === 'production' && (!process.env.CORS_ORIGINS || process.env.CORS_ORIGINS.includes('localhost'))) {
-    // eslint-disable-next-line no-console
-    console.warn('[config] WARN: CORS_ORIGINS is unset or points at localhost while NODE_ENV=production.');
-  }
+  // Production CORS: an empty allowlist blocks every browser request, the
+  // localhost dev default is never a valid production origin, and a wildcard
+  // would defeat the origin allowlist used by both the CORS middleware and
+  // the WebSocket server's Origin check. Fail fast on all three.
+  if (process.env.NODE_ENV === 'production') {
+    const origins = String(process.env.CORS_ORIGINS || '')
+      .split(',')
+      .map((o) => o.trim())
+      .filter(Boolean);
 
-  if (process.env.NODE_ENV === 'production' && (!process.env.CORS_ORIGINS || process.env.CORS_ORIGINS.trim() === '')) {
-    // In production an empty allowlist means every browser request is blocked.
-    // eslint-disable-next-line no-console
-    console.error('[config] FATAL: CORS_ORIGINS must be set in production.');
-    process.exit(1);
+    if (origins.length === 0) {
+      // eslint-disable-next-line no-console
+      console.error('[config] FATAL: CORS_ORIGINS must be set in production.');
+      process.exit(1);
+    }
+
+    const invalid = [];
+    for (const o of origins) {
+      if (o === '*') {
+        invalid.push(`'*' — wildcard origins are not allowed`);
+      } else if (/^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/i.test(o)) {
+        invalid.push(`${o} — localhost is not a valid production origin`);
+      } else if (!/^https?:\/\/[^/\s]+$/.test(o)) {
+        invalid.push(`${o} — must be an absolute http(s) origin (e.g. https://app.example.com)`);
+      }
+    }
+    if (invalid.length) {
+      // eslint-disable-next-line no-console
+      console.error(`[config] FATAL: invalid CORS_ORIGINS in production: ${invalid.join('; ')}`);
+      process.exit(1);
+    }
   }
 }
 

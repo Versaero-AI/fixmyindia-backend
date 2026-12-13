@@ -21,7 +21,8 @@ let connected = false;
 
 client.on('connect', () => {
   connected = true;
-  log.info({ mod: 'mqtt' }, 'connected to', url);
+  // URL is redacted — MQTT_URL may embed credentials.
+  log.info({ mod: 'mqtt' }, 'connected to', log.redactUrl(url));
 });
 client.on('reconnect', () => log.debug({ mod: 'mqtt' }, 'reconnecting'));
 client.on('error', (err) => {

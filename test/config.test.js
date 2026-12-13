@@ -138,4 +138,70 @@ describe('validateConfig', () => {
     const code = withInterceptedExit(() => validateConfig());
     assert.equal(code, 1);
   });
+
+  // ---- Production readiness — production CORS must never fall back to the
+  // ---- localhost dev default and must never allow a wildcard origin.
+  test('exits in production when CORS_ORIGINS points at localhost', () => {
+    process.env.DATABASE_URL = 'postgresql://user:pass@localhost:5432/db';
+    process.env.JWT_SECRET = 'a'.repeat(48);
+    process.env.NODE_ENV = 'production';
+    process.env.CORS_ORIGINS = 'http://localhost:3000';
+    process.env.KYC_DOC_HMAC_KEY = 'k'.repeat(40);
+    delete process.env.KYC_DOC_HMAC_KEY_PREVIOUS;
+    const code = withInterceptedExit(() => validateConfig());
+    assert.equal(code, 1, 'localhost must be rejected as a production origin');
+  });
+
+  test('exits in production when any entry in the list is localhost', () => {
+    process.env.DATABASE_URL = 'postgresql://user:pass@localhost:5432/db';
+    process.env.JWT_SECRET = 'a'.repeat(48);
+    process.env.NODE_ENV = 'production';
+    process.env.CORS_ORIGINS = 'https://app.example.com, http://localhost:5173';
+    process.env.KYC_DOC_HMAC_KEY = 'k'.repeat(40);
+    delete process.env.KYC_DOC_HMAC_KEY_PREVIOUS;
+    const code = withInterceptedExit(() => validateConfig());
+    assert.equal(code, 1, 'one bad entry invalidates the whole allowlist');
+  });
+
+  test('exits in production when CORS_ORIGINS is a wildcard', () => {
+    process.env.DATABASE_URL = 'postgresql://user:pass@localhost:5432/db';
+    process.env.JWT_SECRET = 'a'.repeat(48);
+    process.env.NODE_ENV = 'production';
+    process.env.CORS_ORIGINS = '*';
+    process.env.KYC_DOC_HMAC_KEY = 'k'.repeat(40);
+    delete process.env.KYC_DOC_HMAC_KEY_PREVIOUS;
+    const code = withInterceptedExit(() => validateConfig());
+    assert.equal(code, 1, 'wildcard origins must be rejected');
+  });
+
+  test('exits in production when a CORS origin is not an absolute http(s) origin', () => {
+    process.env.DATABASE_URL = 'postgresql://user:pass@localhost:5432/db';
+    process.env.JWT_SECRET = 'a'.repeat(48);
+    process.env.NODE_ENV = 'production';
+    process.env.CORS_ORIGINS = 'app.example.com';
+    process.env.KYC_DOC_HMAC_KEY = 'k'.repeat(40);
+    delete process.env.KYC_DOC_HMAC_KEY_PREVIOUS;
+    const code = withInterceptedExit(() => validateConfig());
+    assert.equal(code, 1, 'scheme-less origins must be rejected');
+  });
+
+  test('passes in production with a real https origin list', () => {
+    process.env.DATABASE_URL = 'postgresql://user:pass@localhost:5432/db';
+    process.env.JWT_SECRET = 'a'.repeat(48);
+    process.env.NODE_ENV = 'production';
+    process.env.CORS_ORIGINS = 'https://app.example.com,https://admin.example.com:8443';
+    process.env.KYC_DOC_HMAC_KEY = 'k'.repeat(40);
+    delete process.env.KYC_DOC_HMAC_KEY_PREVIOUS;
+    const code = withInterceptedExit(() => validateConfig());
+    assert.equal(code, null, 'valid production origins must be accepted');
+  });
+
+  test('development still accepts localhost origins', () => {
+    process.env.DATABASE_URL = 'postgresql://user:pass@localhost:5432/db';
+    process.env.JWT_SECRET = 'a'.repeat(48);
+    process.env.NODE_ENV = 'development';
+    process.env.CORS_ORIGINS = 'http://localhost:3000,http://localhost:5173';
+    const code = withInterceptedExit(() => validateConfig());
+    assert.equal(code, null, 'local development must stay convenient');
+  });
 });

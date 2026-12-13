@@ -50,3 +50,17 @@ function create(bindings = {}) {
 module.exports = create();
 module.exports.create = create;
 module.exports.LEVELS = LEVELS;
+
+// Strip credentials from a connection URL before it reaches a log line.
+// REDIS_URL / MQTT_URL / DATABASE_URL routinely embed passwords — never log
+// them verbatim. Returns '<invalid-url>' for unparsable input.
+module.exports.redactUrl = function redactUrl(raw) {
+  try {
+    const u = new URL(String(raw));
+    if (u.password) u.password = '***';
+    if (u.username) u.username = '***';
+    return u.toString();
+  } catch {
+    return '<invalid-url>';
+  }
+};
