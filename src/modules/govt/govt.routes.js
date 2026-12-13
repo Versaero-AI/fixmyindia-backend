@@ -2,20 +2,43 @@
 const express = require('express');
 const router = express.Router();
 const prisma = require('../../config/prisma');
-const { authRequired, requireRole } = require('../../middleware/auth');
+const { authRequired } = require('../../middleware/auth');
+const { resolveGovtScope, isPostInJurisdiction } = require('../../lib/jurisdiction');
 
-// Middleware: only govt (or admin) users
-function govtOnly(req, res, next) {
+// Middleware: only govt (or admin) users, and loads the requester's
+// authoritative jurisdiction assignment from the DB (never from the client).
+// Admins get req.govtJurisdiction = null (unrestricted).
+async function govtOnly(req, res, next) {
   if (
-    req.user &&
-    (req.user.roles.includes('GOVT') || req.user.roles.includes('ADMIN'))
+    !req.user ||
+    !(req.user.roles.includes('GOVT') || req.user.roles.includes('ADMIN'))
   ) {
+    return res.status(403).json({ error: 'Govt access only' });
+  }
+
+  if (req.user.roles.includes('ADMIN')) {
+    req.govtJurisdiction = null;
     return next();
   }
-  return res.status(403).json({ error: 'Govt access only' });
+
+  try {
+    const user = await prisma.user.findUnique({
+      where: { id: req.user.id },
+      select: { govtState: true, govtDistrict: true }
+    });
+    req.govtJurisdiction = {
+      state: user ? user.govtState : null,
+      district: user ? user.govtDistrict : null
+    };
+    next();
+  } catch (err) {
+    next(err);
+  }
 }
 
-// GET /govt/posts?state=&district=&status=&limit=&offset=
+// GET /govt/posts?state=&district=&status=&govtStatus=&limit=&offset=
+// Jurisdiction is enforced server-side against the admin-assigned
+// govtState/govtDistrict — client params can only narrow it, never widen it.
 router.get('/posts', authRequired, govtOnly, async (req, res) => {
   const {
     state,
@@ -26,10 +49,19 @@ router.get('/posts', authRequired, govtOnly, async (req, res) => {
     offset = 0
   } = req.query;
 
-  const where = {};
+  const resolution = resolveGovtScope({
+    isAdmin: req.user.roles.includes('ADMIN'),
+    jurisdiction: req.govtJurisdiction,
+    query: { state, district }
+  });
 
-  if (state) where.state = state;
-  if (district) where.district = district;
+  if (!resolution.ok) {
+    return res.status(resolution.status).json({ error: resolution.error });
+  }
+
+  const where = {};
+  if (resolution.filters.state) where.state = resolution.filters.state;
+  if (resolution.filters.district) where.district = resolution.filters.district;
   if (status) where.status = status;
   if (govtStatus) where.govtStatus = govtStatus;
 
@@ -65,6 +97,26 @@ router.post('/posts/:id/status', authRequired, govtOnly, async (req, res) => {
   }
 
   try {
+    // The target post must lie inside the requester's jurisdiction.
+    const target = await prisma.post.findUnique({
+      where: { id: postId },
+      select: { id: true, state: true, district: true }
+    });
+    if (!target) {
+      return res.status(404).json({ error: 'Post not found' });
+    }
+
+    const inJurisdiction = isPostInJurisdiction({
+      isAdmin: req.user.roles.includes('ADMIN'),
+      jurisdiction: req.govtJurisdiction,
+      post: target
+    });
+    if (!inJurisdiction) {
+      return res
+        .status(403)
+        .json({ error: 'Post is outside your assigned jurisdiction' });
+    }
+
     const post = await prisma.post.update({
       where: { id: postId },
       data: {

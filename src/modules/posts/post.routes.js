@@ -140,12 +140,15 @@ router.get('/', async (req, res) => {
 });
 
 // GET /posts/:id
+// Same visibility rule as the public feed (GET /posts): only active posts
+// are retrievable. Removed posts must 404 here exactly as they are absent
+// from the feed — previously any status was returned to anyone.
 router.get('/:id', async (req, res) => {
   try {
     const id = req.params.id;
 
-    const post = await prisma.post.findUnique({
-      where: { id },
+    const post = await prisma.post.findFirst({
+      where: { id, status: 'active' },
       include: {
         user: {
           select: {

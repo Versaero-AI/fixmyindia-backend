@@ -17,6 +17,12 @@ model User {
   defaultAnonymous  Boolean            @default(false)
   role              String             @default("user")   // user, moderator, support, govt, admin
   status            String             @default("active") // active, banned, suspended, disabled, deleted
+
+  // Government jurisdiction assignment (authoritative server-side scope for
+  // /govt routes — set only by admins; govt users may never self-assign).
+  // User attribute, NOT a geographic reference table.
+  govtState         String?
+  govtDistrict      String?
   createdAt         DateTime           @default(now())
   updatedAt         DateTime           @updatedAt
   deletedAt         DateTime?

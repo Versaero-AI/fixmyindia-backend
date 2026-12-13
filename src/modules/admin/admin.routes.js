@@ -43,6 +43,8 @@ router.get('/users', async (req, res) => {
         displayName: true,
         role: true,
         status: true,
+        govtState: true,
+        govtDistrict: true,
         createdAt: true
       }
     });
@@ -100,6 +102,61 @@ router.post('/users/:id/status', async (req, res) => {
     res.json(user);
   } catch (err) {
     console.error('Error updating user status:', err);
+    res.status(500).json({ error: 'Server error' });
+  }
+});
+
+// POST /admin/users/:id/jurisdiction  { govtState, govtDistrict? }
+// Assigns (or clears) a govt user's jurisdiction — the authoritative server-
+// side scope used by /govt routes. Only admins may set this; govt users can
+// never self-assign. govtState must be present as a key (null clears);
+// govtDistrict requires govtState.
+router.post('/users/:id/jurisdiction', async (req, res) => {
+  const userId = req.params.id;
+
+  if (!req.body || !Object.prototype.hasOwnProperty.call(req.body, 'govtState')) {
+    return res
+      .status(400)
+      .json({ error: 'govtState is required (null to clear the assignment)' });
+  }
+
+  const clean = (v) =>
+    v == null || String(v).trim() === '' ? null : String(v).trim();
+  const govtState = clean(req.body.govtState);
+  const govtDistrict = clean(req.body.govtDistrict);
+
+  if ((govtState && govtState.length > 100) || (govtDistrict && govtDistrict.length > 100)) {
+    return res.status(400).json({ error: 'Jurisdiction values too long (max 100 chars)' });
+  }
+  if (govtDistrict && !govtState) {
+    return res
+      .status(400)
+      .json({ error: 'govtState is required when govtDistrict is set' });
+  }
+
+  try {
+    const user = await prisma.user.findUnique({
+      where: { id: userId },
+      select: { id: true, role: true }
+    });
+    if (!user) {
+      return res.status(404).json({ error: 'User not found' });
+    }
+    if (user.role !== 'govt') {
+      return res
+        .status(400)
+        .json({ error: 'Jurisdiction can only be assigned to govt users' });
+    }
+
+    const updated = await prisma.user.update({
+      where: { id: userId },
+      data: { govtState, govtDistrict },
+      select: { id: true, role: true, govtState: true, govtDistrict: true }
+    });
+
+    res.json(updated);
+  } catch (err) {
+    console.error('Error assigning jurisdiction:', err);
     res.status(500).json({ error: 'Server error' });
   }
 });

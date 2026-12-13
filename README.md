@@ -29,6 +29,7 @@ All API endpoints are relative to the base URL.
 - Phone-based OTP authentication is used for user registration and login.  
 - After OTP verification, a **JWT bearer token** is issued.  
 - This token must be included in the `Authorization` header for all protected endpoints.
+- Account `status` is enforced on **every** authenticated request from the database: `banned` / `deleted` → 403 `Account permanently blocked`, `disabled` → 403 `Account temporarily disabled` (except the re-enable flow), `suspended` → 403 `Account suspended` (also blocked at login and in the relaxed enable-flow middleware).
 
 ### 3.2 Token Format  
 ```
@@ -168,7 +169,7 @@ GET http://localhost:4000/
   }
 }
 ```
-**Notes:** `phone` is normalised to a 10-digit Indian number (the `+91` / `0` prefix is stripped). OTPs expire after 5 minutes and are invalidated after 5 wrong attempts (429).  
+**Notes:** `phone` is normalised to a 10-digit Indian number (the `+91` / `0` prefix is stripped). OTPs expire after 5 minutes and are invalidated after 5 wrong attempts (429). Accounts with status `banned` / `deleted` / `suspended` receive **403** and no token is issued; `disabled` accounts are directed to the re-enable flow (§7.2.3).  
 **Authorization:** None  
 
 #### 7.2.3 Request Enable Account OTP  
@@ -293,7 +294,7 @@ GET /users/check-username?username=shakti_01
 **Endpoint:** `/users/{userId}`  
 **Method:** `GET`  
 **Description:** Retrieve public profile of another user.  
-**Headers:** `Authorization: Bearer <token>`  
+**Headers:** `Authorization: Bearer <token>` (optional — a token only grants extra access, never less)  
 **Path Parameters:** `userId` (UUID)  
 **Sample Success Response:** (public profile with follower counts)  
 ```json
@@ -309,7 +310,8 @@ GET /users/check-username?username=shakti_01
   "_count": { "posts": 4, "followers": 5, "following": 8 }
 }
 ```
-**Authorization:** None (public)  
+**Visibility rules:** when the target user's `profileVisibility` is `private`, the full profile is returned **only** to the owner themselves and to staff (`moderator` / `support` / `admin`). Every other caller (including anonymous) receives **403** `{ "error": "Private profile" }`. Public profiles are unchanged.  
+**Authorization:** None (public profiles) / User (own or staff access to private profiles)  
 
 #### 7.3.5 Disable My Account  
 **Endpoint:** `/users/me/disable`  
@@ -372,7 +374,10 @@ GET /users/check-username?username=shakti_01
   "maskedDocNumber": "XXXX-XXXX-1234"
 }
 ```
-**Notes:** `status` is `verified` or `rejected`; when rejected, `rejectionReason` is one of `fraud_suspected` | `poor_image_quality` | `qr_invalid_or_missing` | `name_mismatch` | `aadhaar_number_mismatch` | `document_number_mismatch`.  
+**Notes:** `status` is `verified` or `rejected`; when rejected, `rejectionReason` is one of `fraud_suspected` | `poor_image_quality` | `qr_invalid_or_missing` | `missing_ocr_fields` | `name_mismatch` | `aadhaar_number_mismatch` | `document_number_mismatch`.  
+**Fail-closed OCR:** verification never succeeds with missing identity fields — if the provider omits the name, or the document number (Aadhaar: last 4 digits), the KYC is rejected with `missing_ocr_fields` instead of being silently verified.  
+**Duplicate documents:** the document number is stored as a **keyed HMAC-SHA256** (`hmac-sha256:` prefix, key = `KYC_DOC_HMAC_KEY` or derived from `JWT_SECRET` — never an unsalted hash). Submitting a document already linked to another account returns **409** (legacy unsalted-SHA256 rows are still matched, so identity matching survives the migration).  
+**File validation:** the uploaded file must be an allowed type (`image/jpeg|png|webp|gif` or `application/pdf`) whose extension and **actual file bytes** agree with the declared MIME type; anything else returns **415** before the provider is contacted.  
 **Authorization:** User  
 
 #### 7.4.2 Get KYC Status  
@@ -531,7 +536,7 @@ GET /posts?offset=0&limit=20&state=Odisha
 #### 7.6.3 Get Specific Post  
 **Endpoint:** `/posts/{postId}`  
 **Method:** `GET`  
-**Description:** Retrieve a single post by ID.  
+**Description:** Retrieve a single post by ID. Applies the **same visibility rule as the feed (§7.6.2)**: only posts with `status: "active"` exist for this endpoint — removed posts return **404** for every caller (including their author and staff).  
 **Path Parameters:** `postId` (UUID)  
 **Sample Success Response:** (single post, same shape as list items)  
 ```json
@@ -1045,6 +1050,7 @@ GET /posts?offset=0&limit=20&state=Odisha
 }
 ```
 **Notes:** Use the returned `path` as `imageUrl` when creating posts.  
+**Validation:** only `image/jpeg`, `image/png`, `image/webp`, `image/gif` and `application/pdf` are accepted. The declared MIME type, the filename extension **and the actual file bytes** (magic-number sniffing) must all agree — anything else (including a `.txt` or a renamed/mismatched file) returns **415** and the rejected file is deleted from disk. `mimeType` in the response is the *verified* content type. The stored extension is derived from the verified content.  
 **Authorization:** User  
 
 #### 7.14.2 Get File  
@@ -1174,6 +1180,12 @@ GET /posts?offset=0&limit=20&state=Odisha
 ]
 ```
 **Notes:** Pagination uses `offset` / `limit` (default 50). `status` filters the moderation status (default `active`); `govtStatus` filters the government workflow status.  
+**Jurisdiction (server-enforced):** every `govt` user must have an admin-assigned jurisdiction (`govtState`, optional `govtDistrict` — see §7.18.3). The assignment is loaded from the database and applied as a filter **regardless of the query parameters** — client `state` / `district` params may only narrow within the assignment, never widen it:
+- No assignment → **403** `No government jurisdiction assigned`
+- `state` outside the assignment → **403** `Requested state is outside your assigned jurisdiction`
+- `district` outside an assigned district → **403** `Requested district is outside your assigned jurisdiction`
+
+`admin` accounts are unrestricted (parameters behave as plain filters, as before).  
 **Authorization:** Govt  
 
 #### 7.16.2 Update Post Status (Govt)  
@@ -1189,7 +1201,7 @@ GET /posts?offset=0&limit=20&state=Odisha
   "govtNote": "Work order issued."
 }
 ```
-**Notes:** Allowed values for `govtStatus`: `acknowledged` | `in_progress` | `resolved` | `rejected`.  
+**Notes:** Allowed values for `govtStatus`: `acknowledged` | `in_progress` | `resolved` | `rejected`. The target post must lie inside the requester's assigned jurisdiction — otherwise **403** `Post is outside your assigned jurisdiction` (admins may update any post; a non-existent post returns 404).  
 **Sample Success Response:** (the full updated post)  
 ```json
 {
@@ -1265,7 +1277,7 @@ GET /posts?offset=0&limit=20&state=Odisha
   }
 ]
 ```
-**Notes:** Returns all of the caller's tickets (no pagination or status filter yet).  
+**Notes:** Returns all of the caller's tickets (no pagination or status filter yet). Messages marked `internal: true` (staff-only notes) are **never** included for ordinary users — only `support` / `moderator` / `admin` see them (same rule as §7.17.3).  
 **Authorization:** User  
 
 #### 7.17.3 View Ticket  
@@ -1479,7 +1491,7 @@ GET /posts?offset=0&limit=20&state=Odisha
   "status": "banned"
 }
 ```
-**Notes:** Allowed statuses: `active` | `banned` | `suspended` | `disabled` | `deleted`.  
+**Notes:** Allowed statuses: `active` | `banned` | `suspended` | `disabled` | `deleted`. A `suspended` user is explicitly blocked by the normal authentication middleware (403 `Account suspended`) and cannot obtain a token via login.  
 **Sample Success Response:** (the full updated user record)  
 ```json
 {
@@ -1487,6 +1499,34 @@ GET /posts?offset=0&limit=20&state=Odisha
   "phone": "9999999999",
   "role": "user",
   "status": "banned"
+}
+```
+**Authorization:** Admin  
+
+#### 7.18.4 Set Govt Jurisdiction  
+**Endpoint:** `/admin/users/{userId}/jurisdiction`  
+**Method:** `POST`  
+**Description:** Assign (or clear) the server-side jurisdiction of a `govt` user. This is the authoritative scope used by `/govt/*` (§7.16) — govt users can never self-assign.  
+**Headers:** `Authorization: Bearer <token>`, `Content-Type: application/json`  
+**Path Parameters:** `userId` (UUID — must have `role: "govt"`)  
+**Request Body:**  
+```json
+{
+  "govtState": "Odisha",
+  "govtDistrict": "Bhubaneswar"
+}
+```
+- `govtState` — required as a key; a non-empty string assigns, `null` / `""` clears.  
+- `govtDistrict` — optional; requires `govtState` to be set.  
+
+**Errors:** `400` (missing `govtState` key, district without state, target not a govt user, value > 100 chars), `404` (unknown user), `403` (non-admin caller).  
+**Sample Success Response:**  
+```json
+{
+  "id": "a0c27eec-8b4f-42ed-9369-22f21b99bc2b",
+  "role": "govt",
+  "govtState": "Odisha",
+  "govtDistrict": "Bhubaneswar"
 }
 ```
 **Authorization:** Admin  

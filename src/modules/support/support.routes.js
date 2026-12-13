@@ -61,6 +61,10 @@ router.post('/tickets', authRequired, async (req, res) => {
 // GET /support/tickets  (current user's tickets)
 router.get('/tickets', authRequired, async (req, res) => {
     const userId = req.user.id;
+    // Internal staff notes are only ever visible to support/moderator/admin —
+    // the list endpoint previously returned them to the ticket owner too
+    // (the detail endpoint already filtered; this closes the list leak).
+    const isStaff = staffRoles.includes(req.user.role);
 
     try {
         const tickets = await prisma.supportTicket.findMany({
@@ -68,6 +72,7 @@ router.get('/tickets', authRequired, async (req, res) => {
             orderBy: { createdAt: 'desc' },
             include: {
                 messages: {
+                    ...(isStaff ? {} : { where: { internal: false } }),
                     orderBy: { createdAt: 'asc' }
                 }
             }

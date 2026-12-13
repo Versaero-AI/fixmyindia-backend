@@ -1,0 +1,90 @@
+// src/lib/fileType.js
+// Upload validation: declared MIME type, filename extension and the ACTUAL
+// file bytes must all agree. Never trust the client-provided mimetype or
+// extension alone — both are attacker-controlled.
+
+const path = require('path');
+
+// Allow-list. key = accepted declared MIME, exts = canonical extensions.
+const ALLOWED = {
+  'image/jpeg': { exts: ['.jpg', '.jpeg'] },
+  'image/png': { exts: ['.png'] },
+  'image/webp': { exts: ['.webp'] },
+  'image/gif': { exts: ['.gif'] },
+  'application/pdf': { exts: ['.pdf'] }
+};
+
+function normalizeMime(mimetype) {
+  return String(mimetype || '')
+    .toLowerCase()
+    .split(';')[0]
+    .trim();
+}
+
+function isAllowedMime(mimetype) {
+  return Object.prototype.hasOwnProperty.call(ALLOWED, normalizeMime(mimetype));
+}
+
+// Magic-byte sniffing — detects the real content regardless of what the
+// client claimed. Returns the detected MIME or null.
+function sniffMime(buffer) {
+  if (!Buffer.isBuffer(buffer) || buffer.length < 12) return null;
+
+  // JPEG: FF D8 FF
+  if (buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff) {
+    return 'image/jpeg';
+  }
+  // PNG: 89 50 4E 47 0D 0A 1A 0A
+  if (
+    buffer[0] === 0x89 &&
+    buffer[1] === 0x50 &&
+    buffer[2] === 0x4e &&
+    buffer[3] === 0x47 &&
+    buffer[4] === 0x0d &&
+    buffer[5] === 0x0a &&
+    buffer[6] === 0x1a &&
+    buffer[7] === 0x0a
+  ) {
+    return 'image/png';
+  }
+  // GIF: "GIF8" (GIF87a / GIF89a)
+  if (buffer.toString('ascii', 0, 4) === 'GIF8') return 'image/gif';
+  // WEBP: "RIFF" .... "WEBP"
+  if (buffer.toString('ascii', 0, 4) === 'RIFF' && buffer.toString('ascii', 8, 12) === 'WEBP') {
+    return 'image/webp';
+  }
+  // PDF: "%PDF-"
+  if (buffer.toString('ascii', 0, 5) === '%PDF-') return 'application/pdf';
+
+  return null;
+}
+
+// Full validation of an uploaded file.
+// Returns:
+//   { ok: false, reason }            — reject
+//   { ok: true, mime, ext }          — accept; mime = verified content type,
+//                                      ext = canonical extension for it
+function validateUpload({ mimetype, originalname, buffer } = {}) {
+  const declared = normalizeMime(mimetype);
+  if (!Object.prototype.hasOwnProperty.call(ALLOWED, declared)) {
+    return { ok: false, reason: 'mime_not_allowed' };
+  }
+
+  // Extension must agree with the declared type when one is present.
+  const ext = path.extname(String(originalname || '')).toLowerCase();
+  if (ext && !ALLOWED[declared].exts.includes(ext)) {
+    return { ok: false, reason: 'extension_mismatch' };
+  }
+
+  const sniffed = sniffMime(buffer);
+  if (!sniffed) {
+    return { ok: false, reason: 'unrecognized_content' };
+  }
+  if (sniffed !== declared) {
+    return { ok: false, reason: 'content_mismatch' };
+  }
+
+  return { ok: true, mime: sniffed, ext: ALLOWED[sniffed].exts[0] };
+}
+
+module.exports = { ALLOWED, isAllowedMime, normalizeMime, sniffMime, validateUpload };

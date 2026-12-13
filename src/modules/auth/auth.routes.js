@@ -110,6 +110,10 @@ router.post('/verify-otp', async (req, res) => {
     return res.status(403).json({ error: 'Account blocked. Contact support.' });
   }
 
+  if (user.status === 'suspended') {
+    return res.status(403).json({ error: 'Account suspended' });
+  }
+
   if (user.status === 'disabled') {
     return res.status(403).json({
       error: 'Account temporarily disabled. Use re-enable flow.'

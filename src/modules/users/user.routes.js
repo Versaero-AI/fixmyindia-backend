@@ -1,10 +1,11 @@
 // src/modules/users/user.routes.js
 const express = require('express');
-const crypto = require('crypto');
 const router = express.Router();
 const prisma = require('../../config/prisma');
-const { authRequired } = require('../../middleware/auth');
+const { authRequired, optionalAuth } = require('../../middleware/auth');
 const { sensitiveLimiter } = require('../../middleware/rateLimit');
+const { hashDoc, legacyHashDoc } = require('../../lib/docHash');
+const { validateUpload } = require('../../lib/fileType');
 
 const axios = require('axios');
 const multer = require('multer');
@@ -19,10 +20,7 @@ const CF_CLIENT_SECRET = process.env.CASHFREE_CLIENT_SECRET;
 const CF_API_VERSION = process.env.CASHFREE_API_VERSION || '2024-12-01';
 
 // ---------- Helpers ----------
-
-function hashDoc(value) {
-  return crypto.createHash('sha256').update(value).digest('hex');
-}
+// Document hashing lives in src/lib/docHash.js (keyed HMAC-SHA256).
 
 function normalizeUsername(username) {
   return username.trim().toLowerCase();
@@ -368,6 +366,21 @@ router.post(
       });
     }
 
+    // Content validation: declared MIME + extension + actual bytes (magic
+    // numbers) must agree — the client-provided mimetype alone is never
+    // trusted. KYC documents are images or PDFs (README §7.x).
+    const fileCheck = validateUpload({
+      mimetype: file.mimetype,
+      originalname: file.originalname,
+      buffer: file.buffer,
+    });
+    if (!fileCheck.ok) {
+      return res.status(415).json({
+        error: 'Unsupported file type',
+        reason: fileCheck.reason,
+      });
+    }
+
     if (!CF_CLIENT_ID || !CF_CLIENT_SECRET) {
       console.error('Cashfree config missing');
       return res.status(500).json({ error: 'KYC provider not configured' });
@@ -492,6 +505,23 @@ router.post(
         }
       }
 
+      // FAIL CLOSED: required OCR fields must be present before any match
+      // check can pass. Previously a missing document number simply skipped
+      // the number-match branch (empty values were tolerated) and the KYC
+      // stayed "verified" with no name/number extracted at all.
+      if (status === 'verified') {
+        const nameMissing = !nameOnDoc || !String(nameOnDoc).trim();
+        const numberMissing =
+          docType === 'aadhaar'
+            ? !aadhaarLast4 || !String(aadhaarLast4).trim()
+            : !numberOnDoc || !String(numberOnDoc).trim();
+
+        if (nameMissing || numberMissing) {
+          status = 'rejected';
+          rejectionReason = 'missing_ocr_fields';
+        }
+      }
+
       // 4) Name & doc number match checks (only if still "verified")
       if (status === 'verified') {
         // Name match
@@ -519,8 +549,26 @@ router.post(
         }
       }
 
-      const docHash = hashDoc(String(docNumber).trim());
+      const trimmedDocNumber = String(docNumber).trim();
+      const docHash = hashDoc(trimmedDocNumber); // keyed HMAC (see lib/docHash)
       const now = new Date();
+
+      // Duplicate protection across accounts: match both current HMAC rows
+      // and legacy unsalted SHA-256 rows from before the keyed-hash change,
+      // excluding this user's own row so resubmission still works.
+      const existingDoc = await prisma.userKyc.findFirst({
+        where: {
+          docType,
+          docHash: { in: [docHash, legacyHashDoc(trimmedDocNumber)] },
+          NOT: { userId },
+        },
+        select: { id: true },
+      });
+      if (existingDoc) {
+        return res.status(409).json({
+          error: 'This document is already linked to another account',
+        });
+      }
 
       // NEW: derived fields for long-term identity
       const dob = makeDob(docType, docFields, qr, verificationDetails);
@@ -591,6 +639,13 @@ router.post(
         maskedDocNumber: kyc.maskedDocNumber,
       });
     } catch (err) {
+      if (err && err.code === 'P2002') {
+        // Unique constraint (docType, docHash) lost a race — the same
+        // document was submitted by another account concurrently.
+        return res.status(409).json({
+          error: 'This document is already linked to another account',
+        });
+      }
       if (err.response) {
         console.error(
           'Cashfree Smart OCR error:',
@@ -885,7 +940,11 @@ router.post('/me/delete-request', authRequired, async (req, res) => {
 // ---------- Public profile (LAST) ----------
 
 // GET /users/:id
-router.get('/:id', async (req, res) => {
+// Public profile. profileVisibility='private' profiles are only returned to
+// the owner and to staff (moderator/support/admin); everyone else gets 403.
+// optionalAuth is used because the caller's identity can only GRANT access —
+// anonymous callers still read public profiles exactly as before.
+router.get('/:id', optionalAuth, async (req, res) => {
   const userId = req.params.id;
 
   try {
@@ -911,6 +970,16 @@ router.get('/:id', async (req, res) => {
     });
 
     if (!user) return res.status(404).json({ error: 'User not found' });
+
+    if (user.profileVisibility === 'private') {
+      const isOwner = req.user && req.user.id === user.id;
+      const isStaff =
+        req.user &&
+        ['moderator', 'support', 'admin'].includes(req.user.role);
+      if (!isOwner && !isStaff) {
+        return res.status(403).json({ error: 'Private profile' });
+      }
+    }
 
     res.json(user);
   } catch (err) {

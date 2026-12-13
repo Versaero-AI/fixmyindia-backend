@@ -22,6 +22,17 @@ function validateConfig() {
     process.exit(1);
   }
 
+  // Optional dedicated key for KYC document hashing (see src/lib/docHash.js).
+  // If set it must be strong; if unset a key is derived from JWT_SECRET.
+  if (process.env.KYC_DOC_HMAC_KEY && process.env.KYC_DOC_HMAC_KEY.length < 32) {
+    // eslint-disable-next-line no-console
+    console.error(
+      '[config] FATAL: KYC_DOC_HMAC_KEY must be at least 32 characters when set.\n' +
+      '         Generate one with: openssl rand -hex 32'
+    );
+    process.exit(1);
+  }
+
   if (process.env.NODE_ENV === 'production' && (!process.env.CORS_ORIGINS || process.env.CORS_ORIGINS.includes('localhost'))) {
     // eslint-disable-next-line no-console
     console.warn('[config] WARN: CORS_ORIGINS is unset or points at localhost while NODE_ENV=production.');

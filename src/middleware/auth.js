@@ -20,7 +20,7 @@ function rolesFromDbRole(role) {
   return roles;
 }
 
-// ✅ Normal auth: blocks disabled / banned / deleted users
+// ✅ Normal auth: blocks disabled / banned / deleted / suspended users
 async function authRequired(req, res, next) {
   const authHeader = req.headers.authorization;
 
@@ -54,6 +54,10 @@ async function authRequired(req, res, next) {
 
     if (['banned', 'deleted'].includes(user.status)) {
       return res.status(403).json({ error: 'Account permanently blocked' });
+    }
+
+    if (user.status === 'suspended') {
+      return res.status(403).json({ error: 'Account suspended' });
     }
 
     if (user.status === 'disabled') {
@@ -109,6 +113,12 @@ async function authAllowDisabled(req, res, next) {
       return res.status(403).json({ error: 'Account permanently blocked' });
     }
 
+    // The enable flow exists for disabled accounts only — suspended users
+    // must not slip through this relaxed middleware either.
+    if (user.status === 'suspended') {
+      return res.status(403).json({ error: 'Account suspended' });
+    }
+
     // disabled is allowed here
     req.user = {
       id: user.id,
@@ -121,6 +131,41 @@ async function authAllowDisabled(req, res, next) {
   } catch (err) {
     return res.status(401).json({ error: 'Invalid or expired token' });
   }
+}
+
+// ✅ Optional auth: populates req.user when a valid Bearer token is present,
+// otherwise leaves req.user null and continues. Used by endpoints that serve
+// both anonymous and authenticated callers (e.g. public post/profile reads)
+// where the caller's identity only ever GRANTS extra visibility, never less.
+// Invalid/expired/blocked tokens are treated as anonymous — this middleware
+// never rejects a request.
+async function optionalAuth(req, res, next) {
+  req.user = req.user || null;
+  const authHeader = req.headers.authorization;
+  if (!authHeader || !authHeader.startsWith('Bearer ')) return next();
+
+  try {
+    const payload = jwt.verify(authHeader.split(' ')[1], process.env.JWT_SECRET);
+    const userId = extractUserIdFromPayload(payload);
+    if (!userId) return next();
+
+    const user = await prisma.user.findUnique({
+      where: { id: userId },
+      select: { id: true, phone: true, role: true, status: true }
+    });
+    if (!user) return next();
+    if (['banned', 'deleted', 'suspended', 'disabled'].includes(user.status)) return next();
+
+    req.user = {
+      id: user.id,
+      phone: user.phone,
+      role: user.role,
+      roles: rolesFromDbRole(user.role)
+    };
+  } catch (err) {
+    // invalid token → treat as anonymous
+  }
+  return next();
 }
 
 // Role helpers
@@ -185,6 +230,7 @@ async function requireKycVerified(req, res, next) {
 module.exports = {
   authRequired,
   authAllowDisabled,
+  optionalAuth,
   requireRole,
   requireAnyRole,
   requireStaff,
