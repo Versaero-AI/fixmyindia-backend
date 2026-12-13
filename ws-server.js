@@ -2,30 +2,45 @@
 // Realtime WebSocket fan-out for FixMyIndia.
 //
 // Multi-instance safe:
-//   - Socket registry lives in Redis (user:sockets:<userId> set), not in process.
-//   - Each node only writes/evicts ITS OWN socket ids — a node never removes
-//     another node's entries (the previous code did, which broke scaling).
-//   - Events are published to Redis pub/sub AND appended to a capped Redis
-//     stream (user:events:<userId>) so clients can resume after a reconnect.
+//   - Socket registry lives in Redis (user:sockets:<userId>), not in process.
+//   - Each node only writes/evicts ITS OWN socket ids.
+//   - Every node subscribes to Redis pattern `evt:*` and forwards an event
+//     only to the local sockets that SUBSCRIBED to that scope, so an event
+//     reaches exactly the sockets authorised for it — never everyone.
 //
 // Protocol (client -> server):
-//   { type: 'ping' }                              -> { type: 'pong' }
-//   { type: 'resume', lastEventId?: string }      -> replay of missed events
-//   { type: 'ack', messageId, event: 'delivered'|'read' } -> delivery receipts
+//   { type: 'ping' }                                       -> { type: 'pong' }
+//   { type: 'subscribe', scope, reqId? }                   -> subscribed | error
+//   { type: 'unsubscribe', scope, reqId? }                 -> unsubscribed
+//   { type: 'subscriptions', reqId? }                      -> { type:'subscriptions', scopes:[...] }
+//   { type: 'resume', scope?, lastEventId?, limit?, reqId? } -> replayed
+//   { type: 'ack', messageId, event, deviceId? }           -> ack:ok
 // Protocol (server -> client):
-//   { type: 'connected', userId, socketId, sessionId }
-//   { type: 'replayed', count, lastEventId }
-//   ...any user event (with eventId when available)
+//   { type: 'connected', userId, socketId, sessionId, scopes:[...] }
+//   { type: 'subscribed', scope, lastEventId, reqId? }
+//   { type: 'error', code, scope?, reqId? }
+//   { type: 'replayed', scope, count, lastEventId, hasMore, expired, reqId? }
+//   ...domain event envelopes (see src/lib/events/envelope.js)
+//
+// Legacy compatibility: `notification.created` is delivered in the historical
+// shape ({ type:'notification', id, title, body, data, sentAt, eventId }) so
+// existing mobile/web clients keep working. `eventId` on those frames is the
+// Redis stream cursor, exactly as before.
 require('dotenv').config();
 
 const crypto = require('crypto');
+const http = require('http');
 const path = require('path');
 const WebSocket = require('ws');
 const jwt = require('jsonwebtoken');
 
 const log = require('./src/lib/logger');
 const { validateConfig } = require('./src/lib/config');
-const { redis, redisSub, readEventsAfter, quit: quitRedis } = require('./src/lib/redis');
+const { redis, redisSub, quit: quitRedis } = require('./src/lib/redis');
+const { readScopeEvents, streamTail } = require('./src/lib/events/bus');
+const { authorizeScope } = require('./src/lib/events/authorization');
+const { parseScope } = require('./src/lib/events/scopes');
+const { createRateLimiter } = require('./src/lib/throttle');
 const prisma = require(path.join(__dirname, 'src', 'config', 'prisma'));
 const metrics = require('./src/lib/metrics');
 
@@ -33,13 +48,37 @@ validateConfig();
 
 const NODE_ID = `${process.env.HOSTNAME || 'node'}:${process.pid}:${crypto.randomBytes(3).toString('hex')}`;
 
-// Safe port parsing
 const __wsPortRaw = process.env.WS_PORT || process.env.PORT_WS || process.env.PORT || '4001';
 const parsed = parseInt(String(__wsPortRaw).replace(/[^0-9]/g, ''), 10);
 const WS_PORT = Number.isFinite(parsed) && parsed > 0 ? parsed : 4001;
 
+// --- limits -----------------------------------------------------------------
+const MAX_FRAME_BYTES = 4 * 1024;        // inbound client frame cap
+const MAX_SUBSCRIPTIONS = 50;            // per socket
+const MAX_REPLAY_LIMIT = 200;            // per resume request
+const CONN_LIMIT = { windowMs: 10 * 1000, max: 30 };   // per IP
+const MSG_LIMIT = { windowMs: 10 * 1000, max: 120 };   // per socket
+const SUB_LIMIT = { windowMs: 60 * 1000, max: 60 };    // subscribe churn per socket
+
+const connLimiter = createRateLimiter(CONN_LIMIT);
+const msgLimiter = createRateLimiter(MSG_LIMIT);
+const subLimiter = createRateLimiter(SUB_LIMIT);
+
+// Browser origins. Same defaults as the API so local dev works out of the box.
+const allowedOrigins = (process.env.CORS_ORIGINS ||
+  'http://localhost:3000,http://localhost:5173,http://localhost:4000')
+  .split(',')
+  .map((o) => o.trim())
+  .filter(Boolean);
+
+function originAllowed(origin) {
+  // Non-browser clients (mobile apps, curl) send no Origin header.
+  if (!origin) return true;
+  return allowedOrigins.includes(origin);
+}
+
 // In-process registry of sockets owned by THIS node only.
-const socketMap = new Map(); // socketId -> { ws, userId, sessionId }
+const socketMap = new Map(); // socketId -> { ws, userId, sessionId, scopes:Set }
 
 function makeSocketId(userId) {
   return `${userId}:${Date.now()}:${crypto.randomInt(1e6)}`;
@@ -50,54 +89,123 @@ function extractUserIdFromPayload(payload) {
   return payload.sub || payload.id || null;
 }
 
-// ---------------------------------------------------------------------------
-// WebSocket server
-// ---------------------------------------------------------------------------
-let wss;
-try {
-  wss = new WebSocket.Server({ port: WS_PORT });
-} catch (e) {
-  log.error({ mod: 'ws' }, 'failed to start WebSocket server:', e && e.message);
-  process.exit(1);
+function sendJson(ws, obj) {
+  if (ws.readyState !== WebSocket.OPEN) return;
+  try {
+    ws.send(typeof obj === 'string' ? obj : JSON.stringify(obj));
+    metrics.inc('ws_frames_sent_total', {}, 1);
+  } catch (err) {
+    log.warn({ mod: 'ws' }, 'send failed', err.message);
+  }
 }
 
-log.info({ mod: 'ws', nodeId: NODE_ID }, `listening on ws://0.0.0.0:${WS_PORT}`);
+/** Shape an envelope for the wire (legacy notification compat). */
+function toClientFrame(envelope) {
+  if (envelope.type === 'notification.created') {
+    const p = envelope.payload || {};
+    return JSON.stringify({
+      type: 'notification',
+      id: p.notificationId || null,
+      category: p.category || null,
+      title: p.title || null,
+      body: p.body || null,
+      data: p.data || {},
+      sentAt: Date.parse(envelope.occurredAt) || Date.now(),
+      eventId: envelope.streamId || envelope.eventId || null,
+      eventType: 'notification.created'
+    });
+  }
+  return JSON.stringify(envelope);
+}
+
+// ---------------------------------------------------------------------------
+// HTTP server (health) + WebSocket upgrade with origin validation
+// ---------------------------------------------------------------------------
+const server = http.createServer((req, res) => {
+  if (req.url === '/healthz') {
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    return res.end(JSON.stringify({ status: 'ok', uptime: process.uptime(), nodeId: NODE_ID }));
+  }
+  if (req.url === '/readyz') {
+    // Readiness: can we fan events out? (DB is only needed for auth/subscribes)
+    Promise.race([
+      redis.ping(),
+      new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), 1500))
+    ])
+      .then(() => {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ status: 'ready', checks: { redis: 'ok' } }));
+      })
+      .catch(() => {
+        res.writeHead(503, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ status: 'unavailable', checks: { redis: 'error' } }));
+      });
+    return;
+  }
+  res.writeHead(404, { 'Content-Type': 'application/json' });
+  res.end(JSON.stringify({ error: 'Not Found' }));
+});
+
+const wss = new WebSocket.Server({ noServer: true, maxPayload: MAX_FRAME_BYTES });
+
+server.on('upgrade', (req, socket, head) => {
+  const origin = req.headers.origin || null;
+
+  if (!originAllowed(origin)) {
+    log.warn({ mod: 'ws' }, 'upgrade rejected: origin not allowed', origin);
+    metrics.inc('ws_upgrade_rejected_total', { reason: 'origin' }, 1);
+    socket.write('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
+    socket.destroy();
+    return;
+  }
+
+  const ip = (req.socket && req.socket.remoteAddress) || 'unknown';
+  const verdict = connLimiter.check(`conn:${ip}`);
+  if (!verdict.allowed) {
+    metrics.inc('ws_upgrade_rejected_total', { reason: 'rate' }, 1);
+    socket.write('HTTP/1.1 429 Too Many Requests\r\nConnection: close\r\n\r\n');
+    socket.destroy();
+    return;
+  }
+
+  wss.handleUpgrade(req, socket, head, (ws) => wss.emit('connection', ws, req));
+});
+
+server.listen(WS_PORT, () => {
+  log.info({ mod: 'ws', nodeId: NODE_ID }, `listening on ws://0.0.0.0:${WS_PORT}`);
+});
+server.on('error', (err) => {
+  log.error({ mod: 'ws' }, 'http server error', err);
+  process.exit(1);
+});
 metrics.setGauge('ws_nodes_total', {}, 1);
 
 // ---------------------------------------------------------------------------
-// Redis pub/sub -> forward to sockets OWNED BY THIS NODE
+// Redis pub/sub -> forward to local sockets SUBSCRIBED to that scope
 // ---------------------------------------------------------------------------
-redisSub.psubscribe('user:*').then(() => {
-  log.info({ mod: 'ws' }, 'subscribed to pattern user:*');
+redisSub.psubscribe('evt:*', 'user:*').then(() => {
+  log.info({ mod: 'ws' }, 'subscribed to patterns evt:*, user:*');
 }).catch((err) => log.error({ mod: 'ws' }, 'psubscribe failed', err));
 
-redisSub.on('pmessage', async (pattern, channel, message) => {
+redisSub.on('pmessage', (pattern, channel, message) => {
   try {
-    const parts = channel.split(':');
-    const userId = parts.slice(1).join(':');
-    if (!userId) return;
+    // `evt:<scope>` is the event bus; `user:<id>` is the pre-envelope channel
+    // kept alive for older publishers.
+    const scope = channel.startsWith('evt:') ? channel.slice(4) : channel;
+    if (!parseScope(scope)) return;
 
-    let payload = message;
-    try { payload = JSON.parse(message); } catch (e) { /* keep raw */ }
-
-    // Fan out only to sockets THIS node owns. Other nodes get the same
-    // pmessage from Redis and deliver to their own sockets.
     for (const [socketId, ent] of socketMap) {
-      if (ent.userId !== userId) continue;
+      if (!ent.scopes.has(scope)) continue;
       if (ent.ws.readyState !== WebSocket.OPEN) continue;
       try {
-        ent.ws.send(typeof payload === 'string' ? payload : JSON.stringify(payload));
+        ent.ws.send(message);
         metrics.inc('ws_events_sent_total', {}, 1);
-      } catch (e) {
-        log.warn({ mod: 'ws' }, 'send error for', socketId, e.message);
+      } catch (err) {
+        log.warn({ mod: 'ws' }, 'send error for', socketId, err.message);
       }
     }
-
-    // Opportunistic cleanup: if this user has NO sockets on this node and the
-    // registry contains ids that no node claims... we can't know that here, so
-    // stale ids are cleaned by the sweeper below instead.
-  } catch (e) {
-    log.error({ mod: 'ws' }, 'error handling redis message', e);
+  } catch (err) {
+    log.error({ mod: 'ws' }, 'error handling redis message', err);
   }
 });
 
@@ -122,15 +230,34 @@ setInterval(async () => {
             log.info({ mod: 'ws' }, 'swept stale socket', sid, 'from', key);
           }
         }
-        // drop empty sets
         const left = await redis.scard(key);
         if (left === 0) await redis.del(key);
       }
     } while (cursor !== '0');
-  } catch (e) {
-    log.warn({ mod: 'ws' }, 'sweep error', e.message);
+  } catch (err) {
+    log.warn({ mod: 'ws' }, 'sweep error', err.message);
   }
 }, SWEEP_INTERVAL_MS);
+
+// ---------------------------------------------------------------------------
+// Client frame validation
+// ---------------------------------------------------------------------------
+const FRAME_TYPES = new Set(['ping', 'subscribe', 'unsubscribe', 'subscriptions', 'resume', 'ack']);
+
+function parseFrame(raw) {
+  if (!Buffer.isBuffer(raw)) raw = Buffer.from(String(raw));
+  if (raw.length > MAX_FRAME_BYTES) return { error: 'frame_too_large' };
+
+  let msg;
+  try {
+    msg = JSON.parse(raw.toString('utf8'));
+  } catch {
+    return { error: 'bad_json' };
+  }
+  if (!msg || typeof msg !== 'object' || Array.isArray(msg)) return { error: 'bad_shape' };
+  if (typeof msg.type !== 'string' || !FRAME_TYPES.has(msg.type)) return { error: 'unknown_type' };
+  return { msg };
+}
 
 // ---------------------------------------------------------------------------
 // Connection handling
@@ -138,12 +265,14 @@ setInterval(async () => {
 wss.on('connection', async (ws, req) => {
   let socketId = null;
   let userId = null;
+  let role = null;
 
   try {
-    const url = new URL(req.url, `http://${req.headers.host}`);
+    const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
     const token = url.searchParams.get('token') || null;
     if (!token) {
       log.warn({ mod: 'ws' }, 'connection rejected — no token provided');
+      metrics.inc('ws_conn_rejected_total', { reason: 'no_token' }, 1);
       ws.close(4001, 'no_token');
       return;
     }
@@ -151,8 +280,9 @@ wss.on('connection', async (ws, req) => {
     let payload;
     try {
       payload = jwt.verify(token, process.env.JWT_SECRET);
-    } catch (e) {
-      log.warn({ mod: 'ws' }, 'token verify failed:', e.message);
+    } catch (err) {
+      log.warn({ mod: 'ws' }, 'token verify failed:', err.message);
+      metrics.inc('ws_conn_rejected_total', { reason: 'bad_token' }, 1);
       ws.close(4002, 'invalid_token');
       return;
     }
@@ -164,6 +294,7 @@ wss.on('connection', async (ws, req) => {
       return;
     }
 
+    // Roles and status always come from the database — never from the token.
     const user = await prisma.user.findUnique({
       where: { id: userId },
       select: { id: true, status: true, role: true }
@@ -184,19 +315,29 @@ wss.on('connection', async (ws, req) => {
       ws.close(4006, 'disabled');
       return;
     }
+    role = user.role;
 
     socketId = makeSocketId(userId);
     const sessionId = crypto.randomUUID();
 
-    socketMap.set(socketId, { ws, userId, sessionId, connectedAt: Date.now() });
+    // Every socket is implicitly subscribed to its own private channel so
+    // existing clients that never send `subscribe` keep receiving
+    // notifications exactly as before.
+    const scopes = new Set([`user:${userId}`]);
 
-    // Registry + heartbeat (the sweeper relies on the `socket:` key expiring)
+    socketMap.set(socketId, { ws, userId, role, sessionId, scopes, connectedAt: Date.now() });
+
     await redis.sadd(`user:sockets:${userId}`, socketId);
-    await redis.set(`socket:${socketId}`, JSON.stringify({ userId, nodeId: NODE_ID, sessionId }), 'EX', 60 * 60 * 24);
+    await redis.set(
+      `socket:${socketId}`,
+      JSON.stringify({ userId, nodeId: NODE_ID, sessionId }),
+      'EX', 60 * 60 * 24
+    );
 
     ws.__socketId = socketId;
     ws.__userId = userId;
     ws.isAlive = true;
+    ws.__lastFrame = Date.now();
 
     metrics.inc('ws_connections_total', {}, 1);
     metrics.setGauge('ws_active_connections', {}, socketMap.size);
@@ -205,50 +346,73 @@ wss.on('connection', async (ws, req) => {
     ws.on('pong', () => { ws.isAlive = true; });
 
     ws.on('message', async (raw) => {
-      let msg;
-      try { msg = JSON.parse(raw); } catch (e) { return; } // ignore non-JSON
+      const verdict = msgLimiter.check(`msg:${socketId}`);
+      if (!verdict.allowed) {
+        metrics.inc('ws_frame_rejected_total', { reason: 'rate' }, 1);
+        return sendJson(ws, { type: 'error', code: 'rate_limited' });
+      }
+
+      const { msg, error } = parseFrame(raw);
+      if (error) {
+        metrics.inc('ws_frame_rejected_total', { reason: error }, 1);
+        return sendJson(ws, { type: 'error', code: error });
+      }
+
+      const ent = socketMap.get(socketId);
+      if (!ent) return;
 
       try {
-        if (msg.type === 'ping') {
-          ws.send(JSON.stringify({ type: 'pong', ts: Date.now() }));
-          return;
-        }
+        switch (msg.type) {
+          case 'ping':
+            return sendJson(ws, { type: 'pong', ts: Date.now() });
 
-        // Resume after reconnect: replay anything the client missed.
-        if (msg.type === 'resume') {
-          const events = await readEventsAfter(userId, msg.lastEventId || null, 50);
-          for (const ev of events) {
-            if (!ev.payload) continue;
-            let body = ev.payload;
-            try {
-              const obj = JSON.parse(body);
-              obj.eventId = ev.eventId;
-              body = JSON.stringify(obj);
-            } catch (e) { /* raw */ }
-            ws.send(body);
+          case 'subscriptions':
+            return sendJson(ws, {
+              type: 'subscriptions',
+              scopes: [...ent.scopes],
+              reqId: msg.reqId || null
+            });
+
+          case 'subscribe':
+            return await handleSubscribe(ws, ent, msg);
+
+          case 'unsubscribe': {
+            const scope = String(msg.scope || '');
+            ent.scopes.delete(scope);
+            metrics.inc('ws_unsubscribes_total', {}, 1);
+            return sendJson(ws, { type: 'unsubscribed', scope, reqId: msg.reqId || null });
           }
-          ws.send(JSON.stringify({
-            type: 'replayed',
-            count: events.length,
-            lastEventId: events.length ? events[events.length - 1].eventId : msg.lastEventId || null
-          }));
-          metrics.inc('ws_resumes_total', {}, 1);
-          return;
-        }
 
-        // Delivery receipts: mark MessageDelivery delivered/read.
-        if (msg.type === 'ack' && msg.messageId) {
-          const event = msg.event === 'read' ? 'readAt' : 'deliveredAt';
-          await prisma.messageDelivery.updateMany({
-            where: { messageId: msg.messageId, userId, ...(msg.deviceId ? { deviceId: msg.deviceId } : {}) },
-            data: { [event]: new Date() }
-          });
-          ws.send(JSON.stringify({ type: 'ack:ok', messageId: msg.messageId, event: msg.event || 'delivered' }));
-          metrics.inc('ws_acks_total', { event: msg.event || 'delivered' }, 1);
-          return;
+          case 'resume':
+            return await handleResume(ws, ent, msg);
+
+          case 'ack': {
+            if (typeof msg.messageId !== 'string') {
+              return sendJson(ws, { type: 'error', code: 'bad_shape', reqId: msg.reqId || null });
+            }
+            const field = msg.event === 'read' ? 'readAt' : 'deliveredAt';
+            await prisma.messageDelivery.updateMany({
+              where: {
+                messageId: msg.messageId,
+                userId,
+                ...(typeof msg.deviceId === 'string' ? { deviceId: msg.deviceId } : {})
+              },
+              data: { [field]: new Date() }
+            });
+            metrics.inc('ws_acks_total', { event: msg.event || 'delivered' }, 1);
+            return sendJson(ws, {
+              type: 'ack:ok',
+              messageId: msg.messageId,
+              event: msg.event || 'delivered'
+            });
+          }
+
+          default:
+            return sendJson(ws, { type: 'error', code: 'unknown_type' });
         }
-      } catch (e) {
-        log.warn({ mod: 'ws' }, 'message handler error:', e.message);
+      } catch (err) {
+        log.warn({ mod: 'ws' }, 'message handler error', err.message);
+        sendJson(ws, { type: 'error', code: 'server_error' });
       }
     });
 
@@ -258,8 +422,8 @@ wss.on('connection', async (ws, req) => {
         // Only remove OUR socket id — never another node's.
         await redis.srem(`user:sockets:${userId}`, socketId);
         await redis.del(`socket:${socketId}`);
-      } catch (e) {
-        log.warn({ mod: 'ws' }, 'redis cleanup err', e.message);
+      } catch (err) {
+        log.warn({ mod: 'ws' }, 'redis cleanup err', err.message);
       }
       socketMap.delete(socketId);
       metrics.setGauge('ws_active_connections', {}, socketMap.size);
@@ -267,11 +431,95 @@ wss.on('connection', async (ws, req) => {
 
     ws.on('error', (err) => log.warn({ mod: 'ws' }, 'socket error', err && err.message));
 
-    ws.send(JSON.stringify({ type: 'connected', userId, socketId, sessionId, nodeId: NODE_ID }));
+    sendJson(ws, {
+      type: 'connected',
+      userId,
+      socketId,
+      sessionId,
+      nodeId: NODE_ID,
+      scopes: [...scopes]
+    });
   } catch (err) {
     log.error({ mod: 'ws' }, 'unexpected connection error', err);
-    try { ws.close(1011, 'server_error'); } catch (_) { /* ignore */ }
+    try { ws.close(1011, 'server_error'); } catch { /* ignore */ }
     if (socketId) socketMap.delete(socketId);
+  }
+
+  // --- handlers (declared after connection setup so they close over state) ---
+
+  async function handleSubscribe(ws2, ent2, msg) {
+    const scope = typeof msg.scope === 'string' ? msg.scope : '';
+    const reqId = msg.reqId || null;
+
+    const churn = subLimiter.check(`sub:${socketId}`);
+    if (!churn.allowed) {
+      metrics.inc('ws_subscribe_denied_total', { reason: 'rate' }, 1);
+      return sendJson(ws2, { type: 'error', code: 'rate_limited', scope, reqId });
+    }
+
+    if (ent2.scopes.has(scope)) {
+      // Already subscribed — idempotent ack with the current cursor.
+      const tail = await streamTail(scope);
+      return sendJson(ws2, { type: 'subscribed', scope, lastEventId: tail, reqId });
+    }
+
+    if (ent2.scopes.size >= MAX_SUBSCRIPTIONS) {
+      metrics.inc('ws_subscribe_denied_total', { reason: 'limit' }, 1);
+      return sendJson(ws2, { type: 'error', code: 'too_many_subscriptions', scope, reqId });
+    }
+
+    let verdict;
+    try {
+      verdict = await authorizeScope(scope, { userId, role }, { prisma });
+    } catch (err) {
+      log.error({ mod: 'ws' }, 'authorizeScope failed', err);
+      return sendJson(ws2, { type: 'error', code: 'server_error', scope, reqId });
+    }
+
+    if (!verdict.ok) {
+      metrics.inc('ws_subscribe_denied_total', { reason: verdict.code }, 1);
+      // One indistinguishable answer for "does not exist" and "not allowed"
+      // so subscription attempts cannot be used to enumerate ids.
+      log.info({ mod: 'ws' }, 'subscription denied', { userId, scope, code: verdict.code });
+      return sendJson(ws2, { type: 'error', code: 'denied', scope, reqId });
+    }
+
+    ent2.scopes.add(scope);
+    metrics.inc('ws_subscribes_total', { scope: parseScope(scope)?.kind || 'unknown' }, 1);
+
+    // Hand back the current tail so the client has a resume cursor before
+    // any live event arrives (snapshot -> subscribe -> resume pattern).
+    const tail = await streamTail(scope);
+    sendJson(ws2, { type: 'subscribed', scope, lastEventId: tail, reqId });
+  }
+
+  async function handleResume(ws2, ent2, msg) {
+    const scope = typeof msg.scope === 'string' && msg.scope ? msg.scope : `user:${userId}`;
+    const reqId = msg.reqId || null;
+
+    if (!ent2.scopes.has(scope)) {
+      metrics.inc('ws_resume_denied_total', {}, 1);
+      return sendJson(ws2, { type: 'error', code: 'denied', scope, reqId });
+    }
+
+    const limit = Math.max(1, Math.min(Number(msg.limit) || 50, MAX_REPLAY_LIMIT));
+    const result = await readScopeEvents(scope, msg.lastEventId || null, limit);
+
+    for (const ev of result.events) {
+      if (!ev) continue;
+      sendJson(ws2, toClientFrame(ev));
+    }
+
+    metrics.inc('ws_resumes_total', { expired: String(result.expired) }, 1);
+    sendJson(ws2, {
+      type: 'replayed',
+      scope,
+      count: result.events.length,
+      lastEventId: result.lastEventId,
+      hasMore: !!result.hasMore,
+      expired: !!result.expired,
+      reqId
+    });
   }
 });
 
@@ -283,13 +531,11 @@ setInterval(() => {
   wss.clients.forEach((ws) => {
     if (ws.isAlive === false) return ws.terminate();
     ws.isAlive = false;
-    try { ws.ping(); } catch (e) { /* ignore */ }
+    try { ws.ping(); } catch { /* ignore */ }
   });
 
-  // Refresh heartbeat keys for sockets owned by this node
-  for (const [socketId, ent] of socketMap) {
+  for (const socketId of socketMap.keys()) {
     redis.expire(`socket:${socketId}`, 60 * 60 * 24).catch(() => {});
-    void ent;
   }
 }, 30 * 1000);
 
@@ -299,25 +545,25 @@ setInterval(() => {
 async function shutdown(signal) {
   log.info({ mod: 'ws' }, `shutting down (${signal})`);
   try {
-    // Tell load balancers we're draining by refusing new handshakes
     wss.clients.forEach((ws) => {
-      try { ws.close(1001, 'server_shutdown'); } catch (e) { /* ignore */ }
+      try { ws.close(1001, 'server_shutdown'); } catch { /* ignore */ }
     });
-    await new Promise((resolve) => wss.close(resolve));
+    await new Promise((resolve) => server.close(resolve));
     await quitRedis();
-    try { await prisma.$disconnect(); } catch (e) { /* ignore */ }
-  } catch (e) {
-    log.error({ mod: 'ws' }, 'shutdown error', e);
+    try { await prisma.$disconnect(); } catch { /* ignore */ }
+  } catch (err) {
+    log.error({ mod: 'ws' }, 'shutdown error', err);
   }
   process.exit(0);
 }
 
 process.on('SIGINT', () => shutdown('SIGINT'));
 process.on('SIGTERM', () => shutdown('SIGTERM'));
-
-// Belt-and-braces: never die from an unexpected rejection
 process.on('unhandledRejection', (reason) => log.error({ mod: 'ws' }, 'unhandledRejection', reason));
 process.on('uncaughtException', (err) => {
   log.error({ mod: 'ws' }, 'uncaughtException', err);
   shutdown('uncaughtException');
 });
+
+// Exported for tests (the server still starts on require, as before).
+module.exports = { server, wss, socketMap, toClientFrame, originAllowed, parseFrame };

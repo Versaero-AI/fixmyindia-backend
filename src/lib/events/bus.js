@@ -62,7 +62,9 @@ async function publishToScope(scope, envelope) {
     'payload', body
   );
 
-  await redis.publish(scopeChannel(scope), body);
+  // Stamp the stream id onto the LIVE frame so clients can use it as their
+  // resume cursor (the stored copy gets it added back on replay).
+  await redis.publish(scopeChannel(scope), JSON.stringify({ ...envelope, streamId }));
   return streamId;
 }
 
