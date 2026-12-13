@@ -1,0 +1,71 @@
+# Full local/prod stack: postgres, redis, mosquitto (MQTT), API, WS
+# Usage: docker compose up -d
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: fixmy
+      POSTGRES_PASSWORD: fixmy
+      POSTGRES_DB: fixmyindia
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U fixmy -d fixmyindia"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redisdata:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  mosquitto:
+    image: eclipse-mosquitto:2
+    # anonymous access for local dev; set a password file for production
+    volumes:
+      - ./deploy/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro
+
+  api:
+    build: .
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      NODE_ENV: production
+      PORT: "4000"
+      DATABASE_URL: postgresql://fixmy:fixmy@postgres:5432/fixmyindia?schema=public
+      REDIS_URL: redis://redis:6379
+      MQTT_URL: mqtt://mosquitto:1883
+      JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET in your shell or .env}
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:3000,http://localhost:5173}
+    ports:
+      - "4000:4000"
+    command: ["sh", "-c", "npx prisma migrate deploy && node src/server.js"]
+
+  ws:
+    build: .
+    depends_on:
+      - api
+      - redis
+    environment:
+      NODE_ENV: production
+      WS_PORT: "4001"
+      DATABASE_URL: postgresql://fixmy:fixmy@postgres:5432/fixmyindia?schema=public
+      REDIS_URL: redis://redis:6379
+      JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET in your shell or .env}
+    ports:
+      - "4001:4001"
+    command: ["node", "ws-server.js"]
+
+volumes:
+  pgdata:
+  redisdata:
