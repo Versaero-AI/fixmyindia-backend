@@ -7,8 +7,10 @@
 //     separate connection for subscribe/psubscribe)
 const Redis = require('ioredis');
 const log = require('./logger');
+const { redactUrl } = require('./redact');
 
 const url = process.env.REDIS_URL || 'redis://localhost:6379';
+const safeUrl = redactUrl(url); // never log the password embedded in REDIS_URL
 
 function makeClient(name) {
   const client = new Redis(url, {
@@ -19,7 +21,7 @@ function makeClient(name) {
     lazyConnect: false
   });
 
-  client.on('connect', () => log.info({ mod: 'redis', client: name }, 'connecting to', url));
+  client.on('connect', () => log.info({ mod: 'redis', client: name }, 'connecting to', safeUrl));
   client.on('ready', () => log.info({ mod: 'redis', client: name }, 'ready'));
   client.on('error', (err) => {
     // Never let a Redis error crash the process; ioredis keeps retrying.

@@ -14,6 +14,7 @@
     "start:worker": "node src/workers/run.js",
     "test": "node --test test/",
     "test:integration": "RUN_INTEGRATION=1 node --test test/integration/",
+    "bench": "node scripts/bench-realtime.js",
     "prisma:generate": "prisma generate",
     "prisma:migrate": "prisma migrate dev"
   },

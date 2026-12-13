@@ -4,11 +4,15 @@
 // client (queueQoSZero: false + reconnectPeriod) instead of being dropped.
 const mqtt = require('mqtt');
 const log = require('./logger');
+const { redactUrl } = require('./redact');
 
 const url = process.env.MQTT_URL || 'mqtt://localhost:1883';
+const safeUrl = redactUrl(url); // never log credentials embedded in MQTT_URL
+// Empty strings from compose templates must become "unset", or the broker
+// receives an empty username flag and may refuse an otherwise anonymous login.
 const opts = {
-  username: process.env.MQTT_USERNAME,
-  password: process.env.MQTT_PASSWORD,
+  username: process.env.MQTT_USERNAME || undefined,
+  password: process.env.MQTT_PASSWORD || undefined,
   rejectUnauthorized: process.env.MQTT_REJECT_UNAUTHORIZED !== 'false',
   reconnectPeriod: 2000,          // retry connection every 2s
   connectTimeout: 10 * 1000,
@@ -21,7 +25,7 @@ let connected = false;
 
 client.on('connect', () => {
   connected = true;
-  log.info({ mod: 'mqtt' }, 'connected to', url);
+  log.info({ mod: 'mqtt' }, 'connected to', safeUrl);
 });
 client.on('reconnect', () => log.debug({ mod: 'mqtt' }, 'reconnecting'));
 client.on('error', (err) => {

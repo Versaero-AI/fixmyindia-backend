@@ -12,6 +12,22 @@ const skip = RUN ? false : 'set RUN_INTEGRATION=1 (requires local Postgres + Red
 // Close every connection the tests opened, otherwise the test child process
 // never exits and `node --test` hangs.
 after(async () => {
+  // First: remove the outbox rows and Redis streams this suite created.
+  // Scopes are uuid-unique per run (see uniq()), so this can never touch
+  // another test file's data — including files running in parallel.
+  try {
+    require('dotenv').config({ quiet: true });
+    const prisma = require('../../src/config/prisma');
+    const { redis } = require('../../src/lib/redis');
+    const scopes = [...usedScopes];
+    if (scopes.length) {
+      await prisma.outboxEvent.deleteMany({ where: { scope: { in: scopes } } });
+      for (const scope of scopes) {
+        await redis.del(`evts:${scope}`).catch(() => {});
+      }
+    }
+  } catch { /* ignore */ }
+
   try {
     const { quit } = require('../../src/lib/redis');
     await quit();
@@ -26,7 +42,14 @@ after(async () => {
   } catch { /* ignore */ }
 });
 
-const uniq = (p) => `${p}:${crypto.randomUUID()}`;
+// Every scope this file creates (uuid-unique per run) — tracked for cleanup.
+const usedScopes = new Set();
+
+const uniq = (p) => {
+  const scope = `${p}:${crypto.randomUUID()}`;
+  usedScopes.add(scope); // so after() can delete exactly what we created
+  return scope;
+};
 
 async function deps() {
   // The app entry points call dotenv.config(); test processes must too or

@@ -1,22 +1,50 @@
-# Full local/prod stack: postgres, redis, mosquitto (MQTT), API, WS
-# Usage: docker compose up -d
+# Full stack: postgres, redis, mosquitto (MQTT), migrate (one-shot), api, ws
+# Usage: docker compose up -d --build      (requires .env next to this file)
+#
+# Security / operability notes
+#   - Postgres, Redis and Mosquitto publish NO host ports: they are reachable
+#     only on the internal compose network. Only api (4000) and ws (4001)
+#     are exposed.
+#   - All credentials come from the environment. Compose refuses to start
+#     without POSTGRES_PASSWORD and JWT_SECRET (":?" fail-fast interpolation).
+#   - Migrations run in the single one-shot `migrate` service; api and ws
+#     wait for it (`service_completed_successfully`), so scaling replicas
+#     (`--scale api=3`) can never race Prisma's migration lock.
+#   - MQTT is a best-effort push fallback: the api reconnects on its own, so
+#     nothing depends on the broker being healthy.
+#   - The outbox worker runs inside api by default (multi-instance safe:
+#     SKIP LOCKED). For a dedicated worker, set OUTBOX_WORKER=false on api
+#     and start the `worker` profile.
+
+x-app-env: &app-env
+  NODE_ENV: production
+  DATABASE_URL: postgresql://${POSTGRES_USER:-fixmy}:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env — see .env.example}@postgres:5432/${POSTGRES_DB:-fixmyindia}?schema=public
+  REDIS_URL: redis://redis:6379
+  JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET in .env — see .env.example}
+
 services:
   postgres:
     image: postgres:16-alpine
+    restart: unless-stopped
     environment:
-      POSTGRES_USER: fixmy
-      POSTGRES_PASSWORD: fixmy
-      POSTGRES_DB: fixmyindia
+      POSTGRES_USER: ${POSTGRES_USER:-fixmy}
+      # NOTE: only applied on first init of the pgdata volume; to rotate an
+      # existing password, ALTER the role in the database.
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env — see .env.example}
+      POSTGRES_DB: ${POSTGRES_DB:-fixmyindia}
     volumes:
       - pgdata:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U fixmy -d fixmyindia"]
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-fixmy} -d ${POSTGRES_DB:-fixmyindia}"]
       interval: 5s
       timeout: 3s
       retries: 10
 
   redis:
     image: redis:7-alpine
+    restart: unless-stopped
+    # AOF persistence: event streams survive a restart (replay/resume keeps
+    # working). No host port is published.
     command: ["redis-server", "--appendonly", "yes"]
     volumes:
       - redisdata:/data
@@ -28,43 +56,106 @@ services:
 
   mosquitto:
     image: eclipse-mosquitto:2
-    # anonymous access for local dev; set a password file for production
+    restart: unless-stopped
+    # LOCAL DEV ONLY: anonymous access, and the broker is not published to the
+    # host — it is reachable only from containers on this compose network.
+    # For production set `allow_anonymous false` + password_file (or TLS) in
+    # deploy/mosquitto.conf and set MQTT_USERNAME/MQTT_PASSWORD for api.
+    # No healthcheck: MQTT is a fallback the api survives without, and the
+    # broker image ships no reliable probe tooling.
     volumes:
       - ./deploy/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro
 
+  # One-shot schema migration. Runs exactly once per `compose up`, before
+  # any replica starts, so migrations are never executed concurrently.
+  migrate:
+    build: .
+    restart: "no"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER:-fixmy}:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env — see .env.example}@postgres:5432/${POSTGRES_DB:-fixmyindia}?schema=public
+    command: ["npx", "prisma", "migrate", "deploy"]
+
   api:
     build: .
+    restart: unless-stopped
     depends_on:
+      migrate:
+        condition: service_completed_successfully
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      mosquitto:
+        condition: service_started
+    environment:
+      <<: *app-env
+      PORT: "4000"
+      MQTT_URL: mqtt://mosquitto:1883
+      MQTT_USERNAME: ${MQTT_USERNAME:-}
+      MQTT_PASSWORD: ${MQTT_PASSWORD:-}
+      # Same list doubles as the WebSocket origin allowlist (ws-server.js).
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:3000,http://localhost:5173}
+      # In-process outbox worker (multi-instance safe). Set false when the
+      # dedicated `worker` profile runs instead.
+      OUTBOX_WORKER: ${OUTBOX_WORKER:-true}
+      OUTBOX_POLL_MS: ${OUTBOX_POLL_MS:-250}
+    ports:
+      - "4000:4000"
+    # Image HEALTHCHECK probes http://127.0.0.1:PORT/healthz → correct here.
+    command: ["node", "src/server.js"]
+
+  ws:
+    build: .
+    restart: unless-stopped
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
       postgres:
         condition: service_healthy
       redis:
         condition: service_healthy
     environment:
-      NODE_ENV: production
-      PORT: "4000"
-      DATABASE_URL: postgresql://fixmy:fixmy@postgres:5432/fixmyindia?schema=public
-      REDIS_URL: redis://redis:6379
-      MQTT_URL: mqtt://mosquitto:1883
-      JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET in your shell or .env}
+      <<: *app-env
+      WS_PORT: "4001"
       CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:3000,http://localhost:5173}
     ports:
-      - "4000:4000"
-    command: ["sh", "-c", "npx prisma migrate deploy && node src/server.js"]
-
-  ws:
-    build: .
-    depends_on:
-      - api
-      - redis
-    environment:
-      NODE_ENV: production
-      WS_PORT: "4001"
-      DATABASE_URL: postgresql://fixmy:fixmy@postgres:5432/fixmyindia?schema=public
-      REDIS_URL: redis://redis:6379
-      JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET in your shell or .env}
-    ports:
       - "4001:4001"
+    # The image HEALTHCHECK probes PORT (4000), which this container does not
+    # serve — override it to hit the WS server's own /healthz on 4001.
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:'+(process.env.WS_PORT||4001)+'/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
     command: ["node", "ws-server.js"]
+
+  # Optional dedicated outbox worker:  docker compose --profile worker up -d
+  # Use together with OUTBOX_WORKER=false on api (both are safe to run
+  # together thanks to FOR UPDATE SKIP LOCKED, but one is enough).
+  worker:
+    build: .
+    profiles: ["worker"]
+    restart: unless-stopped
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      mosquitto:
+        condition: service_started
+    environment:
+      <<: *app-env
+      MQTT_URL: mqtt://mosquitto:1883
+      MQTT_USERNAME: ${MQTT_USERNAME:-}
+      MQTT_PASSWORD: ${MQTT_PASSWORD:-}
+      OUTBOX_POLL_MS: ${OUTBOX_POLL_MS:-250}
+    command: ["node", "src/workers/run.js"]
 
 volumes:
   pgdata:

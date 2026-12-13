@@ -38,7 +38,14 @@ let conversationId;
 function startServer(port) {
   const child = spawn(process.execPath, ['ws-server.js'], {
     cwd: ROOT,
-    env: { ...process.env, WS_PORT: String(port) },
+    env: {
+      ...process.env,
+      WS_PORT: String(port),
+      // The suite opens ~30 connections from 127.0.0.1 within a few
+      // seconds — raise the per-IP handshake cap so the limiter under test
+      // here (frames/subscriptions) is not what the suite trips over.
+      WS_CONN_LIMIT: process.env.WS_CONN_LIMIT || '500'
+    },
     stdio: ['ignore', 'pipe', 'pipe']
   });
   child.stdout.on('data', () => {});
@@ -60,8 +67,14 @@ async function waitForHealth(port, timeoutMs = 15000) {
 }
 
 function openClient(port, token, opts = {}) {
-  const url = `ws://127.0.0.1:${port}${token ? `?token=${encodeURIComponent(token)}` : ''}`;
-  const ws = new WebSocket(url, opts.headers ? { headers: opts.headers } : undefined);
+  // Token rides in the query string only when the caller asked for it —
+  // header/subprotocol auth tests must connect without one.
+  const query = opts.skipQueryToken ? '' : token ? `?token=${encodeURIComponent(token)}` : '';
+  const url = `ws://127.0.0.1:${port}${query}`;
+  const wsArgs = [];
+  if (opts.protocols) wsArgs.push(opts.protocols);
+  if (opts.headers) wsArgs.push({ headers: opts.headers });
+  const ws = new WebSocket(url, ...wsArgs);
   const client = { ws, inbox: [], waiters: [], closed: null, unexpectedStatus: null };
 
   // Non-101 handshake responses (403 origin / 429 rate limit) surface here.
@@ -120,6 +133,11 @@ function openClient(port, token, opts = {}) {
 async function connected(port, token, opts) {
   const c = openClient(port, token, opts);
   await c.opened;
+  // A rejected handshake (403 origin / 429 rate limit) must fail loudly here
+  // instead of surfacing later as a mysterious empty-inbox timeout.
+  if (c.unexpectedStatus) {
+    throw new Error(`handshake rejected with HTTP ${c.unexpectedStatus}`);
+  }
   if (c.closed) return c; // rejected during handshake
   const hello = await c.next((m) => m.type === 'connected', 6000);
   c.hello = hello;
@@ -213,7 +231,38 @@ after(async () => {
     for (const u of Object.values(users)) {
       await prisma.user.delete({ where: { id: u.id } }).catch(() => {});
     }
-  } catch { /* ignore */ }
+
+    // Redis: streams this suite published to (never moderation:queue — that
+    // is a shared, bounded platform stream other suites may be using) and
+    // the socket registry entries the SIGTERMed children may have missed.
+    const streamScopes = [
+      `district:${DISTRICT}`,
+      `report:${posts.active ? posts.active.id : 'none'}`,
+      `report:${posts.removed ? posts.removed.id : 'none'}`,
+      ...Object.values(users).map((u) => `user:${u.id}`)
+    ];
+    for (const scope of streamScopes) {
+      await redisMod.redis.del(`evts:${scope}`).catch(() => {});
+    }
+
+    const fixtureIds = new Set(Object.values(users).map((u) => u.id));
+    let cursor = '0';
+    do {
+      const [next, keys] = await redisMod.redis.scan(cursor, 'MATCH', 'socket:*', 'COUNT', 100);
+      cursor = next;
+      for (const key of keys) {
+        const raw = await redisMod.redis.get(key).catch(() => null);
+        let owner = null;
+        try { owner = JSON.parse(raw).userId; } catch { /* not ours */ }
+        if (owner && fixtureIds.has(owner)) await redisMod.redis.del(key).catch(() => {});
+      }
+    } while (cursor !== '0');
+    for (const id of fixtureIds) {
+      await redisMod.redis.del(`user:sockets:${id}`).catch(() => {});
+    }
+  } catch (err) {
+    console.error('cleanup error:', err);
+  }
   try { await redisMod.quit(); } catch { /* ignore */ }
   try { await prisma.$disconnect(); } catch { /* ignore */ }
   try {
@@ -239,6 +288,40 @@ describe('websocket protocol (integration)', { skip }, () => {
     await c.opened;
     const closed = await c.waitForClose();
     assert.equal(closed.code, 4002);
+  });
+
+  test('authenticates via Authorization: Bearer header (no query token)', async () => {
+    const c = await connected(PORT_A, null, {
+      skipQueryToken: true,
+      headers: { Authorization: `Bearer ${tokens.plain}` }
+    });
+    assert.equal(c.hello.type, 'connected');
+    assert.equal(c.hello.userId, users.plain.id);
+    c.ws.close();
+  });
+
+  test('authenticates via Sec-WebSocket-Protocol and echoes only the fixed protocol', async () => {
+    const c = await connected(PORT_A, null, {
+      skipQueryToken: true,
+      protocols: ['fixmyindia.v1', tokens.plain]
+    });
+    assert.equal(c.hello.type, 'connected');
+    assert.equal(c.hello.userId, users.plain.id);
+    // The negotiated subprotocol must be the fixed version string — the JWT
+    // is never echoed into the handshake response.
+    assert.equal(c.ws.protocol, 'fixmyindia.v1');
+    assert.ok(!String(c.ws.protocol).includes(tokens.plain.split('.')[0]));
+    c.ws.close();
+  });
+
+  test('a wrong-scheme Authorization header fails closed (no query fallback)', async () => {
+    const c = openClient(PORT_A, tokens.plain, {
+      skipQueryToken: false, // query token IS present but must not rescue this
+      headers: { Authorization: 'Basic dXNlcjpwYXNz' }
+    });
+    await c.opened;
+    const closed = await c.waitForClose();
+    assert.equal(closed.code, 4001, 'wrong scheme = no token, regardless of query');
   });
 
   test('rejects browser origins outside the allowlist', async () => {

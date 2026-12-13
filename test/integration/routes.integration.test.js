@@ -169,7 +169,7 @@ after(async () => {
       await prisma.user.delete({ where: { id } }).catch(() => {});
     }
 
-    // outbox rows produced by this run
+    // outbox rows produced by this run (incl. the shared moderation queue)
     const scopes = [
       `district:${DISTRICT}`,
       `state:${STATE}`,
@@ -177,7 +177,7 @@ after(async () => {
       ...userIds.map((id) => `user:${id}`)
     ];
     await prisma.outboxEvent.deleteMany({
-      where: { createdAt: { gte: STARTED_AT }, scope: { in: scopes } }
+      where: { createdAt: { gte: STARTED_AT }, scope: { in: [...scopes, 'moderation:queue'] } }
     });
 
     // streams produced by this run

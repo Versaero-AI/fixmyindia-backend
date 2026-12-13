@@ -41,6 +41,7 @@ const { readScopeEvents, streamTail } = require('./src/lib/events/bus');
 const { authorizeScope } = require('./src/lib/events/authorization');
 const { parseScope } = require('./src/lib/events/scopes');
 const { createRateLimiter } = require('./src/lib/throttle');
+const { extractToken, selectProtocol } = require('./src/lib/ws-auth');
 const prisma = require(path.join(__dirname, 'src', 'config', 'prisma'));
 const metrics = require('./src/lib/metrics');
 
@@ -53,12 +54,28 @@ const parsed = parseInt(String(__wsPortRaw).replace(/[^0-9]/g, ''), 10);
 const WS_PORT = Number.isFinite(parsed) && parsed > 0 ? parsed : 4001;
 
 // --- limits -----------------------------------------------------------------
+// Overridable via env so operators can tune per deployment and the test
+// harness can open many connections from one IP. Defaults are production-safe.
+function envInt(name, fallback) {
+  const raw = parseInt(String(process.env[name] || ''), 10);
+  return Number.isFinite(raw) && raw > 0 ? raw : fallback;
+}
+
 const MAX_FRAME_BYTES = 4 * 1024;        // inbound client frame cap
 const MAX_SUBSCRIPTIONS = 50;            // per socket
 const MAX_REPLAY_LIMIT = 200;            // per resume request
-const CONN_LIMIT = { windowMs: 10 * 1000, max: 30 };   // per IP
-const MSG_LIMIT = { windowMs: 10 * 1000, max: 120 };   // per socket
-const SUB_LIMIT = { windowMs: 60 * 1000, max: 60 };    // subscribe churn per socket
+const CONN_LIMIT = {
+  windowMs: envInt('WS_CONN_WINDOW_MS', 10 * 1000),
+  max: envInt('WS_CONN_LIMIT', 30)
+};                                      // per IP
+const MSG_LIMIT = {
+  windowMs: envInt('WS_MSG_WINDOW_MS', 10 * 1000),
+  max: envInt('WS_MSG_LIMIT', 120)
+};                                      // per socket
+const SUB_LIMIT = {
+  windowMs: envInt('WS_SUB_WINDOW_MS', 60 * 1000),
+  max: envInt('WS_SUB_LIMIT', 60)
+};                                      // subscribe churn per socket
 
 const connLimiter = createRateLimiter(CONN_LIMIT);
 const msgLimiter = createRateLimiter(MSG_LIMIT);
@@ -146,7 +163,13 @@ const server = http.createServer((req, res) => {
   res.end(JSON.stringify({ error: 'Not Found' }));
 });
 
-const wss = new WebSocket.Server({ noServer: true, maxPayload: MAX_FRAME_BYTES });
+// handleProtocols: echo `fixmyindia.v1` only — never the JWT a client may
+// have offered as a second subprotocol (it would land in proxy access logs).
+const wss = new WebSocket.Server({
+  noServer: true,
+  maxPayload: MAX_FRAME_BYTES,
+  handleProtocols: selectProtocol
+});
 
 server.on('upgrade', (req, socket, head) => {
   const origin = req.headers.origin || null;
@@ -267,14 +290,15 @@ wss.on('connection', async (ws, req) => {
   let role = null;
 
   try {
-    const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
-    const token = url.searchParams.get('token') || null;
+    // Authorization header > Sec-WebSocket-Protocol > legacy ?token=
+    const { token, source } = extractToken(req);
     if (!token) {
       log.warn({ mod: 'ws' }, 'connection rejected — no token provided');
       metrics.inc('ws_conn_rejected_total', { reason: 'no_token' }, 1);
       ws.close(4001, 'no_token');
       return;
     }
+    metrics.inc('ws_token_source_total', { source }, 1);
 
     let payload;
     try {
