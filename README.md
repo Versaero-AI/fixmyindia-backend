@@ -1,6 +1,6 @@
 # FixMyIndia – Civic Issue Reporting Platform  
 **Production REST API Documentation**  
-Version 2.1.0 | Last Updated: 2025-12-08  
+Version 2.2.0 | Last Updated: 2026-12-13  
 
 ---
 
@@ -8,6 +8,8 @@ Version 2.1.0 | Last Updated: 2025-12-08
 FixMyIndia is a civic-issue reporting and governance platform that enables citizens to report, track, and escalate infrastructure and public-service issues. The platform supports multi-role access (Citizen, Moderator, Government, Support, Admin), geo-tagged issue reporting, end-to-end encrypted messaging, KYC verification, and a full moderation and escalation workflow.  
 
 This document describes the complete REST API specification for the FixMyIndia backend service.
+
+**Realtime:** live updates (new reports on the map, comments/votes/confirmations, status changes, notifications, moderation queue, government assignment) are delivered over a separate WebSocket server using a versioned event envelope backed by a transactional outbox. The full contract — event catalogue, channel permissions, wire protocol and the snapshot → subscribe → resume recovery flow — is documented in **[docs/events.md](docs/events.md)**.
 
 ---
 
@@ -92,7 +94,10 @@ Rate-limit responses (429) follow the same shape. Unexpected server errors are r
 - OTPs expire after **5 minutes** and are invalidated after **5 wrong attempts** (HTTP 429).  
 - All authenticated endpoints require a valid JWT.  
 - File uploads are restricted to 10 MB per file.  
-- CORS is restricted to the origins listed in the `CORS_ORIGINS` env var (comma-separated).  
+- CORS is restricted to the origins listed in the `CORS_ORIGINS` env var (comma-separated). The same list is the **WebSocket origin allowlist** — browser upgrades from other origins are rejected with HTTP 403.  
+- `GET /realtime/snapshot`: **120 requests per 5 minutes per IP**.  
+- WebSocket (`:4001`): **30 handshakes per 10 seconds per IP**, **120 frames per 10 seconds per socket**, **60 subscribe frames per minute per socket**, max **50 subscriptions** per socket, max **4 KB** per client frame (all tunable via `WS_*` env vars). Every subscribe/resume is re-authorised server-side against the database.  
+- Secrets never appear in logs: connection URLs are credential-redacted at the logger level (`src/lib/redact.js`).  
 - Use HTTPS in production; local development uses HTTP.  
 
 ---
@@ -118,6 +123,24 @@ GET http://localhost:4000/
 }
 ```
 **Authorization:** None  
+
+---
+
+#### 7.1.2 Liveness & Readiness  
+**Endpoints:** `GET /healthz`, `GET /readyz` (both API `:4000` and WebSocket `:4001`)  
+**Description:** `/healthz` returns `200` while the process is alive. `/readyz` returns `200` only when the service can actually work (Redis `PING` within a timeout on both servers; database reachable for the API), otherwise `503`. Used by Docker healthchecks, PM2 and orchestrators.  
+
+```json
+{ "status": "ready", "checks": { "redis": "ok" } }
+```
+**Authorization:** None  
+
+---
+
+#### 7.1.3 Metrics  
+**Endpoint:** `GET /metrics` (API)  
+**Description:** Prometheus text format — request counts/latency, WebSocket connections and rejections, outbox publish/failure counters and gauges.  
+**Authorization:** None (bind/firewall it, or put it behind your scraper's network policy)  
 
 ---
 
@@ -1536,13 +1559,35 @@ GET /posts?offset=0&limit=20&state=Odisha
 
 ### 7.21 WebSocket Server  
 
-A separate WebSocket server (`ws-server.js`, default port `4001`) delivers real-time notifications. Connect with the JWT as a query parameter:  
+A separate WebSocket server (`ws-server.js`, default port `4001`) delivers live events: new reports on the map, comments/votes/confirmations, status changes, notifications, moderation-queue updates and government assignment — without refreshing. The complete contract (event catalogue, channels, all frame types, recovery flow) lives in **[docs/events.md](docs/events.md)**; this section covers connecting and the basics.
 
+**Connect (token, one of):**  
 ```text
-ws://host:4001?token=<JWT_TOKEN>
-```
+ws://host:4001/?token=<JWT>                                  # legacy
+Authorization: Bearer <JWT>                                  # native clients
+Sec-WebSocket-Protocol: fixmyindia.v1, <JWT>                 # browsers (no custom headers)
+```  
+The server validates the JWT, re-reads the user's role/status from the database (never from the token), checks the `Origin` against `CORS_ORIGINS`, and replies with a `connected` frame. Close codes: `4001` no token, `4002` invalid token, `4004` unknown user, `4005` banned/deleted, `4006` disabled, `1001` server shutting down.
 
-The server validates the token, checks user status, and then forwards any Redis message published on channel `user:<userId>` to that user's open sockets. Clients may send `{ "type": "ping" }` and will receive `{ "type": "pong" }`.  
+**Basic frames:**  
+```jsonc
+{ "type": "ping" }                                            → { "type": "pong", "ts": … }
+{ "type": "subscribe", "scope": "district:Kanpur", "reqId": 1 }
+                                                              → { "type": "subscribed", "scope": …, "lastEventId": "…", "reqId": 1 }
+{ "type": "resume", "scope": "district:Kanpur", "lastEventId": "<cursor>", "limit": 50 }
+                                                              → replayed event frames + { "type": "replayed", "count": …, "hasMore": …, "expired": … }
+```  
+Every socket is implicitly subscribed to its own `user:<userId>` channel, so existing clients keep receiving notifications unchanged. All other channels (`district:`, `state:`, `report:`, `conversation:`, `moderation:queue`) must be subscribed to explicitly and are authorised server-side — failures all return the same `denied` error so ids cannot be enumerated.
+
+**Event frame:**  
+```jsonc
+{ "eventId": "…", "type": "report.voted", "version": 1, "occurredAt": "…",
+  "actorId": "…", "entityType": "post", "entityId": "…", "scope": "district:Kanpur",
+  "payload": { … }, "streamId": "1765612345678-0" }           // streamId = resume cursor
+```  
+`notification.created` arrives in the legacy shape (`{ type: "notification", id, title, body, data, sentAt, eventId }`).
+
+**Recovery after a disconnect:** `GET /realtime/snapshot?scopes=…` (state + cursor) → `subscribe` → `resume` from the cursor → dedupe by `eventId`. See [docs/events.md §6](docs/events.md).
 
 ---
 
@@ -1602,6 +1647,40 @@ All posts require:
 - Add/remove roles via `/admin/users/{id}/role`.  
 - Modify user status (`active`, `disabled`, `banned`) via `/admin/users/{id}/status`.  
 - Role changes are logged and require admin privileges.  
+
+### 8.10 Realtime Event Flow (snapshot → subscribe → resume)  
+1. Client fetches `GET /realtime/snapshot?scopes=…` and applies each scope's `state` (the returned `cursor` is captured *before* the state is read, so nothing can fall in between).  
+2. Client opens the WebSocket and sends `subscribe` for the same scopes (each is re-authorised server-side).  
+3. Client sends `resume` per scope with `lastEventId = cursor` and applies the replayed events, deduplicating by `eventId` against the snapshot.  
+4. Live events now arrive as event frames; each carries `streamId`, which becomes the next resume cursor.  
+5. If the server answers `expired: true`, the retained window no longer contains the cursor — repeat from step 1 (re-snapshot) instead of skipping events.  
+
+---
+
+## 9. Local Development, Testing & Deployment  
+
+```bash
+npm install                     # requires --allow-git=all (baileys → libsignal)
+cp .env.example .env            # set JWT_SECRET (openssl rand -hex 32), DATABASE_URL, REDIS_URL
+
+npm run dev                     # API on :4000 (nodemon)
+npm run dev:ws                  # WebSocket server on :4001
+
+npm test                        # unit tests — no database required
+npm run test:integration        # end-to-end tests — needs local Postgres + Redis
+npm run bench                   # outbox drain + WS fan-out benchmark
+```
+
+Deployment options (never run migrations from multiple replicas — the compose stack uses a dedicated one-shot `migrate` service):
+
+```bash
+docker compose up -d --build                    # postgres, redis, mosquitto, migrate, api, ws
+docker compose --profile worker up -d           # dedicated outbox worker
+pm2 start ecosystem.config.cjs --env production # api + ws + worker under PM2
+```
+
+See [docs/events.md](docs/events.md) for the realtime architecture, event
+catalogue and operational metrics.
 
 ---
 
