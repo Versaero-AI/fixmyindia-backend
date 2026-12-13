@@ -14,6 +14,7 @@ const metrics = require('./lib/metrics');
 const { ping: redisPing, quit: quitRedis } = require('./lib/redis');
 const prisma = require('./config/prisma');
 const { sensitiveLimiter, authLimiter, otpRequestLimiter } = require('./middleware/rateLimit');
+const { startOutboxWorker } = require('./workers/outbox.worker');
 
 const authRoutes = require('./modules/auth/auth.routes');
 const postRoutes = require('./modules/posts/post.routes');
@@ -154,6 +155,15 @@ whatsapp.init().catch((err) => {
   log.error({ mod: 'whatsapp' }, 'WhatsApp init error:', err);
 });
 
+// Outbox publisher. Runs inside every API replica — rows are claimed with
+// FOR UPDATE SKIP LOCKED so replicas never collide. Set OUTBOX_WORKER=false
+// when running a dedicated worker process (npm run start:worker).
+const outboxEnabled = process.env.OUTBOX_WORKER !== 'false';
+const outboxWorker = outboxEnabled
+  ? startOutboxWorker({ intervalMs: Number(process.env.OUTBOX_POLL_MS) || 250 })
+  : null;
+if (outboxWorker) log.info({ mod: 'outbox' }, 'in-process outbox worker started');
+
 const PORT = process.env.PORT || 4000;
 const server = app.listen(PORT, () => {
   log.info({ mod: 'http' }, `FixMyIndia API running on port ${PORT} (env: ${process.env.NODE_ENV || 'development'})`);
@@ -174,6 +184,7 @@ async function shutdown(signal) {
   server.close(async () => {
     log.info({ mod: 'http' }, 'http server closed');
     try {
+      if (outboxWorker) await outboxWorker.stop();
       await quitRedis();
       await prisma.$disconnect();
       log.info({ mod: 'http' }, 'graceful shutdown complete');

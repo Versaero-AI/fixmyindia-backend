@@ -25,6 +25,7 @@ model User {
   kyc               UserKyc?
   posts             Post[]
   votes             PostVote[]
+  confirms          PostConfirm[]
   comments          Comment[]
   reports           Report[]           @relation("UserReports")
   moderationActions ModerationAction[] @relation("ModeratorActions")
@@ -133,6 +134,7 @@ model Post {
   updatedAt     DateTime   @updatedAt
 
   votes         PostVote[]
+  confirms      PostConfirm[]
   comments      Comment[]
 }
 
@@ -148,6 +150,19 @@ model PostVote {
   createdAt DateTime @default(now())
 
   @@unique([postId, userId])
+}
+
+// Citizen confirmation ("I have seen this too") — distinct from an upvote.
+model PostConfirm {
+  id        String   @id @default(uuid())
+  postId    String
+  userId    String
+  post      Post     @relation(fields: [postId], references: [id])
+  user      User     @relation(fields: [userId], references: [id])
+  createdAt DateTime @default(now())
+
+  @@unique([postId, userId])
+  @@index([userId])
 }
 
 model Comment {
@@ -404,6 +419,36 @@ model ConversationMute {
 
   @@unique([conversationId, userId])
   @@index([userId])
+}
+
+// ---------------------------------------------------------------------------
+// Transactional outbox
+// A domain mutation and its event row are committed together by the writer;
+// a worker (src/workers/outbox.worker.js) later publishes them to Redis and
+// marks them published. Redis being down never loses an event.
+// ---------------------------------------------------------------------------
+model OutboxEvent {
+  id            String   @id @default(uuid()) // == envelope eventId (stable for dedupe)
+  type          String
+  version       Int      @default(1)
+  occurredAt    DateTime
+  actorId       String?
+  entityType    String
+  entityId      String
+  scope         String   // primary scope (envelope.scope)
+  scopes        String[] // every scope this event fans out to
+  payload       Json
+
+  status        String   @default("pending") // pending | published | failed
+  attempts      Int      @default(0)
+  lastError     String?
+  nextAttemptAt DateTime @default(now())
+  publishedAt   DateTime?
+  createdAt     DateTime @default(now())
+
+  @@index([status, nextAttemptAt])
+  @@index([entityType, entityId])
+  @@index([createdAt])
 }
 
 
