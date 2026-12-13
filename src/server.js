@@ -13,7 +13,7 @@ const log = require('./lib/logger');
 const metrics = require('./lib/metrics');
 const { ping: redisPing, quit: quitRedis } = require('./lib/redis');
 const prisma = require('./config/prisma');
-const { sensitiveLimiter, authLimiter, otpRequestLimiter } = require('./middleware/rateLimit');
+const { sensitiveLimiter, authLimiter, otpRequestLimiter, snapshotLimiter } = require('./middleware/rateLimit');
 const { startOutboxWorker } = require('./workers/outbox.worker');
 
 const authRoutes = require('./modules/auth/auth.routes');
@@ -29,6 +29,7 @@ const adminRoutes = require('./modules/admin/admin.routes');
 const supportRoutes = require('./modules/support/support.routes');
 const govtRoutes = require('./modules/govt/govt.routes');
 const notificationRoutes = require('./modules/notifications/notification.routes');
+const realtimeRoutes = require('./modules/realtime/realtime.routes');
 const whatsapp = require('./services/whatsapp');
 const whatsappRoutes = require('./modules/whatsapp/whatsapp.routes');
 const deviceRoutes = require('./modules/devices/device.routes');
@@ -128,6 +129,9 @@ app.use('/admin', sensitiveLimiter, adminRoutes);
 app.use('/notifications', notificationRoutes);
 app.use('/whatsapp', whatsappRoutes);
 app.use('/devices', deviceRoutes);
+
+// Realtime snapshot / resync (same authorization as WS subscriptions)
+app.use('/realtime', snapshotLimiter, realtimeRoutes);
 
 // 404 — JSON, not HTML
 app.use((req, res) => {

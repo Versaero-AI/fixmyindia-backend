@@ -29,4 +29,14 @@ const otpRequestLimiter = rateLimit({
   message: { error: 'Too many OTP requests, please wait a few minutes.' }
 });
 
-module.exports = { sensitiveLimiter, authLimiter, otpRequestLimiter };
+// Realtime snapshot/resync — legitimately called on every app foreground or
+// reconnect, so it needs headroom while still capping abuse per IP.
+const snapshotLimiter = rateLimit({
+  windowMs: 5 * 60 * 1000, // 5 minutes
+  limit: 120,
+  standardHeaders: 'draft-7',
+  legacyHeaders: false,
+  message: { error: 'Too many snapshot requests, please try again later.' }
+});
+
+module.exports = { sensitiveLimiter, authLimiter, otpRequestLimiter, snapshotLimiter };
