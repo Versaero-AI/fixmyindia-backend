@@ -1,0 +1,108 @@
+# CI — Phase 1 security regression suite.
+#
+# Runs the unit tests AND the integration suite against an isolated
+# PostgreSQL service container. The integration tests require an explicit
+# TEST_DATABASE_URL: without it the suite hard-fails (it can never silently
+# skip), and the safety guard refuses any target that is not a loopback
+# database whose name contains "test" and differs from DATABASE_URL — so this
+# workflow can never touch production infrastructure.
+name: CI
+
+on:
+  push:
+    branches:
+      - feat/gap-closure-production-readiness
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  test:
+    name: Unit + integration tests (isolated PostgreSQL)
+    runs-on: ubuntu-latest
+
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          # Name must contain "test" for the safety guard to accept it.
+          POSTGRES_DB: fixmyindia_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+    env:
+      NODE_ENV: test
+      # Placeholder only: the integration suite redirects every connection to
+      # TEST_DATABASE_URL (and refuses if the two were ever the same URL).
+      DATABASE_URL: postgresql://postgres:postgres@localhost:5432/fixmyindia_ci
+      TEST_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/fixmyindia_test
+      REDIS_URL: redis://localhost:6379
+      # Safe, non-production test secrets (>= 32 chars). Override via repo
+      # secrets if desired — never real production values.
+      JWT_SECRET: ${{ secrets.JWT_SECRET || 'ci-only-jwt-secret-0123456789abcdef0123456789abcdef' }}
+      KYC_DOC_HMAC_KEY: ${{ secrets.KYC_DOC_HMAC_KEY || 'ci-only-kyc-doc-hmac-key-0123456789abcdef01234' }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Install dependencies (lockfile)
+        run: npm ci
+
+      - name: Generate Prisma client
+        run: npx prisma generate
+
+      - name: Validate Prisma schema
+        run: npx prisma validate
+
+      - name: Apply migrations to the isolated CI test database
+        run: npx prisma migrate deploy
+        env:
+          DATABASE_URL: ${{ env.TEST_DATABASE_URL }}
+
+      - name: Prisma migration status (CI test database)
+        run: npx prisma migrate status
+        env:
+          DATABASE_URL: ${{ env.TEST_DATABASE_URL }}
+
+      - name: Run unit + integration tests
+        # TEST_DATABASE_URL is set above, so the integration suite executes;
+        # a missing/unsafe configuration would fail this step instead of
+        # silently skipping tests. pipefail keeps a failing `npm test`
+        # failing the step even though output is teed for the next check.
+        shell: bash
+        run: |
+          set -o pipefail
+          npm test 2>&1 | tee test-output.log
+
+      - name: Ensure the integration suite actually executed (no skips)
+        run: |
+          if grep -q "integration tests SKIPPED" test-output.log; then
+            echo "::error::Integration suite was skipped in CI — configuration is incomplete"
+            exit 1
+          fi
+          if ! grep -q "review1: Aadhaar happy path" test-output.log; then
+            echo "::error::Integration tests did not execute"
+            exit 1
+          fi

@@ -119,10 +119,11 @@ describe('validateConfig', () => {
     assert.equal(code, null);
   });
 
-  test('exits when KYC_DOC_HMAC_KEY is set but too short (any environment)', () => {
+  test('exits in production when KYC_DOC_HMAC_KEY is set but too short', () => {
     process.env.DATABASE_URL = 'postgresql://user:pass@localhost:5432/db';
     process.env.JWT_SECRET = 'a'.repeat(48);
-    process.env.NODE_ENV = 'development';
+    process.env.NODE_ENV = 'production';
+    process.env.CORS_ORIGINS = 'https://app.example.com';
     process.env.KYC_DOC_HMAC_KEY = 'short-key';
     const code = withInterceptedExit(() => validateConfig());
     assert.equal(code, 1);

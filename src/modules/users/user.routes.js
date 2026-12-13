@@ -4,7 +4,7 @@ const router = express.Router();
 const prisma = require('../../config/prisma');
 const { authRequired, optionalAuth } = require('../../middleware/auth');
 const { sensitiveLimiter } = require('../../middleware/rateLimit');
-const { hashDoc, docHashLookupCandidates, normalizeDocNumber } = require('../../lib/docHash');
+const { hashDoc, docHashLookupCandidates, normalizeDocNumber, validateDocNumber } = require('../../lib/docHash');
 const { validateUpload } = require('../../lib/fileType');
 
 const axios = require('axios');
@@ -366,22 +366,16 @@ router.post(
       });
     }
 
-    // Normalize the document identifier once, per document type — used for
-    // format validation, hashing and duplicate lookup (consistent forms).
-    const normalizedDocNumber = normalizeDocNumber(docType, docNumber);
-    if (!normalizedDocNumber) {
-      return res.status(400).json({ error: 'docNumber is required' });
+    // Validate + normalize the document identifier once, per document type,
+    // BEFORE hashing, duplicate lookup or any provider call: empty /
+    // whitespace-only input and malformed Aadhaar numbers are rejected with
+    // 400 here (see lib/docHash.validateDocNumber). The error text never
+    // echoes the submitted number.
+    const check = validateDocNumber(docType, docNumber);
+    if (!check.ok) {
+      return res.status(400).json({ error: check.error });
     }
-
-    // Aadhaar: validate the supplied number format BEFORE contacting the
-    // provider. 12 digits, first digit 2-9 (UIDAI rule); spaces/dashes typed
-    // by the user are allowed because normalization strips them.
-    if (docType === 'aadhaar' && !/^[2-9]\d{11}$/.test(normalizedDocNumber)) {
-      return res.status(400).json({
-        error:
-          'Invalid Aadhaar number. Enter the 12-digit number (spaces or dashes allowed).',
-      });
-    }
+    const normalizedDocNumber = check.normalized;
 
     // Content validation: declared MIME + extension + actual bytes (magic
     // numbers) must agree — the client-provided mimetype alone is never

@@ -33,8 +33,8 @@ require.cache[prismaPath] = stubModule;
 const { authRequired, authAllowDisabled, optionalAuth } = require('../src/middleware/auth');
 const { resolveGovtScope, isPostInJurisdiction, cleanPlace, normalizePlace } = require('../src/lib/jurisdiction');
 const { validateUpload, sniffMime } = require('../src/lib/fileType');
-const { hashDoc, legacyHashDoc, legacyHashCandidates, docHashLookupCandidates, normalizeDocNumber, isCurrentHash } = require('../src/lib/docHash');
-const { assertSafeTestDatabase } = require('./helpers/testDbGuard');
+const { hashDoc, legacyHashDoc, legacyHashCandidates, docHashLookupCandidates, normalizeDocNumber, validateDocNumber, isCurrentHash } = require('../src/lib/docHash');
+const { assertSafeTestDatabase, prepareIntegrationDatabase } = require('./helpers/testDbGuard');
 
 // ---------------------------------------------------------------------------
 // helpers
@@ -485,6 +485,79 @@ describe('assertSafeTestDatabase (review 3)', () => {
       /does not name a database/
     );
   });
+
+  test('REFUSES production-looking database names', () => {
+    for (const name of ['fixmyindia_prod', 'fixmyindia_production', 'prod', 'production', 'myapp_live']) {
+      assert.throws(
+        () => assertSafeTestDatabase(opts({ testUrl: `postgresql://u:p@localhost:5432/${name}` })),
+        /unrecognized database/,
+        `"${name}" must be refused`
+      );
+    }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Review 3 — run-vs-skip contract (violations throw; only an unreachable
+// correctly-configured test database may skip)
+// ---------------------------------------------------------------------------
+describe('prepareIntegrationDatabase (review 3)', () => {
+  const OK_URL = 'postgresql://fixmy:fixmy@localhost:5432/fixmyindia_test';
+  const base = (over = {}) => ({
+    testUrl: OK_URL,
+    devUrl: 'postgresql://fixmy:fixmy@localhost:5432/fixmyindia',
+    nodeEnv: 'test',
+    reachable: true,
+    ...over
+  });
+
+  test('missing TEST_DATABASE_URL is a HARD FAILURE, never a skip', () => {
+    assert.throws(
+      () => prepareIntegrationDatabase(base({ testUrl: undefined, reachable: false })),
+      /TEST_DATABASE_URL is not set/
+    );
+    assert.throws(
+      () => prepareIntegrationDatabase(base({ testUrl: '   ', reachable: false })),
+      /TEST_DATABASE_URL is not set/
+    );
+  });
+
+  test('an unsafe target is a HARD FAILURE even when PostgreSQL is unreachable (never downgraded to a skip)', () => {
+    assert.throws(
+      () => prepareIntegrationDatabase(base({ testUrl: 'postgresql://u:p@localhost:5432/fixmyindia', reachable: false })),
+      /unrecognized database/
+    );
+    assert.throws(
+      () => prepareIntegrationDatabase(base({ nodeEnv: 'production', reachable: false })),
+      /NODE_ENV=production/
+    );
+    assert.throws(
+      () => prepareIntegrationDatabase(base({ testUrl: 'postgresql://u:p@db.example.com:5432/app_test', reachable: false })),
+      /non-loopback/
+    );
+    assert.throws(
+      () => prepareIntegrationDatabase(base({ testUrl: OK_URL, devUrl: OK_URL, reachable: false })),
+      /must differ from DATABASE_URL/
+    );
+  });
+
+  test('valid dedicated test database + reachable PostgreSQL → run', () => {
+    const plan = prepareIntegrationDatabase(base());
+    assert.equal(plan.run, true);
+    assert.equal(plan.skipReason, false);
+    assert.equal(plan.info.database, 'fixmyindia_test');
+    assert.equal(plan.info.host, 'localhost');
+  });
+
+  test('valid configuration + unreachable PostgreSQL → SKIP with a clear reason (the only skip)', () => {
+    const plan = prepareIntegrationDatabase(base({ reachable: false }));
+    assert.equal(plan.run, false, 'must not execute');
+    assert.ok(plan.skipReason, 'skip must carry an explicit reason');
+    assert.ok(plan.skipReason.includes('SKIPPED'));
+    assert.ok(plan.skipReason.includes('fixmyindia_test'), 'reason names the database');
+    assert.ok(plan.skipReason.includes('never executed'), 'reason states nothing ran');
+    assert.ok(plan.skipReason.includes('migrate deploy'), 'reason explains how to fix');
+  });
 });
 
 // ---------------------------------------------------------------------------
@@ -578,6 +651,85 @@ describe('validateUpload (item 7)', () => {
   test('normalizes Content-Type parameters (e.g. "; charset=binary")', () => {
     const r = validateUpload({ mimetype: 'image/png; charset=binary', originalname: 'p.png', buffer: PNG_BYTES });
     assert.equal(r.ok, true);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Review 1 — document-number input validation (runs before hashing/provider)
+// ---------------------------------------------------------------------------
+describe('validateDocNumber (review 1)', () => {
+  test('accepts a valid Aadhaar with spacing/dashes and returns digits-only', () => {
+    const r = validateDocNumber('aadhaar', '2345 6789-0123');
+    assert.equal(r.ok, true);
+    assert.equal(r.normalized, '234567890123');
+    assert.equal(r.error, null);
+    assert.equal(validateDocNumber('aadhaar', '234567890123').ok, true);
+  });
+
+  test('rejects too-short Aadhaar input', () => {
+    const r = validateDocNumber('aadhaar', '1234 5678');
+    assert.equal(r.ok, false);
+    assert.ok(r.error.includes('Invalid Aadhaar number'));
+    assert.equal(validateDocNumber('aadhaar', '123').ok, false);
+  });
+
+  test('rejects non-numeric Aadhaar input', () => {
+    // Entirely non-numeric → nothing left after normalization.
+    const r1 = validateDocNumber('aadhaar', 'abcdefgh');
+    assert.equal(r1.ok, false);
+    assert.equal(r1.error, 'docNumber is required');
+    // Partially numeric residue → fails the 12-digit format rule.
+    const r2 = validateDocNumber('aadhaar', '12ab34cd56ef7890');
+    assert.equal(r2.ok, false);
+    assert.ok(r2.error.includes('Invalid Aadhaar number'));
+  });
+
+  test('rejects empty and whitespace-only input for every doc type', () => {
+    for (const type of ['aadhaar', 'pan', 'dl', 'voter', 'passport']) {
+      for (const raw of ['', '   ', '\t\n ', null, undefined]) {
+        const r = validateDocNumber(type, raw);
+        assert.equal(r.ok, false, `${type}/${JSON.stringify(raw)} must be rejected`);
+        assert.equal(r.error, 'docNumber is required');
+      }
+    }
+  });
+
+  test('enforces the full UIDAI rule: 12 digits, first digit 2-9', () => {
+    assert.equal(validateDocNumber('aadhaar', '012345678901').ok, false); // leading 0
+    assert.equal(validateDocNumber('aadhaar', '123456789012').ok, false); // leading 1
+    assert.equal(validateDocNumber('aadhaar', '2345678901234').ok, false); // 13 digits
+    assert.equal(validateDocNumber('aadhaar', '234567890123').ok, true); // valid
+  });
+
+  test('accepts other doc types per their supported formats', () => {
+    assert.equal(validateDocNumber('pan', ' abcde1234f ').ok, true);
+    assert.equal(validateDocNumber('pan', 'ABCDE1234F').normalized, 'ABCDE1234F');
+    assert.equal(validateDocNumber('dl', 'mh12 2020 0012345').ok, true);
+    assert.equal(validateDocNumber('voter', 'abc1234567').ok, true);
+    assert.equal(validateDocNumber('passport', 'M1234567').ok, true);
+  });
+
+  test('rejection messages never echo the submitted identifier', () => {
+    const bad = '9998887776665'; // 13 digits → invalid, distinctive value
+    const r = validateDocNumber('aadhaar', bad);
+    assert.equal(r.ok, false);
+    assert.equal(r.error.includes(bad), false, 'error must not contain the number');
+    assert.equal(r.error.includes('9998887776665'), false);
+    const blank = validateDocNumber('pan', '   ');
+    assert.equal(blank.ok, false);
+    assert.equal(blank.error.includes('   '), false);
+  });
+
+  test('invalid inputs are rejected BEFORE hashing (cannot bypass duplicate checks)', () => {
+    // The route 400s on these before hashDoc/docHashLookupCandidates run, so
+    // no hash — and therefore no duplicate-check slot — is ever produced for
+    // an invalid identifier.
+    assert.equal(validateDocNumber('pan', '').ok, false);
+    assert.equal(validateDocNumber('pan', '   ').ok, false);
+    assert.equal(validateDocNumber('aadhaar', 'not-a-number').ok, false);
+    // …while a messy-but-valid duplicate still normalizes to the same
+    // identity the duplicate lookup matches (integration: review2 409).
+    assert.equal(validateDocNumber('pan', ' abcde 1234f ').normalized, 'ABCDE1234F');
   });
 });
 

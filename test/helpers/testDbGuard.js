@@ -69,4 +69,36 @@ function assertSafeTestDatabase({ testUrl, devUrl, nodeEnv } = {}) {
   return { database, host: url.hostname };
 }
 
-module.exports = { assertSafeTestDatabase, LOOPBACK_HOSTS, normalizeUrl };
+// Decide run-vs-skip for the integration suite AFTER the safety guard.
+//
+// Contract (review finding 3, requirements 9 + 10):
+//   - Any safety violation — missing TEST_DATABASE_URL, production NODE_ENV,
+//     unrecognized/production-looking database name, non-loopback host,
+//     TEST_DATABASE_URL == DATABASE_URL, bad protocol — THROWS. A guard
+//     failure is a hard failure, NEVER a silent or reported "skip".
+//   - The ONLY skip case: the target passed every safety check but
+//     PostgreSQL is unreachable there. Then run=false with a clear reason;
+//     the suite must not fall back to any other database.
+function prepareIntegrationDatabase({ testUrl, reachable, devUrl, nodeEnv } = {}) {
+  // Throws on any safety violation — must happen before reachability is
+  // even considered, so an unsafe target can never be downgraded to a skip.
+  const info = assertSafeTestDatabase({ testUrl, devUrl, nodeEnv });
+
+  if (!reachable) {
+    return {
+      run: false,
+      info,
+      skipReason:
+        `PostgreSQL is unavailable at the configured TEST_DATABASE_URL ` +
+        `(database "${info.database}", host ${info.host}) — integration tests SKIPPED ` +
+        '(never executed, and never redirected to another database).\n' +
+        'Start PostgreSQL and prepare the test database:\n' +
+        '  createdb fixmyindia_test\n' +
+        '  DATABASE_URL=<TEST_DATABASE_URL> npx prisma migrate deploy'
+    };
+  }
+
+  return { run: true, info, skipReason: false };
+}
+
+module.exports = { assertSafeTestDatabase, prepareIntegrationDatabase, LOOPBACK_HOSTS, normalizeUrl };

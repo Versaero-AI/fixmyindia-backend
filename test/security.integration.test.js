@@ -2,13 +2,16 @@
 // tests. Spawns the real API server (src/server.js) against an ISOLATED
 // PostgreSQL test database, mints real JWTs and exercises every fix over HTTP.
 //
-// Database safety (review finding 3): the suite only runs when
-// TEST_DATABASE_URL is explicitly configured, and the safety guard refuses
-// (throws, never silently proceeds) any target that is not a recognizable
-// loopback test database distinct from DATABASE_URL. Fixtures are tracked by
-// id and cleanup only ever deletes what this run created.
-//
-// Without TEST_DATABASE_URL the whole file is skipped (npm test stays green).
+// Database safety (review finding 3):
+//   - The suite REQUIRES an explicit TEST_DATABASE_URL. Missing or unsafe
+//     targets (production NODE_ENV, non-"test" database name, production-
+//     looking names, non-loopback host, TEST_DATABASE_URL == DATABASE_URL,
+//     bad protocol) are a HARD FAILURE at load — a safety violation is never
+//     reported as a "skip" and never falls back to DATABASE_URL.
+//   - The ONLY skip case: a correctly configured test database where
+//     PostgreSQL is unreachable (clear reason printed, nothing executed).
+//   - Fixtures are tracked by id and cleanup only ever deletes what this
+//     run created; current_database() is asserted before touching data.
 const { test, before, after } = require('node:test');
 const assert = require('node:assert/strict');
 const { spawn, spawnSync } = require('child_process');
@@ -19,7 +22,7 @@ const crypto = require('crypto');
 const jwt = require('jsonwebtoken');
 require('dotenv').config();
 
-const { assertSafeTestDatabase } = require('./helpers/testDbGuard');
+const { assertSafeTestDatabase, prepareIntegrationDatabase } = require('./helpers/testDbGuard');
 const { hashDoc } = require('../src/lib/docHash');
 
 const REPO_ROOT = path.join(__dirname, '..');
@@ -29,27 +32,27 @@ const JWT_SECRET = process.env.JWT_SECRET;
 const UPLOADS_DIR = path.join(REPO_ROOT, 'uploads');
 
 // ---------------------------------------------------------------------------
-// Safety guard (runs at load): refuse unsafe database targets outright.
+// Safety guard (runs at load): REFUSE missing/unsafe targets outright.
 // ---------------------------------------------------------------------------
 const TEST_DATABASE_URL = process.env.TEST_DATABASE_URL;
-let testDbInfo = null;
 
-if (TEST_DATABASE_URL) {
-  try {
-    testDbInfo = assertSafeTestDatabase({ testUrl: TEST_DATABASE_URL });
-  } catch (err) {
-    // Refusal — never fall through to executing against an unsafe target.
-    throw new Error(`Integration test safety guard refused execution: ${err.message}`);
-  }
-  // Redirect every DB touch in this process (probe, fixtures, cleanup) and
-  // the spawned API server to the isolated test database.
-  process.env.DATABASE_URL = TEST_DATABASE_URL;
+let testDbInfo;
+try {
+  // Throws with a clear explanation when TEST_DATABASE_URL is missing or is
+  // not a recognizable dedicated loopback test database distinct from
+  // DATABASE_URL (see test/helpers/testDbGuard.js).
+  testDbInfo = assertSafeTestDatabase({ testUrl: TEST_DATABASE_URL });
+} catch (err) {
+  throw new Error(
+    'Integration test safety guard refused execution — fix the configuration (see README §2.1):\n' +
+    err.message
+  );
 }
 
 // ---------------------------------------------------------------------------
-// Database probe (synchronous, at load time) — decides skip vs run.
+// Database probe — runs ONLY against the already-validated target.
 // ---------------------------------------------------------------------------
-function probeDb() {
+function probeDb(testUrl) {
   const script =
     "require('dotenv').config();" +
     "const p=require('./src/config/prisma');" +
@@ -57,29 +60,26 @@ function probeDb() {
   const r = spawnSync(process.execPath, ['-e', script], {
     cwd: REPO_ROOT,
     timeout: 20000,
-    env: process.env
+    // Explicit target: dotenv must not be able to substitute DATABASE_URL.
+    env: { ...process.env, DATABASE_URL: testUrl }
   });
   return r.status === 0;
 }
 
-let dbOk = false;
-if (TEST_DATABASE_URL) {
-  dbOk = probeDb();
-  if (!dbOk) {
-    // Configured but unreachable: fail loudly with instructions instead of
-    // pretending the integration tests passed.
-    throw new Error(
-      `TEST_DATABASE_URL is set but the test database is unreachable: ${TEST_DATABASE_URL}\n` +
-      'Create and migrate it first, e.g.:\n' +
-      '  createdb fixmyindia_test\n' +
-      '  DATABASE_URL=<TEST_DATABASE_URL> npx prisma migrate deploy'
-    );
-  }
+// The only skip case: valid safety checks, PostgreSQL unreachable there.
+const plan = prepareIntegrationDatabase({
+  testUrl: TEST_DATABASE_URL,
+  reachable: probeDb(TEST_DATABASE_URL)
+});
+
+const dbOk = plan.run;
+if (dbOk) {
+  // Redirect every DB touch in this process (fixtures, cleanup) and — below —
+  // the spawned API server to the isolated test database.
+  process.env.DATABASE_URL = TEST_DATABASE_URL;
 }
 
-const SKIP = dbOk
-  ? false
-  : 'TEST_DATABASE_URL not set — integration tests skipped (explicit test database required)';
+const SKIP = dbOk ? false : plan.skipReason;
 
 const prisma = dbOk ? require('../src/config/prisma') : null;
 
@@ -841,13 +841,16 @@ test('review1: malformed Aadhaar numbers are rejected 400 before contacting the 
   });
   assert.equal(short.status, 400);
   assert.ok(short.body.error.includes('Invalid Aadhaar number'));
+  // The rejection text must never echo the submitted number.
+  assert.equal(short.body.error.includes('1234'), false);
 
-  // First digit 0 violates the UIDAI 2-9 rule.
-  const badFirst = await kyc(mintToken(U.kycG), {
+  // Whitespace-only input normalizes to empty → 400 before the provider.
+  const blank = await kyc(mintToken(U.kycG), {
     docType: 'aadhaar',
-    docNumber: '012345678901'
+    docNumber: '   '
   });
-  assert.equal(badFirst.status, 400);
+  assert.equal(blank.status, 400);
+  assert.equal(blank.body.error, 'docNumber is required');
 
   // No provider call, no KYC row created by the rejected attempts.
   const row = await prisma.userKyc.findUnique({ where: { userId: U.kycG.id } });
@@ -871,9 +874,28 @@ test('review1: Aadhaar fails closed with missing_ocr_fields when the last-four c
   created.kycs.push(row.id);
 });
 
+test('review1: Aadhaar fails closed when the OCR number is missing entirely', { skip: SKIP }, async () => {
+  // No QR last-four and no document_fields.uid → nothing to compare.
+  nextOcrResponse = OCR_AADHAAR();
+  const r = await kyc(mintToken(U.kycF), {
+    docType: 'aadhaar',
+    docNumber: '5678 9012 3456'
+  });
+  assert.equal(r.status, 200);
+  assert.equal(r.body.status, 'rejected');
+  assert.equal(r.body.rejectionReason, 'missing_ocr_fields');
+
+  const row = await prisma.userKyc.findUnique({ where: { userId: U.kycF.id } });
+  assert.equal(row.status, 'rejected');
+  assert.notEqual(row.status, 'verified', 'missing OCR number must never verify');
+  created.kycs.push(row.id);
+});
+
 test('review1: Aadhaar last-four mismatch rejects with aadhaar_number_mismatch', { skip: SKIP }, async () => {
-  // Supplied number ends 0123, OCR says 9999.
-  nextOcrResponse = OCR_AADHAAR('9999');
+  // Supplied number ends 0123. The OCR side supplies the number via the
+  // document_fields.uid representation (provider fallback when
+  // qr.aadhaar_last_four_digit is absent) → last four 9999 → mismatch.
+  nextOcrResponse = OCR_AADHAAR(undefined, '234567899999');
   const r = await kyc(mintToken(U.kycB), {
     docType: 'aadhaar',
     docNumber: '2345 6789 0123'
@@ -881,6 +903,9 @@ test('review1: Aadhaar last-four mismatch rejects with aadhaar_number_mismatch',
   assert.equal(r.status, 200);
   assert.equal(r.body.status, 'rejected');
   assert.equal(r.body.rejectionReason, 'aadhaar_number_mismatch');
+  // Masking: the full OCR number must never be echoed back.
+  assert.equal(JSON.stringify(r.body).includes('234567899999'), false);
+  assert.equal(r.body.maskedDocNumber, 'XXXX XXXX 9999');
 
   const row = await prisma.userKyc.findUnique({ where: { userId: U.kycB.id } });
   assert.equal(row.status, 'rejected');
@@ -888,8 +913,9 @@ test('review1: Aadhaar last-four mismatch rejects with aadhaar_number_mismatch',
 });
 
 test('review1: Aadhaar happy path verifies when the (normalized) last-four matches', { skip: SKIP }, async () => {
-  // Spaced input normalizes to digits-only: last four 1234. Distinct from
-  // the numbers used by the rejected attempts above so the duplicate check
+  // Spaced input normalizes to digits-only: last four 1234 (supplied by the
+  // masked qr.aadhaar_last_four_digit representation). Distinct from the
+  // numbers used by the rejected attempts above so the duplicate check
   // (which is status-agnostic) does not fire.
   nextOcrResponse = OCR_AADHAAR('1234');
   const r = await kyc(mintToken(U.kycG), {
@@ -899,6 +925,9 @@ test('review1: Aadhaar happy path verifies when the (normalized) last-four match
   assert.equal(r.status, 200);
   assert.equal(r.body.status, 'verified');
   assert.equal(r.body.rejectionReason, null);
+  assert.equal(r.body.aadhaarLast4, '1234');
+  // The complete Aadhaar number must never appear in an API response.
+  assert.equal(JSON.stringify(r.body).includes('345678901234'), false);
 
   const row = await prisma.userKyc.findUnique({ where: { userId: U.kycG.id } });
   assert.ok(row, 'KYC row must exist');

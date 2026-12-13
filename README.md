@@ -24,10 +24,17 @@ All API endpoints are relative to the base URL.
 ### 2.1 Running the Tests  
 
 ```bash
-npm test   # node --test test/ — unit + integration
+# Unit tests only (no database required):
+npm run test:unit
+
+# Full suite — unit + integration. REQUIRES an explicit test database:
+TEST_DATABASE_URL=postgresql://fixmy:fixmy@localhost:5432/fixmyindia_test npm test
+
+# Integration suite alone (same requirement):
+TEST_DATABASE_URL=postgresql://fixmy:fixmy@localhost:5432/fixmyindia_test npm run test:integration
 ```
 
-**Unit tests** (`test/*.unit.test.js`, `test/config.test.js`) always run and need no database.
+**Unit tests** (`test/authz.test.js`, `test/config.test.js`, `test/metrics.test.js`, `test/otp.test.js`, `test/security.unit.test.js`) need no database.
 
 **Integration tests** (`test/security.integration.test.js`) spawn the real API server and exercise the security fixes over HTTP. They require an **explicitly configured, isolated test database**:
 
@@ -37,14 +44,14 @@ DATABASE_URL=postgresql://fixmy:fixmy@localhost:5432/fixmyindia_test npx prisma 
 TEST_DATABASE_URL=postgresql://fixmy:fixmy@localhost:5432/fixmyindia_test npm test
 ```
 
-- **Without `TEST_DATABASE_URL`** the integration tests are *skipped* (reported as skipped) — unit tests still run.
-- **With `TEST_DATABASE_URL` set**, a safety guard (`test/helpers/testDbGuard.js`) *refuses execution with an error* — never a silent pass — unless the target is a recognizable test database:
-  - valid `postgresql://` URL naming a database whose name contains **`test`**,
-  - **loopback host only** (`localhost` / `127.0.0.1` / `::1`),
-  - **different from `DATABASE_URL`** (so fixtures can never touch the dev/production database),
-  - `NODE_ENV` not `production`.
-- If `TEST_DATABASE_URL` is set but unreachable, the suite fails with create/migrate instructions instead of pretending to pass.
-- Fixtures are tracked by id and cleanup deletes only what the run created; the suite also asserts `current_database()` matches the configured test database before touching any data.
+The safety guard (`test/helpers/testDbGuard.js`) enforces, at load time:
+
+- **Missing `TEST_DATABASE_URL` → hard failure** (the suite refuses to run; it never falls back to `DATABASE_URL` and never reports a guard failure as a "skip").
+- **Unsafe target → hard failure** with a clear explanation: `NODE_ENV=production`, a database name not containing `test` (this covers production-looking names such as `fixmyindia_prod`), a non-loopback host, `TEST_DATABASE_URL` equal to `DATABASE_URL`, or a non-PostgreSQL protocol.
+- **Valid configuration but PostgreSQL unreachable → skipped** with a clear reason (the only skip case; nothing executes and no other database is used).
+- Before touching any data the suite asserts `current_database()` equals the configured test database; fixtures are tracked by id and cleanup deletes only what the run created.
+
+**Continuous integration:** `.github/workflows/ci.yml` runs the full suite (unit **and** integration — never skipped) against an ephemeral PostgreSQL service container with `NODE_ENV=test`, a dedicated `TEST_DATABASE_URL` and non-production test secrets. It never connects to production infrastructure.
 
 ---
 
@@ -404,6 +411,7 @@ GET /users/check-username?username=shakti_01
 **Fail-closed OCR:** verification never succeeds with missing identity fields — if the provider omits the name, or the document number (Aadhaar: last 4 digits), the KYC is rejected with `missing_ocr_fields` instead of being silently verified.  
 **Document normalization:** every document identifier is normalized per type **before** hashing and duplicate lookup — `pan` is case-insensitive (separators dropped: `" abcde 1234f "` ≡ `"ABCDE1234F"`), `aadhaar` is digits-only (`"1234 5678 9012"` ≡ `"123456789012"`), `dl`/`voter`/`passport` are uppercased with whitespace removed (other separators such as DL hyphens are preserved). Case and formatting variations of the same document therefore hash identically and match each other as duplicates.  
 **Duplicate documents:** the **normalized** document number is stored as a **keyed HMAC-SHA256** (`hmac-sha256:` prefix, key = `KYC_DOC_HMAC_KEY` — never an unsalted hash). Submitting a document already linked to another account returns **409** (legacy unsalted-SHA256 rows are still matched via raw/normalized/lowercased candidates, so identity matching survives the migration).  
+**Legacy-hash compatibility limitation (unavoidable):** legacy rows store an unsalted SHA-256 of the *original* raw input, which was never persisted. Duplicate lookup therefore tries the new submission's raw (trimmed), normalized and lowercased forms — a legacy row is matched only when the resubmission reproduces one of those forms of the original input (exact resubmission, or the original happened to be normalized/lowercase). A historical mixed-case/oddly-spaced variant (e.g. `"Abcde 1234F"`) resubmitted as a *different* variant will not match that legacy row; complete legacy compatibility cannot be claimed without the original representation. New rows are unaffected (current-key HMAC always matches).  
 **HMAC key management (production):** `KYC_DOC_HMAC_KEY` (≥ 32 chars, generate with `openssl rand -hex 32`) is **required in production** — boot fails without it, and hashing throws rather than silently deriving a replacement key after a key change (a derived fallback would mint hashes that can never match previously stored rows). **Persist the key in your secret store**: losing it breaks duplicate-document matching. **Rotation:** set the outgoing key as `KYC_DOC_HMAC_KEY_PREVIOUS` (≥ 32 chars) alongside the new `KYC_DOC_HMAC_KEY` — duplicate lookups check both keys while rotating; new rows always hash with the current key. Remove the previous key once no stored rows depend on it. In non-production only, an unset key is derived from `JWT_SECRET` with domain separation (never the raw JWT secret).  
 **File validation:** the uploaded file must be an allowed type (`image/jpeg|png|webp|gif` or `application/pdf`) whose extension and **actual file bytes** agree with the declared MIME type; anything else returns **415** before the provider is contacted.  
 **Authorization:** User  
@@ -1213,7 +1221,7 @@ GET /posts?offset=0&limit=20&state=Odisha
 - `state` outside the assignment → **403** `Requested state is outside your assigned jurisdiction`
 - `district` outside an assigned district → **403** `Requested district is outside your assigned jurisdiction`
 
-**Normalization:** assignment and comparison use the same normalization — values are trimmed and internal whitespace is collapsed, and comparisons are **case-insensitive** (`?state=ODISHA` ≡ `Odisha`, `?district=%20bhubaneswar%20` ≡ `Bhubaneswar`; query filters are matched case-insensitively against stored post values too). Normalization never widens authorization: a case variant of a state/district **outside** the assignment is still **403**.  
+**Normalization:** assignment and comparison use the same normalization — values are trimmed and internal whitespace is collapsed, and comparisons are **case-insensitive** (`?state=ODISHA` ≡ `Odisha`, `?district=%20bhubaneswar%20` ≡ `Bhubaneswar`; query filters are matched case-insensitively against stored post values too). Normalization never widens authorization: a case variant of a state/district **outside** the assignment is still **403**. This repository contains no canonical geographic dataset, so the strategy is consistent case-insensitive comparison (not canonical-name mapping); display values are stored as typed (trimmed) and never rewritten.  
 `admin` accounts are unrestricted (parameters behave as plain filters, as before).  
 **Authorization:** Govt  
 

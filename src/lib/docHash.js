@@ -25,6 +25,14 @@
 //     looks up the legacy hash candidates (raw as typed, normalized, and
 //     lowercased forms) alongside the HMAC. That keeps cross-account
 //     duplicate matching intact across the migration.
+//     KNOWN LIMITATION (documented, unavoidable): a legacy row matches only
+//     if the NEW submission reproduces one of those three candidate forms of
+//     the ORIGINAL submission. If a user originally typed a mixed-case /
+//     oddly-spaced variant (e.g. "Abcde 1234F") and later resubmits a
+//     different variant ("abcde1234f"), none of the candidates equal the
+//     historical raw form and that legacy row will NOT be matched. The
+//     original representation is unrecoverable (never stored), so full
+//     legacy compatibility cannot be claimed.
 //   - KYC_DOC_HMAC_KEY_PREVIOUS (optional) adds a second HMAC candidate so
 //     a rotated key keeps matching rows written under the old key.
 //
@@ -62,6 +70,37 @@ function normalizeDocNumber(docType, raw) {
     default:
       return value.trim();
   }
+}
+
+// ---------------------------------------------------------------------------
+// Input validation (must run BEFORE hashing or duplicate lookup)
+// ---------------------------------------------------------------------------
+// Returns { ok: true, normalized, error: null } or
+//         { ok: false, normalized, error: '<message>' }.
+// The error messages never echo the submitted number back (no identifier
+// leakage in API responses or logs).
+function validateDocNumber(docType, raw) {
+  const type = String(docType || '').toLowerCase();
+  const normalized = normalizeDocNumber(type, raw);
+
+  if (!normalized) {
+    // Missing, empty or whitespace-only after normalization.
+    return { ok: false, normalized, error: 'docNumber is required' };
+  }
+
+  if (type === 'aadhaar' && !/^[2-9]\d{11}$/.test(normalized)) {
+    // 12 digits, first digit 2-9 (UIDAI rule); spacing/dashes are allowed
+    // because normalization strips them. Anything else — too short, too
+    // long, non-numeric residue, bad leading digit — is rejected here so an
+    // invalid number can never reach hashing or the duplicate check.
+    return {
+      ok: false,
+      normalized,
+      error: 'Invalid Aadhaar number. Enter the 12-digit number (spaces or dashes allowed).'
+    };
+  }
+
+  return { ok: true, normalized, error: null };
 }
 
 // ---------------------------------------------------------------------------
@@ -144,6 +183,7 @@ function isCurrentHash(docHash) {
 
 module.exports = {
   normalizeDocNumber,
+  validateDocNumber,
   hashDoc,
   legacyHashDoc,
   legacyHashCandidates,

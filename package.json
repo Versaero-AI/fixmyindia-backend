@@ -12,6 +12,8 @@
     "start:pm2": "pm2 start ecosystem.config.cjs",
     "stop:pm2": "pm2 stop ecosystem.config.cjs",
     "test": "node --test test/",
+    "test:unit": "node --test test/authz.test.js test/config.test.js test/metrics.test.js test/otp.test.js test/security.unit.test.js",
+    "test:integration": "node --test test/security.integration.test.js",
     "prisma:generate": "prisma generate",
     "prisma:migrate": "prisma migrate dev"
   },
