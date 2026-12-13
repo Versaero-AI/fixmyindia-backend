@@ -4,11 +4,12 @@ const crypto = require('crypto');
 const router = express.Router();
 const prisma = require('../../config/prisma');
 const { authRequired } = require('../../middleware/auth');
+const { sensitiveLimiter } = require('../../middleware/rateLimit');
 
 const axios = require('axios');
 const multer = require('multer');
 const FormData = require('form-data');
-const upload = multer(); // in-memory upload
+const upload = multer({ limits: { fileSize: 10 * 1024 * 1024 } }); // in-memory upload, 10MB max (README §6)
 
 // ---------- Cashfree config ----------
 
@@ -347,6 +348,7 @@ const DOC_TYPE_MAP = {
 router.post(
   '/kyc',
   authRequired,
+  sensitiveLimiter,
   upload.single('file'),
   async (req, res) => {
     const userId = req.user.id;

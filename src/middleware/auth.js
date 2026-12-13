@@ -8,6 +8,18 @@ function extractUserIdFromPayload(payload) {
   return payload.sub || payload.id || null;
 }
 
+// Build the roles array from the DB role (single source of truth).
+// Do NOT trust payload.roles — tokens live 30d and role changes must apply
+// immediately (e.g. an admin demoted mid-session must lose ADMIN at once).
+function rolesFromDbRole(role) {
+  const roles = ['USER'];
+  if (role === 'moderator') roles.push('MODERATOR');
+  if (role === 'support') roles.push('SUPPORT');
+  if (role === 'govt') roles.push('GOVT');
+  if (role === 'admin') roles.push('MODERATOR', 'SUPPORT', 'GOVT', 'ADMIN');
+  return roles;
+}
+
 // ✅ Normal auth: blocks disabled / banned / deleted users
 async function authRequired(req, res, next) {
   const authHeader = req.headers.authorization;
@@ -52,7 +64,7 @@ async function authRequired(req, res, next) {
       id: user.id,
       phone: user.phone,
       role: user.role,
-      roles: Array.isArray(payload.roles) ? payload.roles : []
+      roles: rolesFromDbRole(user.role)
     };
 
     next();
@@ -102,7 +114,7 @@ async function authAllowDisabled(req, res, next) {
       id: user.id,
       phone: user.phone,
       role: user.role,
-      roles: Array.isArray(payload.roles) ? payload.roles : []
+      roles: rolesFromDbRole(user.role)
     };
 
     next();
@@ -112,9 +124,12 @@ async function authAllowDisabled(req, res, next) {
 }
 
 // Role helpers
+// Case-insensitive: callers pass either DB values ('admin') or token-style
+// values ('MODERATOR'); req.user.role always holds the lowercase DB value.
 function requireRole(role) {
+  const wanted = String(role).toLowerCase();
   return (req, res, next) => {
-    if (!req.user || req.user.role !== role) {
+    if (!req.user || String(req.user.role).toLowerCase() !== wanted) {
       return res.status(403).json({ error: 'Forbidden' });
     }
     next();
@@ -122,8 +137,9 @@ function requireRole(role) {
 }
 
 function requireAnyRole(roles = []) {
+  const wanted = roles.map((r) => String(r).toLowerCase());
   return (req, res, next) => {
-    if (!req.user || !roles.includes(req.user.role)) {
+    if (!req.user || !wanted.includes(String(req.user.role).toLowerCase())) {
       return res.status(403).json({ error: 'Forbidden' });
     }
     next();
