@@ -734,6 +734,107 @@ describe('validateDocNumber (review 1)', () => {
 });
 
 // ---------------------------------------------------------------------------
+// Final correction — strict Aadhaar character gate (before normalization)
+// ---------------------------------------------------------------------------
+describe('strict Aadhaar character validation (final correction)', () => {
+  const INVALID = 'Invalid Aadhaar number';
+
+  test('rejects letters inserted into a valid Aadhaar number', () => {
+    // Each input would previously have stripped its letters and passed the
+    // 12-digit check ("2345AB67890123" → "234567890123").
+    const cases = [
+      '2345AB67890123', // letters inside (the reported example)
+      '2345678901AB',   // letters at the end
+      'AB23456789012',  // letters at the front
+      '23a4567890123',  // single embedded letter
+      '12345678901a'    // trailing letter
+    ];
+    for (const raw of cases) {
+      const r = validateDocNumber('aadhaar', raw);
+      assert.equal(r.ok, false, `"${raw}" must be rejected`);
+      assert.ok(r.error.includes(INVALID), `"${raw}" → ${r.error}`);
+      assert.equal(r.error.includes(raw), false, 'error must not echo the input');
+    }
+  });
+
+  test('rejects special characters inserted into a valid Aadhaar number', () => {
+    const cases = [
+      '2345/6789/0123',        // slashes
+      '2345.6789.0123',        // dots
+      '2345_6789_0123',        // underscores
+      '2345 6789 0123#',       // trailing punctuation
+      '2345\t67890123',        // tab (previously stripped as non-digit)
+      '2345\n67890123',        // newline
+      '+234567890123',         // leading plus
+      '2345,6789,0123'         // commas
+    ];
+    for (const raw of cases) {
+      const r = validateDocNumber('aadhaar', raw);
+      assert.equal(r.ok, false, `"${raw}" must be rejected`);
+      assert.ok(r.error.includes(INVALID), `"${raw}" → ${r.error}`);
+    }
+  });
+
+  test('only ordinary spaces and hyphens are accepted as formatting characters', () => {
+    const accepted = [
+      '234567890123',
+      '2345 6789 0123',
+      '2345-6789-0123',
+      '2345 6789-0123',
+      ' 234567890123 '
+    ];
+    for (const raw of accepted) {
+      assert.equal(validateDocNumber('aadhaar', raw).ok, true, `"${raw}" must be accepted`);
+    }
+
+    // Anything else — including Unicode whitespace and stray punctuation —
+    // is not a permitted formatting character.
+    const rejected = [
+      '234567890123\n',
+      '234567890123\u00a0', // non-breaking space (not an ordinary space)
+      '234567890123,',
+      '234567890123/'
+    ];
+    for (const raw of rejected) {
+      assert.equal(validateDocNumber('aadhaar', raw).ok, false, `"${raw}" must be rejected`);
+    }
+  });
+
+  test('valid formatted Aadhaar inputs normalize to the same digits-only value', () => {
+    const forms = ['234567890123', '2345 6789 0123', '2345-6789-0123', '2345 6789-0123'];
+    for (const f of forms) {
+      assert.equal(normalizeDocNumber('aadhaar', f), '234567890123');
+      assert.equal(validateDocNumber('aadhaar', f).normalized, '234567890123');
+      assert.equal(hashDoc('aadhaar', f), hashDoc('aadhaar', '234567890123'));
+    }
+  });
+
+  test('normalization never silently collapses malformed input into a valid identity', () => {
+    // The old /\D/ strip turned these into "234567890123"; now the stray
+    // characters survive normalization (and are rejected by validation
+    // long before hashing or duplicate lookup).
+    assert.equal(normalizeDocNumber('aadhaar', '2345AB67890123'), '2345AB67890123');
+    assert.equal(normalizeDocNumber('aadhaar', '2345/6789/0123'), '2345/6789/0123');
+    assert.notEqual(normalizeDocNumber('aadhaar', '2345AB67890123'), '234567890123');
+    // …and validation refuses them, so they can never reach hashing or the
+    // duplicate-document lookup through the KYC route.
+    assert.equal(validateDocNumber('aadhaar', '2345AB67890123').ok, false);
+    assert.equal(validateDocNumber('aadhaar', '2345/6789/0123').ok, false);
+  });
+
+  test('rejection messages never expose any part of the submitted number', () => {
+    const bad = '2345AB67890123';
+    const r = validateDocNumber('aadhaar', bad);
+    assert.equal(r.ok, false);
+    assert.equal(r.error.includes(bad), false);
+    assert.equal(r.error.includes('2345AB'), false);
+    assert.equal(r.error.includes('67890123'), false);
+    // Constant message — identical for every malformed submission.
+    assert.equal(r.error, validateDocNumber('aadhaar', '9999/0000/1111').error);
+  });
+});
+
+// ---------------------------------------------------------------------------
 // Item 8 — keyed HMAC document hashing + per-type normalization (review 2)
 // ---------------------------------------------------------------------------
 describe('doc hash (item 8)', () => {

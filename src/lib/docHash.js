@@ -11,7 +11,12 @@
 // per document type BEFORE hashing and BEFORE duplicate lookup, so that
 // formatting/case variations of the same document match:
 //   - pan:     case-insensitive, separators dropped → " abcde1234f " ≡ "ABCDE1234F"
-//   - aadhaar: digits-only → "1234 5678-9012" ≡ "123456789012"
+//   - aadhaar: ONLY the permitted formatting characters (ordinary spaces,
+//     hyphens) are removed → "1234 5678-9012" ≡ "123456789012". Any other
+//     character (letters, '/', '.', '_', tab …) is NOT silently stripped —
+//     validateDocNumber() rejects the input first, because deleting stray
+//     characters could collapse malformed input (e.g. "2345AB67890123")
+//     into a valid-looking 12-digit number.
 //   - dl/voter/passport: uppercased, whitespace removed (other separators
 //     such as DL hyphens are preserved — they can be significant)
 //
@@ -60,8 +65,14 @@ function normalizeDocNumber(docType, raw) {
       // PAN is case-insensitive; drop separators/spaces.
       return value.toUpperCase().replace(/[^A-Z0-9]/g, '');
     case 'aadhaar':
-      // Digits only, so any spacing/dashing style collapses to one form.
-      return value.replace(/\D/g, '');
+      // Remove ONLY the permitted formatting characters — ordinary spaces
+      // and hyphens. Unexpected characters are deliberately left in place
+      // (NOT silently deleted): stripping them would let malformed input
+      // such as "2345AB67890123" collapse into a valid 12-digit number.
+      // validateDocNumber() applies the strict character gate before this
+      // function is ever used for hashing or duplicate lookup, so only
+      // digits/spaces/hyphens reach here through the KYC route.
+      return value.replace(/[ \-]/g, '');
     case 'dl':
     case 'voter':
     case 'passport':
@@ -79,25 +90,57 @@ function normalizeDocNumber(docType, raw) {
 //         { ok: false, normalized, error: '<message>' }.
 // The error messages never echo the submitted number back (no identifier
 // leakage in API responses or logs).
+const INVALID_AADHAAR_MSG =
+  'Invalid Aadhaar number. Enter the 12-digit number (spaces or dashes allowed).';
+
 function validateDocNumber(docType, raw) {
   const type = String(docType || '').toLowerCase();
+  // Step 1: safe string conversion (null/undefined become '').
+  const value = String(raw == null ? '' : raw);
+
+  if (type === 'aadhaar') {
+    // STRICT character gate — runs BEFORE any normalization, hashing or
+    // duplicate lookup. An Aadhaar input may contain ONLY digits 0-9,
+    // ordinary spaces (U+0020) and hyphens ('-'). The previous scheme
+    // stripped every non-digit first, so malformed input like
+    // "2345AB67890123" could normalize into a passing 12-digit number.
+    //
+    // Sequence: (1) string, (2) reject any character outside [0-9 space -],
+    // (3) only then strip the permitted spaces/hyphens, (4) enforce exactly
+    // 12 digits with a leading digit 2-9 (UIDAI rule). The error text is a
+    // constant — it never echoes the submitted number.
+    if (!/\d/.test(value)) {
+      // Step 2 special case: nothing numeric at all — missing, empty,
+      // whitespace-only or purely non-numeric input has no digits to
+      // validate (preserves the historical "docNumber is required" error).
+      return { ok: false, normalized: '', error: 'docNumber is required' };
+    }
+
+    if (!/^[0-9 \-]+$/.test(value)) {
+      // Step 2 failure: digits are present, but so is a character that is
+      // not a digit, an ordinary space or a hyphen (letters, '/', '.',
+      // '_', tab, newline, '+' …). Rejected BEFORE normalization.
+      return { ok: false, normalized: '', error: INVALID_AADHAAR_MSG };
+    }
+
+    // Step 3: strip only the permitted formatting characters.
+    const normalized = value.replace(/[ \-]/g, '');
+
+    // Step 4: format validation of the normalized value.
+    if (!/^[2-9]\d{11}$/.test(normalized)) {
+      // Too short, too long or bad leading digit — rejected so an invalid
+      // number can never reach hashing or the duplicate check.
+      return { ok: false, normalized, error: INVALID_AADHAAR_MSG };
+    }
+
+    return { ok: true, normalized, error: null };
+  }
+
   const normalized = normalizeDocNumber(type, raw);
 
   if (!normalized) {
     // Missing, empty or whitespace-only after normalization.
     return { ok: false, normalized, error: 'docNumber is required' };
-  }
-
-  if (type === 'aadhaar' && !/^[2-9]\d{11}$/.test(normalized)) {
-    // 12 digits, first digit 2-9 (UIDAI rule); spacing/dashes are allowed
-    // because normalization strips them. Anything else — too short, too
-    // long, non-numeric residue, bad leading digit — is rejected here so an
-    // invalid number can never reach hashing or the duplicate check.
-    return {
-      ok: false,
-      normalized,
-      error: 'Invalid Aadhaar number. Enter the 12-digit number (spaces or dashes allowed).'
-    };
   }
 
   return { ok: true, normalized, error: null };

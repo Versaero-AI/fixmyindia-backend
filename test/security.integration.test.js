@@ -852,6 +852,19 @@ test('review1: malformed Aadhaar numbers are rejected 400 before contacting the 
   assert.equal(blank.status, 400);
   assert.equal(blank.body.error, 'docNumber is required');
 
+  // Final correction: letters embedded in an otherwise valid number must
+  // NOT be silently stripped into a passing 12-digit value — rejected at
+  // the strict character gate, before normalization/hashing/provider.
+  const letters = await kyc(mintToken(U.kycG), {
+    docType: 'aadhaar',
+    docNumber: '2345AB67890123'
+  });
+  assert.equal(letters.status, 400);
+  assert.ok(letters.body.error.includes('Invalid Aadhaar number'));
+  // The rejection must never expose the submitted value.
+  assert.equal(JSON.stringify(letters.body).includes('2345AB67890123'), false);
+  assert.equal(JSON.stringify(letters.body).includes('2345AB'), false);
+
   // No provider call, no KYC row created by the rejected attempts.
   const row = await prisma.userKyc.findUnique({ where: { userId: U.kycG.id } });
   assert.equal(row, null, 'invalid-format attempts must not create a KYC row');
