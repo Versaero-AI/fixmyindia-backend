@@ -5,7 +5,13 @@
   "main": "index.js",
   "scripts": {
     "dev": "nodemon src/server.js",
+    "dev:ws": "node ws-server.js",
+    "dev:all": "nodemon src/server.js & node ws-server.js",
     "start": "node src/server.js",
+    "start:ws": "node ws-server.js",
+    "start:pm2": "pm2 start ecosystem.config.cjs",
+    "stop:pm2": "pm2 stop ecosystem.config.cjs",
+    "test": "node --test test/",
     "prisma:generate": "prisma generate",
     "prisma:migrate": "prisma migrate dev"
   },
