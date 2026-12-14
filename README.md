@@ -51,7 +51,66 @@ The safety guard (`test/helpers/testDbGuard.js`) enforces, at load time:
 - **Valid configuration but PostgreSQL unreachable → skipped** with a clear reason (the only skip case; nothing executes and no other database is used).
 - Before touching any data the suite asserts `current_database()` equals the configured test database; fixtures are tracked by id and cleanup deletes only what the run created.
 
-**Continuous integration:** `.github/workflows/ci.yml` runs the full suite (unit **and** integration — never skipped) against an ephemeral PostgreSQL service container with `NODE_ENV=test`, a dedicated `TEST_DATABASE_URL` and non-production test secrets. It never connects to production infrastructure.
+**Continuous integration:** `.github/workflows/ci.yml` runs, in order: a `node --check` syntax pass over every JS file, `npm ci`, a dependency vulnerability scan (`npm audit --audit-level=high`), Prisma generate/validate, `migrate deploy` + `migrate status`, the full suite (unit **and** integration — never skipped) against an ephemeral PostgreSQL **and Redis** service container with `NODE_ENV=test`, a dedicated `TEST_DATABASE_URL` and non-production test secrets, a production Docker image build (plus an image-hygiene check that no `.env` was baked in), production config smoke tests (the image must reach `/readyz` with `database:ok` and `redis:ok`, the `ws-server` entrypoint must boot, missing/invalid production secrets must fail fast with exit 1), and a `docker-compose.yml` render check that refuses to proceed without its required variables. It never connects to production infrastructure.
+
+### 2.2 Production Environment Variables  
+
+Every variable below is read by `src/lib/config.js` (which **fails fast at boot** on missing or weak values) and by `docker-compose.yml` (whose `${VAR:?}` placeholders refuse to render when a value is absent). Use `.env.example` as the template — it documents every variable. **Never commit real values.**
+
+**Required by the application (production):**
+
+| Variable | Purpose | Notes |
+|----------|---------|-------|
+| `DATABASE_URL` | PostgreSQL connection string | `postgresql://user:pass@host:5432/dbname` |
+| `JWT_SECRET` | Signs auth tokens **and** (as fallback) hashes stored OTPs | ≥ 32 chars; losing it invalidates every session |
+| `KYC_DOC_HMAC_KEY` | Keyed HMAC for KYC document hashes | ≥ 32 chars; **required** in production — boot fails without it (see §2.3) |
+| `CORS_ORIGINS` | Browser origins allowed by CORS **and** the WebSocket Origin check | Comma-separated absolute `https://` origins; `*` and localhost are refused in production |
+
+**Required by the production compose file (infrastructure):**
+
+| Variable | Purpose |
+|----------|---------|
+| `POSTGRES_USER` / `POSTGRES_PASSWORD` / `POSTGRES_DB` | Database bootstrap (password must be URL-safe: no `@ : /` or spaces) |
+| `REDIS_PASSWORD` | `requirepass` for Redis (URL-safe: `openssl rand -base64 24 \| tr '+/' '-_'`) |
+| `MQTT_PASSWORD` (+ `MQTT_USERNAME`, default `app`) | Mosquitto broker credential; the password file is created once with `mosquitto_passwd` (§9.6) |
+
+**OTP storage (production):**
+
+| Variable | Purpose |
+|----------|---------|
+| `OTP_STORE` | `redis` in production (the default when unset). `OTP_STORE=memory` **refuses to boot** — OTPs must be shared by every replica or the instance that issued a code is usually not the one verifying it |
+| `OTP_HMAC_KEY` | Optional dedicated key (≥ 32 chars) for hashing OTPs before storage; defaults to `JWT_SECRET` when unset |
+
+**Rotation / optional:**
+
+| Variable | Purpose |
+|----------|---------|
+| `KYC_DOC_HMAC_KEY_PREVIOUS` | Set **only** while rotating `KYC_DOC_HMAC_KEY` (§2.3); ≥ 32 chars |
+| `REDIS_URL` | Defaults to `redis://localhost:6379`; compose builds it from `REDIS_PASSWORD` |
+| `MQTT_URL`, `MQTT_REJECT_UNAUTHORIZED` | Broker URL (credentials belong in `MQTT_USERNAME`/`MQTT_PASSWORD`) and TLS verification |
+| `PORT` / `WS_PORT` | Published host ports (defaults 4000/4001) |
+| `LOG_LEVEL` | `info` default |
+| `CASHFREE_BASE_URL`, `CASHFREE_CLIENT_ID`, `CASHFREE_CLIENT_SECRET`, `CASHFREE_API_VERSION` | KYC OCR provider; use sandbox values unless production OCR is intended |
+| `WS_CONN_RATE_LIMIT` | WebSocket handshakes per IP per minute (default 60), shared across instances via Redis |
+| `TEST_DATABASE_URL` | **Test runs only** — required by `npm test`, never set in production |
+
+### 2.3 Secret Generation & HMAC Key Rotation  
+
+**Generate any secret:**
+```bash
+openssl rand -hex 32          # JWT_SECRET, KYC_DOC_HMAC_KEY, OTP_HMAC_KEY
+openssl rand -base64 24 | tr '+/' '-_'   # REDIS_PASSWORD / POSTGRES_PASSWORD (URL-safe)
+```
+
+**KYC document HMAC rotation (`KYC_DOC_HMAC_KEY`):**
+1. Generate a new key and set `KYC_DOC_HMAC_KEY_PREVIOUS` to the **old** value; set `KYC_DOC_HMAC_KEY` to the new one.
+2. Redeploy. New hashes use the new key; duplicate-document lookups check **both** keys, so previously stored rows still match.
+3. Once every document has been resubmitted / re-hashed, remove `KYC_DOC_HMAC_KEY_PREVIOUS` and redeploy.
+- Losing **either** key breaks duplicate-document matching for the rows hashed with it — store both in your secret manager.
+- `OTP_HMAC_KEY` follows the same ≥ 32-char rule but has no `_PREVIOUS` rotation: OTPs live ≤ 5 minutes, so rotate by simply changing the value (worst case one in-flight code fails verification).
+- `JWT_SECRET` rotation logs every user out (all tokens invalid) — plan it as a maintenance window.
+
+**Reminder:** all of these are placeholders in `.env.example`. Real values live only in the deployment's secret store / environment — never in git, images, or logs (the logger redacts URLs that may embed credentials).
 
 ---
 
@@ -80,6 +139,24 @@ The platform supports the following roles, which define access permissions:
 | `admin`     | Full system access, including user role management and platform oversight.  |
 
 Each user has exactly **one** role (stored lowercase in the `role` field). The JWT also carries a derived `roles` array (e.g. an `admin` gets `["USER","MODERATOR","SUPPORT","GOVT","ADMIN"]`) for client-side UI gating — but **the server always authorises from the database value**, so role changes take effect immediately without re-login.
+
+### 3.4 WebSocket Authentication (single-use tickets)  
+WebSocket connections are **never** authenticated with a JWT — neither in the URL (`?token=` is actively rejected with close code `4001` / `ticket_required`) nor in any frame. Tokens in URLs leak through logs, proxies and Referer headers.
+
+**Connect flow:**
+1. `POST /users/ws-ticket` with `Authorization: Bearer <token>` → `{ "ticket": "<32-char base64url>", "expiresIn": 30 }`.
+   - Limited to **60 requests per minute per IP**; the ticket value is never written to any log.
+   - The ticket is stored in Redis for **30 seconds** and is **single-use** (redeemed atomically — a replayed ticket is refused).
+   - If Redis is unavailable the endpoint answers **503** (fail closed) instead of issuing a ticket that could never be verified.
+2. Connect: `ws(s)://<host>:<ws-port>/?ticket=<ticket>` (fetch a **fresh** ticket for every connection; they expire in 30 s).
+3. During the handshake the server verifies, in order:
+   - **Origin** — browsers must send an Origin from `CORS_ORIGINS` (403 otherwise). Non-browser clients (mobile) may send no Origin, matching HTTP CORS policy.
+   - **Per-IP handshake rate limit** — default 60/minute per IP, shared by all instances through Redis (`WS_CONN_RATE_LIMIT`); over-budget handshakes are closed.
+   - **Ticket redemption** — atomic GET+DEL in Redis; unknown, expired or replayed tickets are refused (`4001`).
+   - **Fresh account status from the database** — `suspended` / `banned` / `disabled` / `deleted` accounts are refused even with a valid ticket (a token or ticket minted before a suspension never outlives it).
+   - Frame size is capped at **64 KB** (`maxPayload`); larger frames terminate the connection.
+
+If the WebSocket server cannot reach Redis, ticket verification **fails closed** — connections are rejected rather than trusted unverified.
 
 ---
 
@@ -122,10 +199,14 @@ Rate-limit responses (429) follow the same shape. Unexpected server errors are r
 - `POST /auth/request-otp` and `POST /auth/enable-request-otp`: **3 requests per 5 minutes per IP**.  
 - All other `/auth/*` endpoints: **5 requests per minute per IP**.  
 - `/storage/upload`, `POST /users/kyc` and `/admin/*`: **30 requests per 15 minutes per IP**.  
-- OTPs expire after **5 minutes** and are invalidated after **5 wrong attempts** (HTTP 429).  
+- `POST /users/ws-ticket`: **60 requests per minute per IP**; WebSocket handshakes: **60 per minute per IP** (shared across instances via Redis).  
+- **Per-number OTP throttle:** a second `request-otp` for the **same phone number within 30 seconds** is answered **429** with a `Retry-After` header (whole seconds) and **no new code is issued or sent** — this bounds both abuse and outbound SMS cost. The first code in the window still verifies normally.  
+- **Fail-closed storage (production):** OTPs and rate-limit counters live in **Redis**, not process memory. If Redis is unreachable or stalls, `/auth/*-otp` answers **503** and every rate-limited route answers **429** — the system denies traffic rather than silently degrading to a per-instance (and therefore per-replica) budget. There is no flag to fail open.  
+- OTPs expire after **5 minutes**, are invalidated after **5 wrong attempts** (HTTP 429), and are stored **HMAC-hashed** (never plaintext) — see `OTP_STORE` / `OTP_HMAC_KEY` in §2.2.  
 - All authenticated endpoints require a valid JWT.  
-- File uploads are restricted to 10 MB per file.  
-- CORS is restricted to the origins listed in the `CORS_ORIGINS` env var (comma-separated).  
+- **Pagination:** every list endpoint validates `limit` / `offset` — they must be non-negative integers, `limit` is capped at **100**, and anything else (`abc`, `-5`, `1.5`, repeated params) is rejected with **400** before any query runs.  
+- File uploads are restricted to 10 MB per file; chat messages are capped at **64 KB** of ciphertext with an allow-listed `type` and a `/files/<name>`-shaped `mediaUrl` (§7.12.4).  
+- CORS is restricted to the origins listed in the `CORS_ORIGINS` env var (comma-separated); the same list gates the WebSocket Origin check.  
 - Use HTTPS in production; local development uses HTTP.  
 
 ---
@@ -174,6 +255,7 @@ GET http://localhost:4000/
   "message": "OTP sent successfully."
 }
 ```
+**Notes:** A second request for the **same phone number within 30 seconds** returns **429** with a `Retry-After` header and issues no new code (§6). If the OTP store is unavailable the endpoint fails closed with **503** — it never falls back to process-local storage.  
 **Authorization:** None  
 
 #### 7.2.2 Verify OTP  
@@ -342,7 +424,7 @@ GET /users/check-username?username=shakti_01
   "_count": { "posts": 4, "followers": 5, "following": 8 }
 }
 ```
-**Visibility rules:** when the target user's `profileVisibility` is `private`, the full profile is returned **only** to the owner themselves and to staff (`moderator` / `support` / `admin`). Every other caller (including anonymous) receives **403** `{ "error": "Private profile" }`. Public profiles are unchanged.  
+**Visibility rules:** when the target user's `profileVisibility` is `private`, the full profile is returned **only** to the owner themselves and to staff (`moderator` / `support` / `admin`). Every other caller (including anonymous) receives **403** `{ "error": "Private profile" }`. Public profiles are unchanged. The same rule gates **all profile-derived data**: `GET /follow/followers/{userId}`, `GET /follow/following/{userId}` and `GET /users/keys/{userId}` (§7.13.3) return 403 to non-owner/non-staff callers when the target profile is private.  
 **Authorization:** None (public profiles) / User (own or staff access to private profiles)  
 
 #### 7.3.5 Disable My Account  
@@ -535,7 +617,7 @@ GET /users/check-username?username=shakti_01
 **Description:** Retrieve paginated list of posts (public feed).  
 **Query Parameters:**  
 - `offset` (default: 0)  
-- `limit` (default: 20)  
+- `limit` (default: 20, max 100)  
 - `state` (optional)  
 - `district` (optional)  
 - `sort` (optional: `recent`, default)  
@@ -566,7 +648,7 @@ GET /posts?offset=0&limit=20&state=Odisha
   }
 ]
 ```
-**Notes:** Only posts with `status: "active"` are returned. For `isAnonymous` posts, `user` and `userId` are `null`.  
+**Notes:** Only posts with `status: "active"` are returned. For `isAnonymous` posts, `user` and `userId` are `null`. `limit` / `offset` must be non-negative integers and `limit` ≤ 100 — malformed or out-of-range values return **400** (the same rule applies to every list endpoint, §6).  
 **Authorization:** None (public)  
 
 #### 7.6.3 Get Specific Post  
@@ -896,6 +978,7 @@ GET /posts?offset=0&limit=20&state=Odisha
   ]
 }
 ```
+**Notes:** A block in **either direction** between the two users returns **403** `Conversation not allowed due to block between users` — including when the conversation already exists, so a blocked pair cannot resume a thread here.  
 **Authorization:** User (KYC verified)  
 
 #### 7.12.2 List Conversations  
@@ -987,7 +1070,7 @@ GET /posts?offset=0&limit=20&state=Odisha
   "createdAt": "2025-12-08T10:40:00Z"
 }
 ```
-**Notes:** `ciphertext` is required. Other participants are notified in real time over WebSocket / MQTT.  
+**Notes:** `ciphertext` is required and capped at **64 KB**; `type` must be one of `text` | `image` | `file` | `audio` | `video`; `mediaUrl`, when present, must be a `/files/<name>` path produced by the upload endpoint (absolute URLs and `..` are refused) — all violations return **400**. A block in either direction between sender and any participant returns **403** and nothing is stored. Other participants are notified in real time over WebSocket / MQTT.  
 **Authorization:** User  
 
 ---
@@ -1062,7 +1145,8 @@ GET /posts?offset=0&limit=20&state=Odisha
   }
 ]
 ```
-**Authorization:** None (public, but rate-limited)  
+**Notes:** Active key records only. Keys are profile-derived data: for a target whose `profileVisibility` is `private`, keys are returned **only** to the owner and to staff — every other caller (including anonymous) receives **403** `{ "error": "Private profile" }`, and an unknown user id is **404** (§7.3.4). Public accounts remain readable so E2EE bootstrap (§8.5) is unchanged.  
+**Authorization:** None for public profiles / User (own or staff access to private profiles)  
 
 ---
 
@@ -1163,7 +1247,7 @@ GET /posts?offset=0&limit=20&state=Odisha
   "note": "Testing removal"
 }
 ```
-**Notes:** Allowed actions: `approve_post` | `remove_post` (for posts) or `ban_user` (for users).  
+**Notes:** Allowed actions are enforced **per reported target type**: `post` → `approve_post` | `remove_post`; `comment` → `remove_comment`; `user` → `ban_user`. Any other combination returns **400** (an unknown action used to mark the report handled while changing nothing). The report, the target update and the audit row are applied in **one transaction** with a claim-first guard: re-resolving an already-handled report returns **409** `Report has already been resolved`, and two moderators racing on the same report produce exactly one success and one 409. If the reported target row no longer exists the transaction rolls back and the endpoint returns **404** (the report stays pending).  
 **Sample Success Response:**  
 ```json
 {
@@ -1215,7 +1299,7 @@ GET /posts?offset=0&limit=20&state=Odisha
   }
 ]
 ```
-**Notes:** Pagination uses `offset` / `limit` (default 50). `status` filters the moderation status (default `active`); `govtStatus` filters the government workflow status.  
+**Notes:** Pagination uses `offset` / `limit` (default 50, max 100 — malformed or out-of-range values return **400**, §6). `status` filters the moderation status (default `active`); `govtStatus` filters the government workflow status.  
 **Jurisdiction (server-enforced):** every `govt` user must have an admin-assigned jurisdiction (`govtState`, optional `govtDistrict` — see §7.18.3). The assignment is loaded from the database and applied as a filter **regardless of the query parameters** — client `state` / `district` params may only narrow within the assignment, never widen it:
 - No assignment → **403** `No government jurisdiction assigned`
 - `state` outside the assignment → **403** `Requested state is outside your assigned jurisdiction`
@@ -1489,7 +1573,7 @@ GET /posts?offset=0&limit=20&state=Odisha
   }
 ]
 ```
-**Notes:** Pagination uses `offset` (default 0) and `limit` (default 50); `q` searches phone, username and display name.  
+**Notes:** Pagination uses `offset` (default 0) and `limit` (default 50, max 100 — malformed or out-of-range values return **400**, §6); `q` searches phone, username and display name.  
 **Authorization:** Admin  
 
 #### 7.18.2 Set User Role  
@@ -1651,7 +1735,7 @@ All posts require:
 
 ### 8.5 E2EE Messaging Flow (High-Level)  
 1. Users upload public keys via `/users/keys`.  
-2. To start chat, retrieve recipient's keys via `/users/keys/{userId}`.  
+2. To start chat, retrieve recipient's keys via `/users/keys/{userId}` (403 if the recipient's profile is `private` and you are neither the owner nor staff — §7.13.3).  
 3. Encrypt message locally using recipient's public key.  
 4. Send encrypted ciphertext via `/chat/conversations/{id}/messages`.  
 5. Recipient decrypts locally using private key.  
@@ -1660,7 +1744,7 @@ All posts require:
 ### 8.6 Moderation & Escalation Flow  
 1. Users report content via `/moderation/report`.  
 2. Moderators review pending reports via `/moderation/reports`.  
-3. Moderator resolves with action (`remove_post`, `warn_user`, `dismiss`) via `/moderation/reports/{id}/resolve`.  
+3. Moderator resolves with an action valid for the target type (`approve_post` / `remove_post` for posts, `remove_comment` for comments, `ban_user` for users) via `/moderation/reports/{id}/resolve` — applied atomically; a second resolve of the same report returns **409**.  
 4. Repeated violations may escalate to admin review.  
 
 ### 8.7 Government Issue Resolution Workflow  
@@ -1681,6 +1765,187 @@ All posts require:
 - Add/remove roles via `/admin/users/{id}/role`.  
 - Modify user status (`active`, `disabled`, `banned`) via `/admin/users/{id}/status`.  
 - Role changes are logged and require admin privileges.  
+
+---
+
+## 9. Production Deployment & Operations  
+
+### 9.1 Building the Docker Image  
+
+```bash
+docker build -t fixmyindia-backend:latest .
+```
+
+- **Multi-stage build:** the `deps` stage runs `npm ci --omit=dev` straight from `package-lock.json`, the `prisma` stage runs `prisma generate` **at build time** (no database needed — the generated client is copied into the final image), and the `runner` stage contains only production dependencies plus `src/`, `ws-server.js`, `prisma/` and `prisma.config.ts`.
+- The final image runs as a **non-root** `app` user, declares `NODE_ENV=production`, exposes `4000` (API) and `4001` (WebSocket), and ships a `HEALTHCHECK` against `GET /healthz`.
+- `.dockerignore` keeps `.env`, secrets, `uploads/`, `node_modules/`, tests and git metadata out of the build context; CI additionally asserts that no `/app/.env` exists inside the built image.
+- CI builds this image on every push and runs the production config smoke tests described in §9.5 — a change that breaks production boot fails the pipeline before it can reach a server.
+
+### 9.2 Deploying the Production Stack (`docker-compose.yml`)  
+
+```bash
+# 1. Configure — copy the template and fill in EVERY required value.
+cp .env.example .env
+#    Generate secrets: openssl rand -hex 32 (JWT_SECRET, KYC_DOC_HMAC_KEY)
+#    URL-safe infra passwords: openssl rand -base64 24 | tr '+/' '-_'
+#    Production CORS: CORS_ORIGINS=https://app.yourdomain.example
+
+# 2. Create the MQTT password file once (git-ignored, never committed):
+docker run --rm -v "$PWD/deploy/mosquitto:/mosquitto/config" eclipse-mosquitto:2 \
+  mosquitto_passwd -b /mosquitto/config/passwd app '<same value as MQTT_PASSWORD>'
+
+# 3. Apply database migrations (see §9.4):
+docker compose run --rm api npx prisma migrate deploy
+
+# 4. Build and start:
+docker compose up -d --build
+
+# 5. Verify:
+docker compose ps                 # all services healthy / running
+curl -fsS http://localhost:4000/readyz   # {"status":"ready",...}
+```
+
+**Stack:** `postgres` (16-alpine, `pgdata` volume), `redis` (7-alpine, `redisdata`, `requirepass` + AOF), `mosquitto` (password file, anonymous access refused), `api` (HTTP API), `ws` (WebSocket server, same image, `node ws-server.js`). `api` and `ws` wait for healthy Postgres/Redis before starting.
+
+**What is deliberately NOT exposed:** Postgres, Redis and MQTT publish **no host ports** — they are reachable only on the compose network. Only `${PORT:-4000}` (API) and `${WS_PORT:-4001}` (WebSocket) are published. Every secret is required via `${VAR:?}`: compose refuses to render with a missing value (CI verifies both the refusal and a clean render), and the application itself `FATAL`s at boot on missing/weak secrets — there is no path that starts with defaults.
+
+**`OTP_STORE` is not set by compose on purpose:** production defaults to the Redis backend (§2.2), which is what the stack requires. Never set `OTP_STORE=memory` here — the API refuses to boot.
+
+**Development stack:** `docker-compose.dev.yml` (convenient defaults, dev-only ports/credentials — never use it for production).
+
+### 9.3 Persistent Data & Uploads  
+
+| Volume | Mount | Contents | Why persistent |
+|--------|-------|----------|----------------|
+| `pgdata` | `postgres:/var/lib/postgresql/data` | Database | All application data |
+| `redisdata` | `redis:/data` | Redis AOF | Notification stream/resume state |
+| `uploads` | `api:/app/uploads` | Uploaded files (KYC docs, avatars, post images, encrypted chat media) | Files must survive container replacement — the container filesystem is ephemeral |
+| `wa-auth` | `api:/app/wa-auth` | WhatsApp session state | Session must survive restarts |
+| `mosquitto-data` | `mosquitto:/mosquitto/data` | Broker persistence | Retained messages |
+
+- Uploaded files are served read-only from `GET /files/<name>`; the `uploads` volume is owned by the non-root `app` user (set up in the Dockerfile).
+- **Never** bind-mount a host directory that is world-readable for uploads, and never commit `uploads/` to git (it is `.dockerignore`ed and `.gitignore`d).
+- Deleting and recreating the `api` container loses nothing; deleting the **volumes** (`docker compose down -v`) destroys data — that is only ever intentional with a backup in hand (§9.8).
+
+### 9.4 Database Migration Procedure  
+
+Migrations live in `prisma/migrations/` and are applied with **`migrate deploy`** (never `migrate dev` against production — that tool is for development and can reset data).
+
+```bash
+# Before every release — see which migrations are pending:
+docker compose run --rm api npx prisma migrate status
+
+# Apply pending migrations:
+docker compose run --rm api npx prisma migrate deploy
+
+# Or from a workstation against an explicit database:
+DATABASE_URL='postgresql://…' npx prisma migrate deploy
+```
+
+**Release order:** back up (§9.8) → `migrate deploy` → deploy the new image. Migrations in this repository are additive-first (new columns/tables with defaults), so the previous image keeps working during the rollout; avoid destructive migrations until the old version is fully retired.
+
+**CI enforcement:** every pipeline run runs `prisma generate`, `prisma validate`, `migrate deploy` and `migrate status` against an isolated test database — a schema change without its migration file, or an invalid schema, fails the build.
+
+### 9.5 Health Checks & Monitoring  
+
+| Endpoint | Semantics | Used by |
+|----------|-----------|---------|
+| `GET /healthz` | **Liveness** — process is up and serving (`{status:'ok', uptime, nodeId}`). No dependencies. | Docker `HEALTHCHECK`, restart decisions |
+| `GET /readyz` | **Readiness** — runs `SELECT 1` against Postgres **and** a bounded Redis ping; returns **200** only when both are `ok`, else **503** with per-check detail (`{"database":"ok","redis":"error"}`) | Load balancer / orchestrator traffic gating |
+| `GET /metrics` | Prometheus metrics (rate-limiter and app counters) | Scraping |
+
+- Compose adds healthchecks for `postgres` (`pg_isready`) and `redis` (`redis-cli ping`); `api`/`ws` start only after they are healthy.
+- Wire your LB to remove an instance whose `/readyz` is 503 — in this design a 503 usually means **Redis is down**, and fail-closed behaviour (§9.9) makes the instance deny sensitive traffic until it recovers.
+- The WebSocket server logs `listening on ws://…` at boot; its connection/ticket refusals are logged as structured warnings **without** ever printing ticket or token values.
+
+### 9.6 MQTT Broker Security  
+
+- `deploy/mosquitto.conf` runs with `allow_anonymous false` and `password_file /mosquitto/config/passwd` — anonymous publish/subscribe is refused.
+- The broker publishes **no host port**; clients reach it only as `mosquitto:1883` on the compose network (`MQTT_URL` is set accordingly for `api`/`ws`).
+- Create the credential file once (never commit it — `deploy/mosquitto/passwd` is git-ignored):
+  ```bash
+  docker run --rm -v "$PWD/deploy/mosquitto:/mosquitto/config" eclipse-mosquitto:2 \
+    mosquitto_passwd -b /mosquitto/config/passwd app '<MQTT_PASSWORD from .env>'
+  ```
+- The application authenticates with `MQTT_USERNAME` / `MQTT_PASSWORD`; URL-embedded credentials are never logged (the logger redacts URLs). Set `MQTT_REJECT_UNAUTHORIZED=true` (default) so TLS certificates are verified when `MQTT_URL` is `mqtts://`.
+- MQTT is a **push fallback** only — the broker being down never crashes the API (connection errors are logged, not fatal), and real-time delivery primarily flows through WebSockets.
+
+### 9.7 PostgreSQL & Redis Configuration  
+
+**PostgreSQL**
+- No host port is published; `api`/`ws` connect over the compose network as `postgresql://$POSTGRES_USER:$POSTGRES_PASSWORD@postgres:5432/$POSTGRES_DB`.
+- Credentials come only from `.env` (`POSTGRES_USER` / `POSTGRES_PASSWORD` / `POSTGRES_DB`) — keep `POSTGRES_PASSWORD` URL-safe (no `@ : /` or spaces) and store it in your secret manager.
+- Data lives in the `pgdata` volume; `pg_isready` healthcheck gates application start.
+
+**Redis**
+- Always password-protected: started as `redis-server --appendonly yes --requirepass $REDIS_PASSWORD`; the app receives the password through `REDIS_URL=redis://:$REDIS_PASSWORD@redis:6379`.
+- No host port is published; even an accidentally exposed port would still require the password.
+- AOF persistence (`appendonly yes`, `redisdata` volume) keeps the notification stream across restarts.
+- Redis is **load-bearing for security controls**: OTP storage, all rate limiters, WebSocket tickets, per-IP handshake counters, and WS fan-out. Treat a Redis outage as a security-relevant incident, not a cosmetic one (§9.9).
+
+### 9.8 Backups & Restore  
+
+**Database (nightly, on the host or a cron container):**
+```bash
+# Dump (custom format — compressed, restorable):
+docker compose exec -T postgres pg_dump -U "$POSTGRES_USER" -Fc "$POSTGRES_DB" \
+  > "backup_pg_$(date +%F_%H%M).dump"
+
+# Restore into a fresh database (maintenance window):
+docker compose exec -T postgres pg_restore --clean --if-exists \
+  -U "$POSTGRES_USER" -d "$POSTGRES_DB" < backup_pg_2026-01-01_0200.dump
+```
+
+**Uploads & WhatsApp session (same schedule):**
+```bash
+docker compose exec -T api tar czf - -C /app/uploads . \
+  > "backup_uploads_$(date +%F_%H%M).tar.gz"
+# restore: extract into the volume, e.g.
+# docker compose exec -T api tar xzf - -C /app/uploads < backup_uploads_….tar.gz
+```
+
+**Secrets:** back up `JWT_SECRET`, `KYC_DOC_HMAC_KEY` (+ `_PREVIOUS` during rotation) and `OTP_HMAC_KEY` in your **secret manager**, separately from data backups:
+- Losing `KYC_DOC_HMAC_KEY` breaks duplicate-document matching for every row hashed with it (§2.3).
+- Rotating `JWT_SECRET` invalidates all sessions (plan a maintenance window).
+- Losing `.env` means compose will refuse to start (by design, §9.2) until values are restored.
+
+**Verify restores** into a scratch database regularly (`prisma migrate status` against the restored copy) — an untested backup is not a backup.
+
+### 9.9 Fail-Closed Behaviour When Redis Is Down  
+
+Production never silently degrades to weaker, per-process security state. What you will observe:
+
+| Symptom | Cause | Behaviour |
+|---------|-------|-----------|
+| `POST /auth/*-otp` → **503** | OTP store unreachable/stalled (bounded ~1.5 s) | No code issued; no fallback to process memory |
+| Any rate-limited route → **429** | Rate-limit store unreachable | Counter reported over budget (deny, don't throw) |
+| `POST /users/ws-ticket` → **503** | Ticket cannot be stored (bounded 1 s) | No unverifiable ticket issued |
+| WebSocket handshake refused | Ticket verification unavailable / per-IP counter unavailable | Connection closed — never trusted unverified |
+| `/readyz` → **503** (`"redis":"error"`) | Redis ping failed | LB should pull the instance |
+
+When Redis recovers, everything resumes automatically (clients reconnect; there is no manual reset). **Deliberate trade-off:** during an outage logins that need a new OTP fail with 503 rather than becoming inconsistent across replicas — availability yields to correctness.
+
+### 9.10 Troubleshooting  
+
+| Symptom | Likely cause | Fix |
+|---------|--------------|-----|
+| Container exits immediately; log shows `[config] FATAL: …` | Missing/weak production secret (e.g. `KYC_DOC_HMAC_KEY`, `CORS_ORIGINS`), `OTP_STORE=memory`, or a localhost/`*` origin | The message names the variable — set it per §2.2 and restart |
+| `docker compose` errors `… is required` | A `${VAR:?}` value missing from `.env` | Fill `.env` from `.env.example`; compose refuses to start without it (by design) |
+| `/auth/request-otp` → **429** with `Retry-After` | Same phone number requested again within 30 s (per-number throttle) | Wait the indicated seconds; the previous code still works |
+| `/auth/*-otp` → **503** | Redis down/unreachable, or OTP store stalled | `docker compose ps redis`, `docker compose logs redis`; check `REDIS_URL`/`REDIS_PASSWORD` |
+| Unexpected **429** on rate-limited routes | (a) Real limit reached — see §6 limits; (b) Redis down → fail-closed deny | Check `/readyz` — `"redis":"error"` means (b) |
+| `/readyz` → 503 with `"database":"error"` | Postgres down or wrong credentials | `docker compose ps postgres`, `docker compose logs postgres`, verify `POSTGRES_*` in `.env` |
+| WS closes with `4001` `ticket_required` / `no_ticket` | Client connected with `?token=` or no ticket (JWT query auth was removed) | Fetch `POST /users/ws-ticket` and connect with `?ticket=…` (§3.4) |
+| WS handshake **403** | Browser Origin not in `CORS_ORIGINS` | Add the exact origin (scheme + host, no path) to `CORS_ORIGINS` for **both** `api` and `ws` |
+| WS `4001` despite a valid ticket | Ticket expired (30 s), already used, or account status changed | Fetch a fresh ticket per connection; suspended/banned users are refused by design |
+| Users logged out everywhere after deploy | `JWT_SECRET` changed | Restore the previous secret, or accept the global logout as intended rotation |
+| Duplicate KYC document no longer detected | `KYC_DOC_HMAC_KEY` changed or lost | Restore the key (or set `KYC_DOC_HMAC_KEY_PREVIOUS` during planned rotation, §2.3) |
+| `prisma migrate status` reports pending migrations | Migration files not applied to this database | `docker compose run --rm api npx prisma migrate deploy` (§9.4) |
+| Uploads 404 after container recreation | Files were written to the container filesystem instead of the `uploads` volume | Use the compose stack (named volume, §9.3); restore from the uploads backup |
+| `npm audit` fails in CI | A new high/critical advisory landed | Review it; bump the dependency (or add an `overrides` entry as done for `effect`) — CI refuses to ship known high/critical CVEs |
+| `port is already allocated` | Another process uses 4000/4001 | Set `PORT` / `WS_PORT` in `.env` |
+| `docker-compose` MQTT auth errors | `deploy/mosquitto/passwd` missing or password mismatch | Recreate the password file (§9.6) with the current `MQTT_PASSWORD` |
+| Integration suite prints `integration tests SKIPPED` | `TEST_DATABASE_URL` missing/unreachable (CI misconfiguration) | CI treats this as a **failure**, never a pass — fix the runner configuration |
 
 ---
 
