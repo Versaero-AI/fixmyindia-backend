@@ -4,6 +4,20 @@ const router = express.Router();
 const prisma = require('../../config/prisma');
 const { authRequired, requireKycVerified } = require('../../middleware/auth');
 const { notifyRecipients } = require('./notify'); // adjust path if needed
+const { parsePagination } = require('../../lib/pagination');
+
+// Message types a client may send (schema: text, image, file, etc.).
+const MESSAGE_TYPES = ['text', 'image', 'file', 'audio', 'video'];
+
+// Encrypted payload cap. Ciphertext is stored verbatim and echoed to every
+// participant; without a cap one client could persist near-10MB blobs (the
+// JSON body limit) per message through an endpoint meant for chat payloads.
+const MAX_CIPHERTEXT_BYTES = 64 * 1024;
+
+// mediaUrl must be a path produced by /storage/upload ("/files/<name>") —
+// never an absolute URL or a traversal, since it is stored as a trusted
+// local file reference.
+const MEDIA_URL_PATTERN = /^\/files\/[A-Za-z0-9._-]+$/;
 
 
 // Helper: ensure current user is participant in conversation
@@ -15,6 +29,19 @@ async function ensureParticipant(conversationId, userId) {
     }
   });
   return !!participant;
+}
+
+// True when EITHER user has blocked the other (same rule as follow).
+async function isBlockedBetween(aId, bId) {
+  const block = await prisma.block.findFirst({
+    where: {
+      OR: [
+        { blockerId: aId, blockedId: bId },
+        { blockerId: bId, blockedId: aId }
+      ]
+    }
+  });
+  return !!block;
 }
 
 // POST /chat/conversations
@@ -29,6 +56,18 @@ router.post('/conversations', authRequired, requireKycVerified, async (req, res)
   }
   if (userId === meId) {
     return res.status(400).json({ error: 'Cannot start a conversation with yourself' });
+  }
+
+  // A block in either direction refuses the conversation entirely — including
+  // returning an already-existing one, so a blocked pair cannot resume a
+  // thread through this endpoint.
+  try {
+    if (await isBlockedBetween(meId, userId)) {
+      return res.status(403).json({ error: 'Conversation not allowed due to block between users' });
+    }
+  } catch (err) {
+    console.error('Error checking block for conversation:', err);
+    return res.status(500).json({ error: 'Server error' });
   }
 
   try {
@@ -145,8 +184,9 @@ router.get('/conversations', authRequired, async (req, res) => {
 router.get('/conversations/:id/messages', authRequired, async (req, res) => {
   const meId = req.user.id;
   const conversationId = req.params.id;
-  const limit = Number(req.query.limit || 50);
-  const offset = Number(req.query.offset || 0);
+
+  const page = parsePagination(req.query, { defaultLimit: 50 });
+  if (!page.ok) return res.status(400).json({ error: page.error });
 
   try {
     const isParticipant = await ensureParticipant(conversationId, meId);
@@ -157,8 +197,8 @@ router.get('/conversations/:id/messages', authRequired, async (req, res) => {
     const messages = await prisma.message.findMany({
       where: { conversationId },
       orderBy: { createdAt: 'asc' },
-      take: limit,
-      skip: offset,
+      take: page.limit,
+      skip: page.offset,
       include: {
         sender: {
           select: { id: true, displayName: true }
@@ -190,11 +230,35 @@ router.post('/conversations/:id/messages', authRequired, async (req, res) => {
   if (!ciphertext || ciphertext.trim().length === 0) {
     return res.status(400).json({ error: 'ciphertext is required' });
   }
+  if (!MESSAGE_TYPES.includes(type)) {
+    return res.status(400).json({ error: `Invalid type (allowed: ${MESSAGE_TYPES.join(', ')})` });
+  }
+  if (Buffer.byteLength(ciphertext, 'utf8') > MAX_CIPHERTEXT_BYTES) {
+    return res.status(400).json({ error: `ciphertext must be at most ${MAX_CIPHERTEXT_BYTES} bytes` });
+  }
+  if (
+    mediaUrl !== undefined && mediaUrl !== null && mediaUrl !== '' &&
+    !MEDIA_URL_PATTERN.test(String(mediaUrl))
+  ) {
+    return res.status(400).json({ error: 'mediaUrl must be a /files/<name> path' });
+  }
 
   try {
-    const isParticipant = await ensureParticipant(conversationId, meId);
-    if (!isParticipant) {
+    const participants = await prisma.conversationParticipant.findMany({
+      where: { conversationId },
+      select: { userId: true }
+    });
+
+    if (!participants.some((p) => p.userId === meId)) {
       return res.status(403).json({ error: 'Not a participant in this conversation' });
+    }
+
+    // Block check against every other participant before anything is stored.
+    const otherIds = participants.map((p) => p.userId).filter((id) => id !== meId);
+    for (const otherId of otherIds) {
+      if (await isBlockedBetween(meId, otherId)) {
+        return res.status(403).json({ error: 'Message not allowed due to block between users' });
+      }
     }
 
     // 1) Create message
@@ -216,15 +280,8 @@ router.post('/conversations/:id/messages', authRequired, async (req, res) => {
       data: { updatedAt: new Date() }
     });
 
-    // 3) Fetch participants (to notify recipients)
-    const participants = await prisma.conversationParticipant.findMany({
-      where: { conversationId },
-      select: { userId: true }
-    });
-
-    const recipients = participants
-      .map(p => p.userId)
-      .filter(id => id !== meId);
+    // 3) Recipients for the notification system (WS + MQTT)
+    const recipients = otherIds;
 
     // 4) Fire the notification system (WS + MQTT)
     notifyRecipients(recipients, message)

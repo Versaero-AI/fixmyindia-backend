@@ -92,7 +92,17 @@ let mockOcr = null;
 let mockOcrPort = 0;
 let nextOcrResponse = null; // body returned by the mock Cashfree OCR endpoint
 
-const created = { users: [], posts: [], tickets: [], kycs: [], files: [] };
+const created = {
+  users: [],
+  posts: [],
+  tickets: [],
+  kycs: [],
+  files: [],
+  reports: [],
+  modActions: [],
+  blocks: [],
+  conversations: []
+};
 const U = {}; // named fixture users
 
 // ---------------------------------------------------------------------------
@@ -210,6 +220,7 @@ async function createFixtures() {
   await makeUser('suspended', { displayName: 'Suspended Sam', status: 'suspended' });
   await makeUser('staff', { displayName: 'Support Staff', role: 'support' });
   await makeUser('admin', { displayName: 'Admin Ada', role: 'admin' });
+  await makeUser('mod', { displayName: 'Mod Mira', role: 'moderator' });
   await makeUser('govtUnassigned', { displayName: 'Unassigned Govt', role: 'govt' });
   await makeUser('govtAssigned', {
     displayName: 'District Govt',
@@ -370,6 +381,32 @@ after(async () => {
       await prisma.userKyc.deleteMany({ where: { id: { in: created.kycs } } });
     }
     await prisma.userKyc.deleteMany({ where: { userId: { in: created.users } } });
+    // RESTRICT foreign keys must be cleared before the users are deleted:
+    // chat rows → blocks → moderation audit rows → reports.
+    if (created.conversations.length) {
+      const msgs = await prisma.message.findMany({
+        where: { conversationId: { in: created.conversations } },
+        select: { id: true }
+      });
+      const msgIds = msgs.map((m) => m.id);
+      if (msgIds.length) {
+        await prisma.messageDelivery.deleteMany({ where: { messageId: { in: msgIds } } });
+      }
+      await prisma.message.deleteMany({ where: { conversationId: { in: created.conversations } } });
+      await prisma.conversationParticipant.deleteMany({
+        where: { conversationId: { in: created.conversations } }
+      });
+      await prisma.conversation.deleteMany({ where: { id: { in: created.conversations } } });
+    }
+    if (created.blocks.length) {
+      await prisma.block.deleteMany({ where: { id: { in: created.blocks } } });
+    }
+    if (created.modActions.length) {
+      await prisma.moderationAction.deleteMany({ where: { id: { in: created.modActions } } });
+    }
+    if (created.reports.length) {
+      await prisma.report.deleteMany({ where: { id: { in: created.reports } } });
+    }
     if (created.posts.length) {
       await prisma.post.deleteMany({ where: { id: { in: created.posts } } });
     }
@@ -1113,4 +1150,267 @@ test('review4: admin assignment normalizes stored values and scope comparison fo
   // (govtTarget's fixture row is deleted by the after() cleanup, so no
   // explicit reset is needed — and this keeps the sensitive-rate-limit
   // budget of the suite intact.)
+});
+
+// ===========================================================================
+// Group 5 — API hardening: pagination validation, private-profile privacy,
+// moderation resolve integrity, chat block/input checks.
+// NOTE: every request below uses NON-sensitive routes (never /storage,
+// /admin or POST /users/kyc) so the suite's 30/30 sensitive rate-limit
+// budget and the /auth OTP budgets stay untouched.
+// ===========================================================================
+
+test('group5: malformed limit/offset are rejected with 400 on every list route', { skip: SKIP }, async () => {
+  // Public feed — Number('abc') used to reach Prisma as NaN.
+  const nan = await api('/posts?limit=abc');
+  assert.equal(nan.status, 400);
+  const negative = await api('/posts?limit=-5');
+  assert.equal(negative.status, 400);
+  const fractional = await api('/posts?offset=1.5');
+  assert.equal(fractional.status, 400);
+  const repeated = await api('/posts?limit=10&limit=20');
+  assert.equal(repeated.status, 400);
+  // Cap: one caller can no longer ask for the whole table.
+  const tooBig = await api('/posts?limit=1000');
+  assert.equal(tooBig.status, 400);
+
+  // Valid paging still works and still returns an array.
+  const valid = await api('/posts?limit=5&offset=0');
+  assert.equal(valid.status, 200);
+  assert.ok(Array.isArray(valid.body));
+
+  // The same parsing is wired into the authenticated list routes.
+  const govtBad = await api('/govt/posts?limit=abc', { token: mintToken(U.govtAssigned) });
+  assert.equal(govtBad.status, 400);
+  const notifBad = await api('/notifications?offset=xyz', { token: mintToken(U.owner) });
+  assert.equal(notifBad.status, 400);
+  const staffBad = await api('/support/staff/tickets?limit=ten', { token: mintToken(U.staff) });
+  assert.equal(staffBad.status, 400);
+});
+
+test('group5: private profiles hide follower lists and E2EE keys from everyone else', { skip: SKIP }, async () => {
+  const priv = U.other; // fixture: profileVisibility = 'private'
+
+  // Follower/following lists: anonymous + non-owner are refused…
+  const anonFollowers = await api(`/follow/followers/${priv.id}`);
+  assert.equal(anonFollowers.status, 403);
+  const outsiderFollowers = await api(`/follow/followers/${priv.id}`, { token: mintToken(U.owner) });
+  assert.equal(outsiderFollowers.status, 403);
+  const outsiderFollowing = await api(`/follow/following/${priv.id}`, { token: mintToken(U.owner) });
+  assert.equal(outsiderFollowing.status, 403);
+
+  // …while the owner and staff still see them.
+  const ownerFollowers = await api(`/follow/followers/${priv.id}`, { token: mintToken(priv) });
+  assert.equal(ownerFollowers.status, 200);
+  assert.ok(Array.isArray(ownerFollowers.body));
+  const staffFollowing = await api(`/follow/following/${priv.id}`, { token: mintToken(U.staff) });
+  assert.equal(staffFollowing.status, 200);
+
+  // Public profiles are unchanged for anonymous callers.
+  const publicFollowers = await api(`/follow/followers/${U.owner.id}`);
+  assert.equal(publicFollowers.status, 200);
+
+  // E2EE public keys follow the same rule (they are profile-derived data).
+  const anonKeys = await api(`/users/keys/${priv.id}`);
+  assert.equal(anonKeys.status, 403);
+  const outsiderKeys = await api(`/users/keys/${priv.id}`, { token: mintToken(U.owner) });
+  assert.equal(outsiderKeys.status, 403);
+  const ownerKeys = await api(`/users/keys/${priv.id}`, { token: mintToken(priv) });
+  assert.equal(ownerKeys.status, 200);
+  assert.ok(Array.isArray(ownerKeys.body));
+  const staffKeys = await api(`/users/keys/${priv.id}`, { token: mintToken(U.staff) });
+  assert.equal(staffKeys.status, 200);
+
+  // Public accounts stay bootstrappable for E2EE (behaviour preserved).
+  const publicKeys = await api(`/users/keys/${U.owner.id}`);
+  assert.equal(publicKeys.status, 200);
+  assert.ok(Array.isArray(publicKeys.body));
+
+  // An unknown user is a 404, not an empty key set.
+  const missing = await api('/users/keys/00000000-0000-0000-0000-000000000000');
+  assert.equal(missing.status, 404);
+});
+
+test('group5: moderation resolve enforces the action allowlist and single-shot claim', { skip: SKIP }, async () => {
+  const target = await makePost({ userId: U.owner.id, status: 'active', state: 'Odisha', district: 'Cuttack' });
+  const report = await prisma.report.create({
+    data: {
+      targetType: 'post',
+      targetId: target.id,
+      reporterId: U.owner.id,
+      reasonCode: 'spam',
+      reasonText: 'group5 fixture report',
+      status: 'pending'
+    }
+  });
+  created.reports.push(report.id);
+
+  const mod = mintToken(U.mod);
+
+  // An action that does not belong to a post report is refused…
+  const wrongAction = await api(`/moderation/reports/${report.id}/resolve`, {
+    method: 'POST',
+    token: mod,
+    body: { action: 'ban_user' }
+  });
+  assert.equal(wrongAction.status, 400);
+
+  // …and so is an action nobody has ever heard of.
+  const unknownAction = await api(`/moderation/reports/${report.id}/resolve`, {
+    method: 'POST',
+    token: mod,
+    body: { action: 'destroy_everything' }
+  });
+  assert.equal(unknownAction.status, 400);
+
+  // Neither refusal may touch the report or the target.
+  let row = await prisma.report.findUnique({ where: { id: report.id } });
+  assert.equal(row.status, 'pending', 'a refused action must not mark the report handled');
+  let post = await prisma.post.findUnique({ where: { id: target.id } });
+  assert.equal(post.status, 'active');
+
+  // A valid action resolves report + target + audit row in one transaction.
+  const ok = await api(`/moderation/reports/${report.id}/resolve`, {
+    method: 'POST',
+    token: mod,
+    body: { action: 'remove_post', note: 'group5 fixture' }
+  });
+  assert.equal(ok.status, 200);
+  assert.equal(ok.body.report.status, 'action_taken');
+  assert.equal(ok.body.targetUpdated.status, 'removed');
+
+  row = await prisma.report.findUnique({ where: { id: report.id } });
+  assert.equal(row.status, 'action_taken');
+  assert.equal(row.handledById, U.mod.id);
+
+  post = await prisma.post.findUnique({ where: { id: target.id } });
+  assert.equal(post.status, 'removed');
+
+  const actions = await prisma.moderationAction.findMany({ where: { targetId: target.id } });
+  assert.equal(actions.length, 1, 'exactly one audit row');
+  assert.equal(actions[0].action, 'remove_post');
+  created.modActions.push(...actions.map((a) => a.id));
+
+  // Re-resolving an already-handled report is refused (claim-first).
+  const again = await api(`/moderation/reports/${report.id}/resolve`, {
+    method: 'POST',
+    token: mod,
+    body: { action: 'approve_post' }
+  });
+  assert.equal(again.status, 409);
+
+  // Two moderators racing on one fresh report: exactly one may win.
+  const raceTarget = await makePost({ userId: U.owner.id, status: 'active', state: 'Odisha', district: 'Cuttack' });
+  const raceReport = await prisma.report.create({
+    data: {
+      targetType: 'post',
+      targetId: raceTarget.id,
+      reporterId: U.owner.id,
+      reasonCode: 'spam',
+      status: 'pending'
+    }
+  });
+  created.reports.push(raceReport.id);
+
+  const [r1, r2] = await Promise.all([
+    api(`/moderation/reports/${raceReport.id}/resolve`, {
+      method: 'POST',
+      token: mod,
+      body: { action: 'approve_post' }
+    }),
+    api(`/moderation/reports/${raceReport.id}/resolve`, {
+      method: 'POST',
+      token: mod,
+      body: { action: 'remove_post' }
+    })
+  ]);
+  assert.deepEqual([r1.status, r2.status].sort(), [200, 409], 'exactly one winner');
+
+  const raceActions = await prisma.moderationAction.findMany({ where: { targetId: raceTarget.id } });
+  assert.equal(raceActions.length, 1, 'the losing request must not leave an audit row');
+  created.modActions.push(...raceActions.map((a) => a.id));
+});
+
+test('group5: chat enforces input validation and block checks on create + send', { skip: SKIP }, async () => {
+  const me = mintToken(U.kycA); // KYC-verified by an earlier test
+
+  // 1) Happy path: a KYC-verified user opens a 1-1 conversation.
+  const opened = await api('/chat/conversations', {
+    method: 'POST',
+    token: me,
+    body: { userId: U.kycB.id }
+  });
+  assert.equal(opened.status, 200);
+  const convoId = opened.body.id;
+  created.conversations.push(convoId);
+
+  // 2) Message input validation — all refused BEFORE anything is stored.
+  const badType = await api(`/chat/conversations/${convoId}/messages`, {
+    method: 'POST',
+    token: me,
+    body: { type: 'sticker', ciphertext: 'x' }
+  });
+  assert.equal(badType.status, 400);
+
+  const huge = await api(`/chat/conversations/${convoId}/messages`, {
+    method: 'POST',
+    token: me,
+    body: { ciphertext: 'a'.repeat(64 * 1024 + 1) }
+  });
+  assert.equal(huge.status, 400);
+
+  const badMedia = await api(`/chat/conversations/${convoId}/messages`, {
+    method: 'POST',
+    token: me,
+    body: { ciphertext: 'x', mediaUrl: 'https://evil.example/steal' }
+  });
+  assert.equal(badMedia.status, 400);
+
+  const traversal = await api(`/chat/conversations/${convoId}/messages`, {
+    method: 'POST',
+    token: me,
+    body: { ciphertext: 'x', mediaUrl: '/files/../secret' }
+  });
+  assert.equal(traversal.status, 400);
+
+  // A well-formed message still goes through (functionality preserved).
+  const good = await api(`/chat/conversations/${convoId}/messages`, {
+    method: 'POST',
+    token: me,
+    body: { ciphertext: 'group5-fixture-message' }
+  });
+  assert.equal(good.status, 200);
+  assert.equal(good.body.type, 'text');
+
+  // Message-list paging is validated too (participant-scoped, non-sensitive).
+  const badPage = await api(`/chat/conversations/${convoId}/messages?limit=abc`, { token: me });
+  assert.equal(badPage.status, 400);
+  const goodPage = await api(`/chat/conversations/${convoId}/messages?limit=10`, { token: me });
+  assert.equal(goodPage.status, 200);
+  assert.ok(Array.isArray(goodPage.body));
+
+  // 3) A block in either direction gates BOTH create and send.
+  const block = await prisma.block.create({
+    data: { blockerId: U.kycB.id, blockedId: U.kycA.id }
+  });
+  created.blocks.push(block.id);
+
+  const sendBlocked = await api(`/chat/conversations/${convoId}/messages`, {
+    method: 'POST',
+    token: me,
+    body: { ciphertext: 'must not land' }
+  });
+  assert.equal(sendBlocked.status, 403);
+
+  const createBlocked = await api('/chat/conversations', {
+    method: 'POST',
+    token: me,
+    body: { userId: U.kycB.id }
+  });
+  assert.equal(createBlocked.status, 403);
+
+  // The blocked message really was not stored.
+  const after = await api(`/chat/conversations/${convoId}/messages`, { token: me });
+  assert.equal(after.status, 200);
+  assert.equal(after.body.length, 1, 'only the pre-block message may exist');
 });

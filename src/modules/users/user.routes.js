@@ -4,6 +4,7 @@ const router = express.Router();
 const crypto = require('crypto');
 const prisma = require('../../config/prisma');
 const { authRequired, optionalAuth } = require('../../middleware/auth');
+const { canViewProfile } = require('../../lib/profilePrivacy');
 const { sensitiveLimiter, wsTicketLimiter } = require('../../middleware/rateLimit');
 const { hashDoc, docHashLookupCandidates, normalizeDocNumber, validateDocNumber } = require('../../lib/docHash');
 const { validateUpload } = require('../../lib/fileType');
@@ -849,10 +850,25 @@ router.get('/keys/me', authRequired, async (req, res) => {
 });
 
 // GET /users/keys/:userId
-router.get('/keys/:userId', async (req, res) => {
+// E2EE public keys are profile-derived data: keys of a profileVisibility
+// 'private' account are returned only to its owner and to staff (the same
+// rule as the profile page). optionalAuth because a token can only GRANT
+// access — anonymous callers keep reading public accounts unchanged.
+router.get('/keys/:userId', optionalAuth, async (req, res) => {
   const userId = req.params.userId;
 
   try {
+    const owner = await prisma.user.findUnique({
+      where: { id: userId },
+      select: { id: true, profileVisibility: true }
+    });
+    if (!owner) {
+      return res.status(404).json({ error: 'User not found' });
+    }
+    if (!canViewProfile(req.user, owner)) {
+      return res.status(403).json({ error: 'Private profile' });
+    }
+
     const keys = await prisma.userKey.findMany({
       where: { userId, isActive: true },
       orderBy: { createdAt: 'desc' }
@@ -1067,14 +1083,8 @@ router.get('/:id', optionalAuth, async (req, res) => {
 
     if (!user) return res.status(404).json({ error: 'User not found' });
 
-    if (user.profileVisibility === 'private') {
-      const isOwner = req.user && req.user.id === user.id;
-      const isStaff =
-        req.user &&
-        ['moderator', 'support', 'admin'].includes(req.user.role);
-      if (!isOwner && !isStaff) {
-        return res.status(403).json({ error: 'Private profile' });
-      }
+    if (!canViewProfile(req.user, user)) {
+      return res.status(403).json({ error: 'Private profile' });
     }
 
     res.json(user);

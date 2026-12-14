@@ -3,6 +3,7 @@ const express = require('express');
 const router = express.Router();
 const prisma = require('../../config/prisma');
 const { authRequired, requireRole } = require('../../middleware/auth');
+const { parsePagination } = require('../../lib/pagination');
 
 // All routes here are admin-only
 router.use(authRequired, requireRole('admin'));
@@ -12,10 +13,11 @@ router.get('/users', async (req, res) => {
   const {
     role,
     status,
-    q,
-    limit = 50,
-    offset = 0
+    q
   } = req.query;
+
+  const page = parsePagination(req.query, { defaultLimit: 50 });
+  if (!page.ok) return res.status(400).json({ error: page.error });
 
   const where = {};
 
@@ -34,8 +36,8 @@ router.get('/users', async (req, res) => {
     const users = await prisma.user.findMany({
       where,
       orderBy: { createdAt: 'desc' },
-      take: Number(limit),
-      skip: Number(offset),
+      take: page.limit,
+      skip: page.offset,
       select: {
         id: true,
         phone: true,

@@ -3,6 +3,7 @@ const express = require('express');
 const router = express.Router();
 const prisma = require('../../config/prisma');
 const { authRequired, requireAnyRole } = require('../../middleware/auth');
+const { parsePagination } = require('../../lib/pagination');
 
 // Helpers
 const staffRoles = ['support', 'moderator', 'admin'];
@@ -208,7 +209,10 @@ router.post('/tickets/:id/messages', authRequired, async (req, res) => {
 
 // GET /support/staff/tickets?status=&unassignedOnly=&limit=&offset=
 router.get('/staff/tickets', authRequired, staffOnly, async (req, res) => {
-    const { status, unassignedOnly = 'false', limit = 50, offset = 0 } = req.query;
+    const { status, unassignedOnly = 'false' } = req.query;
+
+    const page = parsePagination(req.query, { defaultLimit: 50 });
+    if (!page.ok) return res.status(400).json({ error: page.error });
 
     const where = {};
 
@@ -221,8 +225,8 @@ router.get('/staff/tickets', authRequired, staffOnly, async (req, res) => {
         const tickets = await prisma.supportTicket.findMany({
             where,
             orderBy: { createdAt: 'asc' },
-            take: Number(limit),
-            skip: Number(offset),
+            take: page.limit,
+            skip: page.offset,
             include: {
                 user: {
                     select: { id: true, displayName: true, username: true, phone: true }

@@ -3,11 +3,15 @@ const express = require('express');
 const router = express.Router();
 const prisma = require('../../config/prisma');
 const { authRequired } = require('../../middleware/auth');
+const { parsePagination } = require('../../lib/pagination');
 
 // GET /notifications?unreadOnly=true&limit=&offset=
 router.get('/', authRequired, async (req, res) => {
   const userId = req.user.id;
-  const { unreadOnly = 'false', limit = 50, offset = 0 } = req.query;
+  const { unreadOnly = 'false' } = req.query;
+
+  const page = parsePagination(req.query, { defaultLimit: 50 });
+  if (!page.ok) return res.status(400).json({ error: page.error });
 
   const where = { userId };
   if (String(unreadOnly).toLowerCase() === 'true') {
@@ -18,8 +22,8 @@ router.get('/', authRequired, async (req, res) => {
     const notifications = await prisma.notification.findMany({
       where,
       orderBy: { createdAt: 'desc' },
-      take: Number(limit),
-      skip: Number(offset),
+      take: page.limit,
+      skip: page.offset,
     });
 
     res.json(notifications);

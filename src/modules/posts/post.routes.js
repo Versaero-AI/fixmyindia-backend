@@ -3,6 +3,7 @@ const express = require('express');
 const router = express.Router();
 const prisma = require('../../config/prisma');
 const { authRequired, requireKycVerified } = require('../../middleware/auth');
+const { parsePagination } = require('../../lib/pagination');
 
 // India bounds (approx)
 function isInsideIndia(lat, lng) {
@@ -84,7 +85,10 @@ router.post('/', authRequired, requireKycVerified, async (req, res) => {
 // GET /posts?district=&state=&sort=&limit=&offset=
 router.get('/', async (req, res) => {
   try {
-    const { district, state, sort = 'recent', limit = 20, offset = 0 } = req.query;
+    const { district, state, sort = 'recent' } = req.query;
+
+    const page = parsePagination(req.query, { defaultLimit: 20 });
+    if (!page.ok) return res.status(400).json({ error: page.error });
 
     const where = {
       status: 'active', // only show approved posts in feed
@@ -102,8 +106,8 @@ router.get('/', async (req, res) => {
     const posts = await prisma.post.findMany({
       where,
       orderBy,
-      take: Number(limit),
-      skip: Number(offset),
+      take: page.limit,
+      skip: page.offset,
       include: {
         user: {
           select: {

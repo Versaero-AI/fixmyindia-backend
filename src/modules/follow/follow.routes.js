@@ -2,7 +2,8 @@
 const express = require('express');
 const router = express.Router();
 const prisma = require('../../config/prisma');
-const { authRequired, requireKycVerified } = require('../../middleware/auth');
+const { authRequired, requireKycVerified, optionalAuth } = require('../../middleware/auth');
+const { canViewProfile } = require('../../lib/profilePrivacy');
 
 // POST /follow/:userId  → follow a user
 router.post('/:userId', authRequired, requireKycVerified, async (req, res) => {
@@ -140,13 +141,18 @@ router.get('/followers/me', authRequired, async (req, res) => {
 });
 
 // GET /follow/following/:userId → who that user follows
-router.get('/following/:userId', async (req, res) => {
+// optionalAuth: the caller's identity can only GRANT access to a private
+// profile's data — anonymous callers keep reading public profiles unchanged.
+router.get('/following/:userId', optionalAuth, async (req, res) => {
   const userId = req.params.userId;
 
   try {
     const exists = await prisma.user.findUnique({ where: { id: userId } });
     if (!exists) {
       return res.status(404).json({ error: 'User not found' });
+    }
+    if (!canViewProfile(req.user, exists)) {
+      return res.status(403).json({ error: 'Private profile' });
     }
 
     const follows = await prisma.follow.findMany({
@@ -174,13 +180,17 @@ router.get('/following/:userId', async (req, res) => {
 });
 
 // GET /follow/followers/:userId → who follows that user
-router.get('/followers/:userId', async (req, res) => {
+// Same private-profile rule as /follow/following/:userId.
+router.get('/followers/:userId', optionalAuth, async (req, res) => {
   const userId = req.params.userId;
 
   try {
     const exists = await prisma.user.findUnique({ where: { id: userId } });
     if (!exists) {
       return res.status(404).json({ error: 'User not found' });
+    }
+    if (!canViewProfile(req.user, exists)) {
+      return res.status(403).json({ error: 'Private profile' });
     }
 
     const followers = await prisma.follow.findMany({

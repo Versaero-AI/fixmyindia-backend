@@ -4,6 +4,7 @@ const router = express.Router();
 const prisma = require('../../config/prisma');
 const { authRequired } = require('../../middleware/auth');
 const { resolveGovtScope, isPostInJurisdiction } = require('../../lib/jurisdiction');
+const { parsePagination } = require('../../lib/pagination');
 
 // Middleware: only govt (or admin) users, and loads the requester's
 // authoritative jurisdiction assignment from the DB (never from the client).
@@ -44,9 +45,7 @@ router.get('/posts', authRequired, govtOnly, async (req, res) => {
     state,
     district,
     status = 'active',
-    govtStatus,
-    limit = 50,
-    offset = 0
+    govtStatus
   } = req.query;
 
   const resolution = resolveGovtScope({
@@ -58,6 +57,11 @@ router.get('/posts', authRequired, govtOnly, async (req, res) => {
   if (!resolution.ok) {
     return res.status(resolution.status).json({ error: resolution.error });
   }
+
+  // Parsed only after authorization: a caller outside the jurisdiction gets
+  // 403 regardless of how malformed their paging parameters are.
+  const page = parsePagination(req.query, { defaultLimit: 50 });
+  if (!page.ok) return res.status(400).json({ error: page.error });
 
   const where = {};
   // Case/whitespace-insensitive matching so assignment and stored post
@@ -75,8 +79,8 @@ router.get('/posts', authRequired, govtOnly, async (req, res) => {
     const posts = await prisma.post.findMany({
       where,
       orderBy: { createdAt: 'desc' },
-      take: Number(limit),
-      skip: Number(offset),
+      take: page.limit,
+      skip: page.offset,
       include: {
         _count: {
           select: { votes: true, comments: true }
