@@ -49,5 +49,8 @@
   },
   "devDependencies": {
     "nodemon": "^3.1.11"
+  },
+  "overrides": {
+    "effect": "3.22.6"
   }
 }

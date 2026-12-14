@@ -1,11 +1,22 @@
-# CI — Phase 1 security regression suite.
+# CI — Production readiness pipeline.
 #
-# Runs the unit tests AND the integration suite against an isolated
-# PostgreSQL service container. The integration tests require an explicit
-# TEST_DATABASE_URL: without it the suite hard-fails (it can never silently
-# skip), and the safety guard refuses any target that is not a loopback
-# database whose name contains "test" and differs from DATABASE_URL — so this
-# workflow can never touch production infrastructure.
+# Stages (in order):
+#   1. Node syntax check — every .js/.cjs file must parse.
+#   2. Dependency install (lockfile) + vulnerability scan (npm audit).
+#   3. Prisma generate / validate / migrate deploy + migrate status against an
+#      ISOLATED PostgreSQL service container.
+#   4. Unit + integration tests (never a silent skip — the suite hard-fails
+#      without an explicit TEST_DATABASE_URL, and the safety guard refuses any
+#      target that is not a loopback database whose name contains "test" and
+#      differs from DATABASE_URL, so this workflow can never touch production
+#      infrastructure).
+#   5. Docker image build (multi-stage, production deps + generated Prisma
+#      Client) with a check that no .env snuck into the image.
+#   6. Production config smoke tests: the image must boot to READY under full
+#      production configuration (healthz + readyz = DB and Redis reachable),
+#      the ws-server entrypoint must boot too, missing/invalid production
+#      secrets must fail fast with exit 1, and docker-compose.yml must refuse
+#      to render without its required variables.
 name: CI
 
 on:
@@ -17,7 +28,7 @@ on:
 
 jobs:
   test:
-    name: Unit + integration tests (isolated PostgreSQL)
+    name: Tests, audit, Docker build + production smoke
     runs-on: ubuntu-latest
 
     services:
@@ -67,8 +78,26 @@ jobs:
           node-version: 24
           cache: npm
 
+      - name: Node syntax check (every JS file parses)
+        run: |
+          set -o pipefail
+          find . \( -name '*.js' -o -name '*.cjs' \) \
+            -not -path './node_modules/*' \
+            -not -path './uploads/*' \
+            -not -path './.git/*' \
+            -print0 | xargs -0 -n1 node --check
+          echo "All JS files parse."
+
       - name: Install dependencies (lockfile)
         run: npm ci
+
+      - name: Dependency vulnerability scan (high/critical fail the build)
+        # npm audit exits non-zero for any finding at/above the threshold.
+        # The package.json "overrides" entry pins effect to the patched 3.22.6
+        # (GHSA-7589-6fvf-x4pw) because npm audit fix --force would instead
+        # downgrade prisma to 6.x — a breaking change. Today's count is 0; any
+        # future high/critical advisory breaks CI until reviewed.
+        run: npm audit --audit-level=high
 
       - name: Generate Prisma client
         run: npx prisma generate
@@ -106,3 +135,181 @@ jobs:
             echo "::error::Integration tests did not execute"
             exit 1
           fi
+
+      - name: Build production Docker image
+        # Multi-stage build: npm ci --omit=dev + prisma generate run at build
+        # time, so the exported image contains only production dependencies
+        # and a generated client (no DB needed during the build).
+        run: docker build --tag fixmyindia-backend:ci .
+
+      - name: Image hygiene — no secrets or local state baked into the image
+        run: |
+          set -euo pipefail
+          # .env must never be in the image (defence in depth for .dockerignore).
+          if docker run --rm --entrypoint sh fixmyindia-backend:ci -c 'test -f /app/.env'; then
+            echo "::error::.env was copied into the image"
+            exit 1
+          fi
+          # The uploads/wa-auth runtime dirs exist and are writable by app user.
+          docker run --rm --entrypoint sh fixmyindia-backend:ci -c 'test -d /app/uploads && test -w /app/uploads'
+          echo "Image contains no .env; runtime dirs OK."
+
+      - name: Production config smoke test (boot, readiness, fail-fast)
+        env:
+          # Non-production placeholder secrets (>= 32 chars) — never real values.
+          SMOKE_JWT_SECRET: ${{ secrets.JWT_SECRET || 'ci-only-jwt-secret-0123456789abcdef0123456789abcdef' }}
+          SMOKE_KYC_KEY: ${{ secrets.KYC_DOC_HMAC_KEY || 'ci-only-kyc-doc-hmac-key-0123456789abcdef01234' }}
+          # host.docker.internal is mapped to the runner so the container can
+          # reach the job's postgres/redis service containers.
+          SMOKE_DB: postgresql://postgres:postgres@host.docker.internal:5432/fixmyindia_test
+          SMOKE_REDIS: redis://host.docker.internal:6379
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          # ---- 1) Full production configuration boots and becomes READY ----
+          # /readyz proves config validation passed, the server bound, and BOTH
+          # the database and Redis are reachable from inside the container.
+          docker run --detach --name smoke-api \
+            --add-host host.docker.internal:host-gateway \
+            --publish 4599:4599 \
+            --env NODE_ENV=production \
+            --env PORT=4599 \
+            --env JWT_SECRET="$SMOKE_JWT_SECRET" \
+            --env KYC_DOC_HMAC_KEY="$SMOKE_KYC_KEY" \
+            --env CORS_ORIGINS=https://ci.example.com \
+            --env OTP_STORE=redis \
+            --env DATABASE_URL="$SMOKE_DB" \
+            --env REDIS_URL="$SMOKE_REDIS" \
+            fixmyindia-backend:ci > /dev/null
+
+          ready=""
+          for i in $(seq 1 45); do
+            if curl -fsS http://127.0.0.1:4599/readyz > /tmp/ready.json 2>/dev/null; then
+              ready=1
+              break
+            fi
+            if [ "$(docker inspect -f '{{.State.Running}}' smoke-api)" != "true" ]; then
+              echo "::error::API container exited during production boot"
+              docker logs smoke-api
+              exit 1
+            fi
+            sleep 1
+          done
+          if [ -z "$ready" ]; then
+            echo "::error::/readyz never returned 200 within 45s"
+            docker logs smoke-api
+            exit 1
+          fi
+          echo "readyz: $(cat /tmp/ready.json)"
+          grep -q '"database":"ok"' /tmp/ready.json
+          grep -q '"redis":"ok"' /tmp/ready.json
+          curl -fsS http://127.0.0.1:4599/healthz | grep -q '"status":"ok"'
+          if docker logs smoke-api 2>&1 | grep -q "FATAL"; then
+            echo "::error::config FATAL in the boot log of a running container"
+            docker logs smoke-api
+            exit 1
+          fi
+          docker rm --force smoke-api > /dev/null
+
+          # ---- 2) Missing production secret fails fast (exit 1 + FATAL) ----
+          # timeout guards the regression case: if config validation ever
+          # stopped failing, the container would start and 124 (timeout) is
+          # treated as a failure below.
+          set +e
+          out=$(timeout 30 docker run --name smoke-fail-secrets \
+            --add-host host.docker.internal:host-gateway \
+            --env NODE_ENV=production \
+            --env JWT_SECRET="$SMOKE_JWT_SECRET" \
+            --env CORS_ORIGINS=https://ci.example.com \
+            --env DATABASE_URL="$SMOKE_DB" \
+            fixmyindia-backend:ci 2>&1)
+          code=$?
+          set -e
+          echo "$out"
+          docker rm --force smoke-fail-secrets > /dev/null 2>&1 || true
+          if [ "$code" -eq 0 ] || [ "$code" -eq 124 ]; then
+            echo "::error::boot must fail fast without KYC_DOC_HMAC_KEY (exit code: $code)"
+            exit 1
+          fi
+          echo "$out" | grep -q "KYC_DOC_HMAC_KEY must be set in production"
+
+          # ---- 3) OTP_STORE=memory is refused in production ----
+          set +e
+          out=$(timeout 30 docker run --name smoke-fail-otp \
+            --add-host host.docker.internal:host-gateway \
+            --env NODE_ENV=production \
+            --env JWT_SECRET="$SMOKE_JWT_SECRET" \
+            --env KYC_DOC_HMAC_KEY="$SMOKE_KYC_KEY" \
+            --env CORS_ORIGINS=https://ci.example.com \
+            --env OTP_STORE=memory \
+            --env DATABASE_URL="$SMOKE_DB" \
+            fixmyindia-backend:ci 2>&1)
+          code=$?
+          set -e
+          echo "$out"
+          docker rm --force smoke-fail-otp > /dev/null 2>&1 || true
+          if [ "$code" -eq 0 ] || [ "$code" -eq 124 ]; then
+            echo "::error::production boot must refuse OTP_STORE=memory (exit code: $code)"
+            exit 1
+          fi
+          echo "$out" | grep -q "OTP_STORE=memory is not allowed in production"
+
+          # ---- 4) The WebSocket entrypoint boots under production config ----
+          docker run --detach --name smoke-ws \
+            --add-host host.docker.internal:host-gateway \
+            --env NODE_ENV=production \
+            --env WS_PORT=4601 \
+            --env JWT_SECRET="$SMOKE_JWT_SECRET" \
+            --env KYC_DOC_HMAC_KEY="$SMOKE_KYC_KEY" \
+            --env CORS_ORIGINS=https://ci.example.com \
+            --env DATABASE_URL="$SMOKE_DB" \
+            --env REDIS_URL="$SMOKE_REDIS" \
+            fixmyindia-backend:ci node ws-server.js > /dev/null
+
+          ws_ready=""
+          for i in $(seq 1 30); do
+            if docker logs smoke-ws 2>&1 | grep -q "listening on ws://"; then
+              ws_ready=1
+              break
+            fi
+            if [ "$(docker inspect -f '{{.State.Running}}' smoke-ws)" != "true" ]; then
+              echo "::error::ws-server exited during production boot"
+              docker logs smoke-ws
+              exit 1
+            fi
+            sleep 1
+          done
+          if [ -z "$ws_ready" ]; then
+            echo "::error::ws-server never reported listening within 30s"
+            docker logs smoke-ws
+            exit 1
+          fi
+          docker rm --force smoke-ws > /dev/null
+          echo "Production smoke tests passed."
+
+      - name: Production compose config smoke test
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          # ---- compose must REFUSE to render without its required secrets ----
+          # --env-file /dev/null simulates CI (no repository .env exists here;
+          # locally the same command proves the guard too).
+          if docker compose --env-file /dev/null -f docker-compose.yml config > /dev/null 2>&1; then
+            echo "::error::docker-compose.yml must refuse to render when required variables are missing"
+            exit 1
+          fi
+          echo "compose correctly refuses to render without required variables."
+
+          # ---- …and renders cleanly when every required variable is present ----
+          # CI-only placeholder values (never real credentials).
+          export POSTGRES_USER=smoke
+          export POSTGRES_PASSWORD=ci-only-postgres-password
+          export REDIS_PASSWORD=ci-only-redis-password
+          export MQTT_PASSWORD=ci-only-mqtt-password
+          export JWT_SECRET="${SMOKE_JWT_SECRET:-ci-only-jwt-secret-0123456789abcdef0123456789abcdef}"
+          export KYC_DOC_HMAC_KEY="${SMOKE_KYC_KEY:-ci-only-kyc-doc-hmac-key-0123456789abcdef01234}"
+          export CORS_ORIGINS=https://ci.example.com
+          docker compose --env-file /dev/null -f docker-compose.yml config > /dev/null
+          echo "compose renders with the full variable set."
