@@ -4,12 +4,14 @@ const router = express.Router();
 const jwt = require('jsonwebtoken');
 const prisma = require('../../config/prisma');
 const whatsapp = require('../../services/whatsapp');
-const { normalizePhone, generateOtp, pruneStore, checkOtp } = require('../../lib/otp');
+const { normalizePhone, generateOtp } = require('../../lib/otp');
+const { issueOtp, verifyOtp, OtpStoreUnavailable } = require('../../lib/otpStore');
 
-// In-memory OTP stores (dev only — use Redis for multi-instance deployments)
-// phone -> { otp, createdAt, attempts }
-const loginOtpStore = new Map();
-const enableOtpStore = new Map();
+// OTP persistence lives in src/lib/otpStore.js: Redis (shared, HMAC'd,
+// atomic) in production, an identical process-local store in development.
+// Every endpoint below fails CLOSED with 503 when the store is unavailable —
+// it never falls back to a per-process store and never treats an unchecked
+// code as verified.
 
 // Only log OTPs outside production — logs are often shipped to third parties
 function logFallbackOtp(kind, phone, otp) {
@@ -18,6 +20,16 @@ function logFallbackOtp(kind, phone, otp) {
     return;
   }
   console.log(`(FALLBACK) ${kind} OTP for ${phone}: ${otp}`);
+}
+
+/** Fail-closed response for an unusable OTP store (never a silent fallback). */
+function storeUnavailable(res, err) {
+  // OtpStoreUnavailable wraps every expected store failure (disconnect,
+  // timeout, missing key material). Anything else is logged distinctly so an
+  // unexpected bug is never mistaken for a Redis blip.
+  const expected = err instanceof OtpStoreUnavailable;
+  console.error('[otp] store unavailable:', expected ? err.code : 'unexpected', err && err.name);
+  return res.status(503).json({ error: 'Service temporarily unavailable' });
 }
 
 function issueToken(user) {
@@ -53,8 +65,22 @@ router.post('/request-otp', async (req, res) => {
   }
 
   const otp = generateOtp();
-  pruneStore(loginOtpStore);
-  loginOtpStore.set(phone, { otp, createdAt: Date.now(), attempts: 0 });
+
+  // Persist BEFORE attempting delivery: the code must be verifiable by any
+  // instance, and the per-phone throttle must be applied atomically.
+  let issued;
+  try {
+    issued = await issueOtp('login', phone, otp);
+  } catch (err) {
+    return storeUnavailable(res, err);
+  }
+  if (!issued.ok) {
+    // Throttled: refuse instead of sending yet another message (and instead
+    // of overwriting the code the user is about to type).
+    const retryAfter = Math.max(1, Math.ceil((issued.retryAfterMs || 0) / 1000));
+    res.setHeader('Retry-After', String(retryAfter));
+    return res.status(429).json({ error: 'Please wait before requesting another code' });
+  }
 
   try {
     const sent = await whatsapp.sendOtpViaWhatsApp(phone, otp);
@@ -78,22 +104,24 @@ router.post('/verify-otp', async (req, res) => {
     return res.status(400).json({ error: 'Phone & OTP required' });
   }
 
-  const record = loginOtpStore.get(phone);
+  let result;
+  try {
+    result = await verifyOtp('login', phone, otp);
+  } catch (err) {
+    // Fail CLOSED: an unreachable store must never look like a wrong code
+    // (that would let a caller burn the attempt budget) nor like a pass.
+    return storeUnavailable(res, err);
+  }
 
-  const result = checkOtp(record, otp);
   if (!result.ok) {
     if (result.reason === 'expired') {
-      loginOtpStore.delete(phone);
       return res.status(400).json({ error: 'OTP expired, please request a new one' });
     }
     if (result.reason === 'locked') {
-      loginOtpStore.delete(phone);
       return res.status(429).json({ error: 'Too many wrong attempts, please request a new OTP' });
     }
     return res.status(400).json({ error: 'Invalid OTP' });
   }
-
-  loginOtpStore.delete(phone);
 
   let user = await findUserByPhone(phone, req.body?.phone);
 
@@ -149,12 +177,18 @@ router.post('/enable-request-otp', async (req, res) => {
   }
 
   const otp = generateOtp();
-  pruneStore(enableOtpStore);
-  enableOtpStore.set(phone, {
-    otp,
-    createdAt: Date.now(),
-    attempts: 0
-  });
+
+  let issued;
+  try {
+    issued = await issueOtp('enable', phone, otp);
+  } catch (err) {
+    return storeUnavailable(res, err);
+  }
+  if (!issued.ok) {
+    const retryAfter = Math.max(1, Math.ceil((issued.retryAfterMs || 0) / 1000));
+    res.setHeader('Retry-After', String(retryAfter));
+    return res.status(429).json({ error: 'Please wait before requesting another code' });
+  }
 
   try {
     const sent = await whatsapp.sendOtpViaWhatsApp(phone, otp);
@@ -178,22 +212,22 @@ router.post('/enable-verify', async (req, res) => {
     return res.status(400).json({ error: 'Phone & OTP required' });
   }
 
-  const record = enableOtpStore.get(phone);
+  let result;
+  try {
+    result = await verifyOtp('enable', phone, otp);
+  } catch (err) {
+    return storeUnavailable(res, err);
+  }
 
-  const result = checkOtp(record, otp);
   if (!result.ok) {
     if (result.reason === 'expired') {
-      enableOtpStore.delete(phone);
       return res.status(400).json({ error: 'OTP expired, please request a new one' });
     }
     if (result.reason === 'locked') {
-      enableOtpStore.delete(phone);
       return res.status(429).json({ error: 'Too many wrong attempts, please request a new OTP' });
     }
     return res.status(400).json({ error: 'Invalid OTP' });
   }
-
-  enableOtpStore.delete(phone);
 
   let user = await findUserByPhone(phone, req.body?.phone);
 

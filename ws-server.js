@@ -24,7 +24,7 @@ const WebSocket = require('ws');
 
 const log = require('./src/lib/logger');
 const { validateConfig } = require('./src/lib/config');
-const { redis, redisSub, readEventsAfter, quit: quitRedis } = require('./src/lib/redis');
+const { redis, redisSub, redisFailFast, withTimeout, readEventsAfter, quit: quitRedis } = require('./src/lib/redis');
 const prisma = require(path.join(__dirname, 'src', 'config', 'prisma'));
 const metrics = require('./src/lib/metrics');
 
@@ -72,6 +72,24 @@ local v = redis.call('GET', KEYS[1])
 if v then redis.call('DEL', KEYS[1]) end
 return v
 `;
+
+// Per-IP handshake counter, atomic: INCR plus first-hit expiry in one script.
+// Doing the expire as a separate command left a window where the key could be
+// created WITHOUT a TTL, permanently locking that IP out after enough hits.
+// The script also repairs a TTL-less key, so a counter can never become
+// immortal. Returns the new count.
+const CONN_COUNT_SCRIPT = `
+local c = redis.call('INCR', KEYS[1])
+local t = redis.call('PTTL', KEYS[1])
+if t < 0 then
+  redis.call('PEXPIRE', KEYS[1], ARGV[1])
+end
+return c
+`;
+
+// Every security decision below runs on the fail-fast client with a hard time
+// bound: a security control must never wait forever on a stalled Redis.
+const REDIS_CMD_TIMEOUT_MS = 1000;
 
 function clientIp(req) {
   const raw = (req.socket && req.socket.remoteAddress) || '';
@@ -236,8 +254,14 @@ wss.on('connection', async (ws, req) => {
     let connCount = 0;
     try {
       const key = `ws:conn:${clientIp(req)}`;
-      connCount = await redis.incr(key);
-      if (connCount === 1) await redis.expire(key, CONN_RATE_WINDOW_SEC);
+      connCount = Number(
+        await withTimeout(
+          redisFailFast.eval(CONN_COUNT_SCRIPT, 1, key, String(CONN_RATE_WINDOW_SEC * 1000)),
+          REDIS_CMD_TIMEOUT_MS,
+          'ws-conn-rate-limit'
+        )
+      );
+      if (!Number.isFinite(connCount)) throw new Error('invalid counter reply');
     } catch (e) {
       log.warn({ mod: 'ws' }, 'rate-limit unavailable — rejecting connection', e.message);
       ws.close(1013, 'try_again_later');
@@ -253,7 +277,11 @@ wss.on('connection', async (ws, req) => {
     // REPLAYED tickets all yield nil. The stored value IS the bound user id.
     let ticketUserId = null;
     try {
-      ticketUserId = await redis.eval(TICKET_CONSUME_SCRIPT, 1, `ws-ticket:${ticket}`);
+      ticketUserId = await withTimeout(
+        redisFailFast.eval(TICKET_CONSUME_SCRIPT, 1, `ws-ticket:${ticket}`),
+        REDIS_CMD_TIMEOUT_MS,
+        'ws-ticket-verify'
+      );
     } catch (e) {
       log.warn({ mod: 'ws' }, 'ticket verification unavailable — rejecting connection', e.message);
       ws.close(1013, 'try_again_later');

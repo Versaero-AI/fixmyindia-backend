@@ -23,7 +23,7 @@ function withInterceptedExit(fn) {
   return exitCode;
 }
 
-const KEYS = ['DATABASE_URL', 'JWT_SECRET', 'CORS_ORIGINS', 'NODE_ENV', 'KYC_DOC_HMAC_KEY', 'KYC_DOC_HMAC_KEY_PREVIOUS'];
+const KEYS = ['DATABASE_URL', 'JWT_SECRET', 'CORS_ORIGINS', 'NODE_ENV', 'KYC_DOC_HMAC_KEY', 'KYC_DOC_HMAC_KEY_PREVIOUS', 'OTP_HMAC_KEY', 'OTP_STORE'];
 let saved;
 
 beforeEach(() => {
@@ -203,5 +203,55 @@ describe('validateConfig', () => {
     process.env.CORS_ORIGINS = 'http://localhost:3000,http://localhost:5173';
     const code = withInterceptedExit(() => validateConfig());
     assert.equal(code, null, 'local development must stay convenient');
+  });
+
+  // ---- OTP storage: production must never run on the process-local store,
+  // ---- which silently breaks login across replicas (finding 4).
+  test('exits in production when OTP_STORE=memory', () => {
+    process.env.DATABASE_URL = 'postgresql://user:pass@localhost:5432/db';
+    process.env.JWT_SECRET = 'a'.repeat(48);
+    process.env.NODE_ENV = 'production';
+    process.env.CORS_ORIGINS = 'https://app.example.com';
+    process.env.KYC_DOC_HMAC_KEY = 'k'.repeat(40);
+    delete process.env.KYC_DOC_HMAC_KEY_PREVIOUS;
+    process.env.OTP_STORE = 'memory';
+    const code = withInterceptedExit(() => validateConfig());
+    assert.equal(code, 1, 'the insecure OTP backend must be refused in production');
+  });
+
+  test('exits in production when OTP_STORE has an unknown value', () => {
+    process.env.DATABASE_URL = 'postgresql://user:pass@localhost:5432/db';
+    process.env.JWT_SECRET = 'a'.repeat(48);
+    process.env.NODE_ENV = 'production';
+    process.env.CORS_ORIGINS = 'https://app.example.com';
+    process.env.KYC_DOC_HMAC_KEY = 'k'.repeat(40);
+    delete process.env.KYC_DOC_HMAC_KEY_PREVIOUS;
+    process.env.OTP_STORE = 'sqlite';
+    const code = withInterceptedExit(() => validateConfig());
+    assert.equal(code, 1, 'a typo must not silently select an unexpected backend');
+  });
+
+  test('passes in production with OTP_STORE=redis (and with it unset)', () => {
+    process.env.DATABASE_URL = 'postgresql://user:pass@localhost:5432/db';
+    process.env.JWT_SECRET = 'a'.repeat(48);
+    process.env.NODE_ENV = 'production';
+    process.env.CORS_ORIGINS = 'https://app.example.com';
+    process.env.KYC_DOC_HMAC_KEY = 'k'.repeat(40);
+    delete process.env.KYC_DOC_HMAC_KEY_PREVIOUS;
+
+    process.env.OTP_STORE = 'redis';
+    assert.equal(withInterceptedExit(() => validateConfig()), null);
+
+    delete process.env.OTP_STORE;
+    assert.equal(withInterceptedExit(() => validateConfig()), null, 'unset = redis default in production');
+  });
+
+  test('exits when OTP_HMAC_KEY is set but too short', () => {
+    process.env.DATABASE_URL = 'postgresql://user:pass@localhost:5432/db';
+    process.env.JWT_SECRET = 'a'.repeat(48);
+    process.env.NODE_ENV = 'development';
+    process.env.OTP_HMAC_KEY = 'short';
+    const code = withInterceptedExit(() => validateConfig());
+    assert.equal(code, 1, 'a weak OTP hashing key must be refused');
   });
 });

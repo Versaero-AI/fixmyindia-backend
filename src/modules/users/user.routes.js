@@ -8,7 +8,7 @@ const { sensitiveLimiter, wsTicketLimiter } = require('../../middleware/rateLimi
 const { hashDoc, docHashLookupCandidates, normalizeDocNumber, validateDocNumber } = require('../../lib/docHash');
 const { validateUpload } = require('../../lib/fileType');
 const { describeProviderError } = require('../../lib/providerLog');
-const { redis } = require('../../lib/redis');
+const { redisFailFast, withTimeout } = require('../../lib/redis');
 
 const axios = require('axios');
 const multer = require('multer');
@@ -347,7 +347,14 @@ router.post('/ws-ticket', wsTicketLimiter, authRequired, async (req, res) => {
   // 24 random bytes → 32-char base64url string (unguessable, URL-safe)
   const ticket = crypto.randomBytes(24).toString('base64url');
   try {
-    await redis.set(`ws-ticket:${ticket}`, userId, 'EX', WS_TICKET_TTL_SEC);
+    // Fail-fast client + hard time bound: without Redis the WS server cannot
+    // verify tickets anyway, so a slow/dead Redis must surface as 503 here
+    // instead of hanging the request.
+    await withTimeout(
+      redisFailFast.set(`ws-ticket:${ticket}`, userId, 'EX', WS_TICKET_TTL_SEC),
+      1000,
+      'ws-ticket-issue'
+    );
   } catch (err) {
     // Fail CLOSED — without Redis the WS server cannot verify tickets anyway.
     console.error('ws-ticket issue failed:', err && err.name, err && err.code);

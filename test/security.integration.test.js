@@ -119,7 +119,7 @@ async function api(pathname, { method = 'GET', token, body, headers = {} } = {})
   const res = await fetch(BASE + pathname, { method, headers: h, body: payload });
   let json = null;
   try { json = await res.json(); } catch { /* non-JSON */ }
-  return { status: res.status, body: json };
+  return { status: res.status, body: json, headers: res.headers };
 }
 
 function sleep(ms) {
@@ -328,6 +328,10 @@ before(async () => {
       // Explicit: the spawned API server must use the same isolated test DB.
       DATABASE_URL: TEST_DATABASE_URL,
       PORT: String(PORT),
+      // Exercise the PRODUCTION OTP backend over HTTP (Redis-backed, shared,
+      // HMAC'd). Development would otherwise silently use the process-local
+      // store and leave that path untested end to end.
+      OTP_STORE: 'redis',
       CASHFREE_BASE_URL: `http://127.0.0.1:${mockOcrPort}`,
       CASHFREE_CLIENT_ID: 'test-client',
       CASHFREE_CLIENT_SECRET: 'test-secret'
@@ -415,6 +419,38 @@ test('item6: suspended user cannot obtain a token via OTP login', { skip: SKIP }
   const req2 = await api('/auth/verify-otp', { method: 'POST', body: { phone, otp } });
   assert.equal(req2.status, 403);
   assert.equal(req2.body.error, 'Account suspended');
+});
+
+test('item6: repeated OTP requests for one number are throttled with 429', { skip: SKIP }, async () => {
+  // Production readiness finding 4: /auth/request-otp must not let one number
+  // be spammed with codes (and outbound messages) — a second request within
+  // the throttle window is refused WITHOUT issuing or logging a new code.
+  const mark = apiOut.length;
+  const phone = U.owner.phone; // no other test requests an OTP for this number
+
+  const first = await api('/auth/request-otp', { method: 'POST', body: { phone } });
+  assert.equal(first.status, 200, 'the first request must still succeed');
+
+  const second = await api('/auth/request-otp', { method: 'POST', body: { phone } });
+  assert.equal(second.status, 429, 'the second request inside the window must be refused');
+  const retryAfter = Number(second.headers.get('retry-after'));
+  assert.ok(
+    Number.isFinite(retryAfter) && retryAfter >= 1 && retryAfter <= 30,
+    `Retry-After must be a small whole number of seconds, got ${second.headers.get('retry-after')}`
+  );
+  assert.match(
+    String(second.body && second.body.error),
+    /wait before requesting another code/i,
+    'the refusal must explain itself to the client'
+  );
+
+  // The throttled request must not have emitted a second fallback code.
+  const after = apiOut.slice(mark).match(/\(FALLBACK\) LOGIN OTP for /g);
+  assert.equal(
+    after ? after.length : 0,
+    1,
+    'exactly one code may be issued per throttle window'
+  );
 });
 
 // ===========================================================================

@@ -51,6 +51,16 @@ function validateConfig() {
     process.exit(1);
   }
 
+  // Optional dedicated OTP hashing key (src/lib/otpStore.js). When set it must
+  // be strong; when unset the validated JWT_SECRET is used instead, so OTPs
+  // are never hashed with a weak or derived value.
+  if (process.env.OTP_HMAC_KEY && process.env.OTP_HMAC_KEY.length < 32) {
+    // eslint-disable-next-line no-console
+    console.error('[config] FATAL: OTP_HMAC_KEY must be at least 32 characters when set.\n' +
+      '         Generate one with: openssl rand -hex 32');
+    process.exit(1);
+  }
+
   // Production CORS: an empty allowlist blocks every browser request, the
   // localhost dev default is never a valid production origin, and a wildcard
   // would defeat the origin allowlist used by both the CORS middleware and
@@ -80,6 +90,26 @@ function validateConfig() {
     if (invalid.length) {
       // eslint-disable-next-line no-console
       console.error(`[config] FATAL: invalid CORS_ORIGINS in production: ${invalid.join('; ')}`);
+      process.exit(1);
+    }
+
+    // OTP storage must be shared across instances in production. The
+    // process-local backend silently breaks login behind a load balancer
+    // (the instance that issued the code is rarely the one verifying it),
+    // so an explicit opt-out is refused rather than honoured.
+    const otpStore = String(process.env.OTP_STORE || '').trim().toLowerCase();
+    if (otpStore === 'memory') {
+      // eslint-disable-next-line no-console
+      console.error(
+        '[config] FATAL: OTP_STORE=memory is not allowed in production.\n' +
+        '         Use OTP_STORE=redis (or leave OTP_STORE unset — redis is the\n' +
+        '         production default) so every instance shares OTP state.'
+      );
+      process.exit(1);
+    }
+    if (otpStore && otpStore !== 'redis') {
+      // eslint-disable-next-line no-console
+      console.error(`[config] FATAL: invalid OTP_STORE value "${otpStore}" (expected "redis" or "memory").`);
       process.exit(1);
     }
   }

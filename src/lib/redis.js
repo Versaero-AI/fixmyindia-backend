@@ -10,13 +10,14 @@ const log = require('./logger');
 
 const url = process.env.REDIS_URL || 'redis://localhost:6379';
 
-function makeClient(name) {
+function makeClient(name, overrides = {}) {
   const client = new Redis(url, {
     // retry forever with capped exponential backoff
     retryStrategy: (times) => Math.min(times * 200, 5000),
     maxRetriesPerRequest: null, // keep commands queued while disconnected
     enableReadyCheck: true,
-    lazyConnect: false
+    lazyConnect: false,
+    ...overrides
   });
 
   // URL is redacted — REDIS_URL may embed a password.
@@ -35,6 +36,48 @@ function makeClient(name) {
 const redis = makeClient('main');
 // Dedicated subscriber connection (ioredis blocks commands on a subscribed conn)
 const redisSub = makeClient('sub');
+
+// Client for SECURITY-CRITICAL commands (OTP issue/verify, rate limiting,
+// WebSocket tickets). The shared client above sets maxRetriesPerRequest: null,
+// so a command issued while Redis is offline is queued FOREVER — an auth or
+// rate-limit request would hang instead of failing. This client caps retries at
+// one, so a command issued while Redis is unreachable REJECTS within a few
+// hundred milliseconds and the caller can fail CLOSED (503 / 429). The offline
+// queue is deliberately left enabled: during the brief window while a freshly
+// started process is still connecting, commands wait for the socket instead of
+// spuriously failing. `withTimeout` below is the backstop for a connected-but-
+// stalled server.
+const redisFailFast = makeClient('fail-fast', {
+  maxRetriesPerRequest: 1
+});
+
+/**
+ * Bound a promise's settle time. Defence in depth for the fail-fast client:
+ * even a *connected* Redis can stall (blocked script, overloaded server), and a
+ * security decision must never wait forever. On timeout the caller fails closed;
+ * the underlying command may still execute later, which is always the safe
+ * direction for these controls (extra rate-limit hit, consumed OTP/ticket).
+ *
+ * @param {Promise<any>} promise
+ * @param {number} ms
+ * @param {string} [label] used in the rejection message
+ */
+function withTimeout(promise, ms, label = 'redis') {
+  let timer = null;
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(() => {
+      const err = new Error(`${label} timed out after ${ms}ms`);
+      err.code = 'ETIMEDOUT';
+      reject(err);
+    }, ms);
+    if (typeof timer.unref === 'function') timer.unref();
+  });
+  // Promise.race attaches handlers to both inputs, so the loser settling later
+  // can never surface as an unhandled rejection.
+  return Promise.race([promise, timeout]).finally(() => {
+    if (timer) clearTimeout(timer);
+  });
+}
 
 /**
  * Publish a real-time event to a user AND persist it to a capped Redis stream
@@ -120,7 +163,16 @@ async function ping(timeoutMs = 2000) {
 }
 
 async function quit() {
-  await Promise.allSettled([redis.quit(), redisSub.quit()]);
+  await Promise.allSettled([redis.quit(), redisSub.quit(), redisFailFast.quit()]);
 }
 
-module.exports = { redis, redisSub, publishUserEvent, readEventsAfter, ping, quit };
+module.exports = {
+  redis,
+  redisSub,
+  redisFailFast,
+  withTimeout,
+  publishUserEvent,
+  readEventsAfter,
+  ping,
+  quit
+};
