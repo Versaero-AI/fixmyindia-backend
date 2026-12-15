@@ -305,6 +305,24 @@ router.patch('/me', authRequired, async (req, res) => {
   }
 
   if (avatarPath !== undefined) {
+    // Avatars are public profile data: only a generated upload path whose
+    // Upload row is PUBLIC may be stored (null clears the avatar). Anything
+    // else — absolute URLs, traversal, private files — is refused (README §7.3.3).
+    if (avatarPath !== null && avatarPath !== '') {
+      if (!/^\/files\/[A-Za-z0-9][A-Za-z0-9._-]*$/.test(avatarPath)) {
+        return res
+          .status(400)
+          .json({ error: 'avatarPath must be a /files/<name> upload path' });
+      }
+      const avatarUpload = await prisma.upload.findUnique({
+        where: { storageName: avatarPath.slice(7) }
+      });
+      if (!avatarUpload || avatarUpload.visibility !== 'public') {
+        return res.status(400).json({
+          error: 'avatarPath must reference a PUBLIC upload (POST /storage/upload?visibility=public)'
+        });
+      }
+    }
     data.avatarPath = avatarPath;
   }
 

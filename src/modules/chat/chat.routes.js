@@ -244,6 +244,20 @@ router.post('/conversations/:id/messages', authRequired, async (req, res) => {
   }
 
   try {
+    // mediaUrl must reference an upload the SENDER owns: a message may never
+    // point at someone else's file (that would pull a foreign private file
+    // into this conversation's authorization set — Phase 1 closure, README §7.12.4).
+    if (mediaUrl) {
+      const mediaUpload = await prisma.upload.findUnique({
+        where: { storageName: String(mediaUrl).slice(7) }
+      });
+      if (!mediaUpload || mediaUpload.ownerId !== meId) {
+        return res.status(400).json({
+          error: 'mediaUrl must reference an upload you own (POST /storage/upload?visibility=private)'
+        });
+      }
+    }
+
     const participants = await prisma.conversationParticipant.findMany({
       where: { conversationId },
       select: { userId: true }

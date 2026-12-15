@@ -35,6 +35,24 @@ router.post('/', authRequired, requireKycVerified, async (req, res) => {
       return res.status(400).json({ error: 'Missing required fields' });
     }
 
+    // The feed is world-readable: imageUrl must be a generated upload path
+    // whose Upload row is PUBLIC. Private or unclassified files can never be
+    // attached to a post, and an arbitrary filename never enters the feed
+    // (Phase 1 closure — README §7.6.1).
+    if (!/^\/files\/[A-Za-z0-9][A-Za-z0-9._-]*$/.test(imageUrl)) {
+      return res
+        .status(400)
+        .json({ error: 'imageUrl must be a /files/<name> upload path' });
+    }
+    const imageUpload = await prisma.upload.findUnique({
+      where: { storageName: imageUrl.slice(7) }
+    });
+    if (!imageUpload || imageUpload.visibility !== 'public') {
+      return res.status(400).json({
+        error: 'imageUrl must reference a PUBLIC upload (POST /storage/upload?visibility=public)'
+      });
+    }
+
     const latNum = Number(lat);
     const lngNum = Number(lng);
 
