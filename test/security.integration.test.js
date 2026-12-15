@@ -30,6 +30,22 @@ const PORT = Number(process.env.TEST_PORT || 4310);
 const BASE = `http://127.0.0.1:${PORT}`;
 const JWT_SECRET = process.env.JWT_SECRET;
 const UPLOADS_DIR = path.join(REPO_ROOT, 'uploads');
+const PUBLIC_DIR = path.join(UPLOADS_DIR, 'public');
+const PRIVATE_DIR = path.join(UPLOADS_DIR, 'private');
+
+// Snapshot of EVERY location an upload (or a rejected upload) could land in
+// — uploads are split into public/ + private/ (Phase 1 closure §9.11).
+function uploadsSnapshot() {
+  const out = {};
+  for (const [label, dir] of [['root', UPLOADS_DIR], ['public', PUBLIC_DIR], ['private', PRIVATE_DIR]]) {
+    try {
+      out[label] = fs.readdirSync(dir).sort();
+    } catch {
+      out[label] = [];
+    }
+  }
+  return out;
+}
 
 // ---------------------------------------------------------------------------
 // Safety guard (runs at load): REFUSE missing/unsafe targets outright.
@@ -295,10 +311,13 @@ const JPEG_BYTES = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.
 const PDF_BYTES = Buffer.from('%PDF-1.4\n1 0 obj\nfixture');
 const TEXT_BYTES = Buffer.from('hello world, this is definitely not a document');
 
-async function upload(token, { name, type, bytes }) {
+async function upload(token, { name, type, bytes, visibility } = {}) {
   const fd = new FormData();
   fd.append('file', new Blob([bytes], { type }), name);
-  return api('/storage/upload', { method: 'POST', token, body: fd });
+  // `visibility` (public|private) is declared at upload time — see README
+  // §7.14.1. Omitted → the endpoint's fail-safe default (private).
+  const qs = visibility ? `?visibility=${visibility}` : '';
+  return api('/storage/upload' + qs, { method: 'POST', token, body: fd });
 }
 
 async function kyc(token, { docType = 'pan', docNumber, name = 'doc.png', type = 'image/png', bytes = PNG_BYTES }) {
@@ -412,7 +431,11 @@ after(async () => {
     }
     await prisma.user.deleteMany({ where: { id: { in: created.users } } });
     for (const f of created.files) {
-      fs.rmSync(path.join(UPLOADS_DIR, f), { force: true });
+      // Files live in uploads/{public,private}/ after the split; try all
+      // three locations so nothing is left behind.
+      for (const dir of [UPLOADS_DIR, PUBLIC_DIR, PRIVATE_DIR]) {
+        fs.rmSync(path.join(dir, f), { force: true });
+      }
     }
   } catch (err) {
     console.error('fixture cleanup failed:', err);
@@ -646,11 +669,11 @@ test('item7: storage upload rejects a .txt file with 415', { skip: SKIP }, async
 });
 
 test('item7: text content posing as PNG is rejected 415 and leaves no file on disk', { skip: SKIP }, async () => {
-  const before = fs.readdirSync(UPLOADS_DIR);
+  const before = uploadsSnapshot();
   const r = await upload(mintToken(U.owner), { name: 'lie.png', type: 'image/png', bytes: TEXT_BYTES });
   assert.equal(r.status, 415);
   assert.equal(r.body.reason, 'unrecognized_content');
-  const after = fs.readdirSync(UPLOADS_DIR);
+  const after = uploadsSnapshot();
   assert.deepEqual(after, before, 'rejected upload must be deleted from disk');
 });
 
@@ -681,13 +704,16 @@ test('item7: extension is derived from verified content when the client sends no
 });
 
 test('item7: uploaded files are still served by GET /files (behavior preserved)', { skip: SKIP }, async () => {
-  const up = await upload(mintToken(U.owner), { name: 'served.png', type: 'image/png', bytes: PNG_BYTES });
+  // Public post media keeps its intended policy: declared public at upload,
+  // then world-readable without auth (Phase 1 closure §9.11).
+  const up = await upload(mintToken(U.owner), { name: 'served.png', type: 'image/png', bytes: PNG_BYTES, visibility: 'public' });
   assert.equal(up.status, 200);
   created.files.push(path.basename(up.body.path));
 
   const res = await fetch(BASE + up.body.path);
   assert.equal(res.status, 200);
   assert.equal(res.headers.get('content-type'), 'image/png');
+  assert.equal(res.headers.get('x-content-type-options'), 'nosniff');
 });
 
 test('item7: KYC rejects a non-document file with 415 before contacting the provider', { skip: SKIP }, async () => {
