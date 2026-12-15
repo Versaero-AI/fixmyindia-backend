@@ -46,6 +46,9 @@ model User {
   conversations     ConversationParticipant[]
   messages          Message[]
 
+  // Uploaded files (nullable owner: legacy/backfilled rows)
+  uploads           Upload[]
+
   // E2EE keys
   keys              UserKey[]
 
@@ -246,6 +249,10 @@ model Message {
   mediaMimeType  String?       // e.g. image/jpeg, application/pdf
   mediaSizeBytes Int?
 
+  // File delivery authorizes private attachments by looking up every
+  // conversation that references the file (participant-of-all check).
+  @@index([mediaUrl])
+
   createdAt      DateTime      @default(now())
   status         String        @default("sent") // sent, seen, etc. (future)
 
@@ -410,6 +417,27 @@ model ConversationMute {
 
   @@unique([conversationId, userId])
   @@index([userId])
+}
+
+// One row per uploaded file (GET /files/<storageName>).
+// This is the SOURCE OF TRUTH for file access classification: the delivery
+// route serves a file only from this row's visibility, never from the
+// requester-supplied path or from incidental DB references.
+//   visibility "public"  -> world-readable (public post images, avatars)
+//   visibility "private" -> owner + authorized conversation participants only
+//   ownerId null         -> legacy/backfilled file with no derivable owner
+//                           (classified from its references at backfill time)
+model Upload {
+  id          String   @id @default(uuid())
+  storageName String   @unique // generated name on disk — never user input
+  visibility  String // "public" | "private"
+  ownerId     String? // null = legacy file whose owner could not be derived
+  owner       User?    @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+  mimeType    String // verified content type recorded at upload/backfill
+  sizeBytes   Int
+  createdAt   DateTime @default(now())
+
+  @@index([ownerId])
 }
 
 

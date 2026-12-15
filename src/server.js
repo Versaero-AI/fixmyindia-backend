@@ -4,7 +4,6 @@ require('dotenv').config();
 const express = require('express');
 const cors = require('cors');
 const helmet = require('helmet');
-const path = require('path');
 
 const { validateConfig } = require('./lib/config');
 validateConfig(); // fail fast on missing/weak secrets before anything binds
@@ -24,6 +23,9 @@ const moderationRoutes = require('./modules/moderation/moderation.routes');
 const followRoutes = require('./modules/follow/follow.routes');
 const chatRoutes = require('./modules/chat/chat.routes');
 const storageRoutes = require('./modules/storage/storage.routes');
+// Controlled file delivery (replaces express.static on the whole uploads/
+// directory — see src/modules/storage/fileRoutes.js for the access policy).
+const fileRoutes = require('./modules/storage/fileRoutes');
 const adminRoutes = require('./modules/admin/admin.routes');
 const supportRoutes = require('./modules/support/support.routes');
 const govtRoutes = require('./modules/govt/govt.routes');
@@ -59,7 +61,9 @@ app.use(express.json({ limit: '10mb' }));
 app.use(express.urlencoded({ extended: true }));
 
 // Serve uploaded files (GET http://IP:PORT/files/<filename>)
-app.use('/files', express.static(path.join(__dirname, '..', 'uploads')));
+// Authorization is enforced per request from the Upload table — there is no
+// unauthenticated static directory any more (README §7.14.2 / §9.11).
+app.use('/files', fileRoutes);
 
 // ---------------------------------------------------------------------------
 // Health & observability
