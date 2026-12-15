@@ -205,7 +205,7 @@ Rate-limit responses (429) follow the same shape. Unexpected server errors are r
 - OTPs expire after **5 minutes**, are invalidated after **5 wrong attempts** (HTTP 429), and are stored **HMAC-hashed** (never plaintext) — see `OTP_STORE` / `OTP_HMAC_KEY` in §2.2.  
 - All authenticated endpoints require a valid JWT.  
 - **Pagination:** every list endpoint validates `limit` / `offset` — they must be non-negative integers, `limit` is capped at **100**, and anything else (`abc`, `-5`, `1.5`, repeated params) is rejected with **400** before any query runs.  
-- File uploads are restricted to 10 MB per file; chat messages are capped at **64 KB** of ciphertext with an allow-listed `type` and a `/files/<name>`-shaped `mediaUrl` (§7.12.4).  
+- File uploads are restricted to 10 MB per file; chat messages are capped at **64 KB** of ciphertext with an allow-listed `type` and a `/files/<name>`-shaped `mediaUrl` (§7.12.4). Uploaded files are access-controlled per request against the database: public media is world-readable, private media (chat attachments, any undeclared upload) requires authorization, and no static directory is served (§7.14.2, §9.11).  
 - CORS is restricted to the origins listed in the `CORS_ORIGINS` env var (comma-separated); the same list gates the WebSocket Origin check.  
 - Use HTTPS in production; local development uses HTTP.  
 
@@ -345,7 +345,7 @@ GET http://localhost:4000/
   "displayName": "Shakti",
   "username": "shakti_01",
   "bio": "Fixing India",
-  "avatarPath": "/files/avatar123.png",
+  "avatarPath": "/files/1765127392869-899130489.png",
   "role": "user",
   "status": "active",
   "profileVisibility": "public",
@@ -368,7 +368,7 @@ GET http://localhost:4000/
   "displayName": "Shakti",
   "username": "shakti_01",
   "bio": "Fixing India",
-  "avatarPath": "/files/avatar123.png",
+  "avatarPath": "/files/1765127392869-899130489.png",
   "profileVisibility": "public",
   "defaultAnonymous": true
 }
@@ -381,11 +381,12 @@ GET http://localhost:4000/
   "displayName": "Shakti",
   "username": "shakti_01",
   "bio": "Fixing India",
-  "avatarPath": "/files/avatar123.png",
+  "avatarPath": "/files/1765127392869-899130489.png",
   "profileVisibility": "public",
   "defaultAnonymous": true
 }
 ```
+**Notes:** `avatarPath` is public profile data — when present it must be a `/files/<name>` path whose upload exists and is classified **public** (`POST /storage/upload?visibility=public`). Private, unclassified or foreign uploads, absolute URLs and traversal are refused with **400**; `null` clears the avatar.  
 **Authorization:** User
 #### 7.3.3 Check Username Availability  
 **Endpoint:** `/users/check-username`  
@@ -417,7 +418,7 @@ GET /users/check-username?username=shakti_01
   "displayName": "Shakti",
   "username": "shakti_01",
   "bio": "Fixing India",
-  "avatarPath": "/files/avatar123.png",
+  "avatarPath": "/files/1765127392869-899130489.png",
   "profileVisibility": "public",
   "status": "active",
   "createdAt": "2025-12-01T12:00:00Z",
@@ -590,7 +591,7 @@ GET /users/check-username?username=shakti_01
   "isAnonymous": false
 }
 ```
-**Notes:** `imageUrl` should be a path previously obtained from `POST /storage/upload`. Coordinates must be inside India. `isAnonymous` is optional — when omitted, the user's `defaultAnonymous` profile setting is used.  
+**Notes:** `imageUrl` must be a path previously obtained from `POST /storage/upload?visibility=public` — the upload must exist and be classified **public** (private or unclassified files can never enter the world-readable feed; anything else returns **400**). Coordinates must be inside India. `isAnonymous` is optional — when omitted, the user's `defaultAnonymous` profile setting is used.  
 **Sample Success Response:** (the full created post)  
 ```json
 {
@@ -642,7 +643,7 @@ GET /posts?offset=0&limit=20&state=Odisha
     "user": {
       "id": "a0c27eec-8b4f-42ed-9369-22f21b99bc2b",
       "displayName": "Shakti",
-      "avatarPath": "/files/avatar123.png"
+      "avatarPath": "/files/1765127392869-899130489.png"
     },
     "_count": { "votes": 15, "comments": 3 }
   }
@@ -671,7 +672,7 @@ GET /posts?offset=0&limit=20&state=Odisha
   "user": {
     "id": "a0c27eec-8b4f-42ed-9369-22f21b99bc2b",
     "displayName": "Shakti",
-    "avatarPath": "/files/avatar123.png"
+    "avatarPath": "/files/1765127392869-899130489.png"
   },
   "_count": { "votes": 15, "comments": 3 },
   "govtStatus": null,
@@ -754,7 +755,7 @@ GET /posts?offset=0&limit=20&state=Odisha
       "id": "a0c27eec-8b4f-42ed-9369-22f21b99bc2b",
       "displayName": "Shakti",
       "username": "shakti_01",
-      "avatarPath": "/files/avatar123.png"
+      "avatarPath": "/files/1765127392869-899130489.png"
     }
   }
 ]
@@ -809,7 +810,7 @@ GET /posts?offset=0&limit=20&state=Odisha
     "id": "4e91b81e-a282-46da-a4e4-e7eeab503248",
     "displayName": "Another User",
     "username": "user2",
-    "avatarPath": "/files/avatar456.png",
+    "avatarPath": "/files/1765127392869-899130490.png",
     "createdAt": "2025-12-07T09:00:00Z"
   }
 ]
@@ -828,7 +829,7 @@ GET /posts?offset=0&limit=20&state=Odisha
     "id": "a0c27eec-8b4f-42ed-9369-22f21b99bc2b",
     "displayName": "Shakti",
     "username": "shakti_01",
-    "avatarPath": "/files/avatar123.png",
+    "avatarPath": "/files/1765127392869-899130489.png",
     "createdAt": "2025-12-07T10:00:00Z"
   }
 ]
@@ -1051,8 +1052,8 @@ GET /posts?offset=0&limit=20&state=Odisha
 {
   "type": "image",
   "ciphertext": "ENCRYPTED_META_JSON",
-  "mediaUrl": "/files/enc_123.bin",
-  "mediaMimeType": "application/octet-stream",
+  "mediaUrl": "/files/1765127392869-899130489.png",
+  "mediaMimeType": "image/png",
   "mediaSizeBytes": 234567
 }
 ```
@@ -1064,13 +1065,13 @@ GET /posts?offset=0&limit=20&state=Odisha
   "senderId": "a0c27eec-8b4f-42ed-9369-22f21b99bc2b",
   "type": "image",
   "ciphertext": "ENCRYPTED_META_JSON",
-  "mediaUrl": "/files/enc_123.bin",
-  "mediaMimeType": "application/octet-stream",
+  "mediaUrl": "/files/1765127392869-899130489.png",
+  "mediaMimeType": "image/png",
   "mediaSizeBytes": 234567,
   "createdAt": "2025-12-08T10:40:00Z"
 }
 ```
-**Notes:** `ciphertext` is required and capped at **64 KB**; `type` must be one of `text` | `image` | `file` | `audio` | `video`; `mediaUrl`, when present, must be a `/files/<name>` path produced by the upload endpoint (absolute URLs and `..` are refused) — all violations return **400**. A block in either direction between sender and any participant returns **403** and nothing is stored. Other participants are notified in real time over WebSocket / MQTT.  
+**Notes:** `ciphertext` is required and capped at **64 KB**; `type` must be one of `text` | `image` | `file` | `audio` | `video`; `mediaUrl`, when present, must be a `/files/<name>` path produced by the upload endpoint **by the sender** (absolute URLs, `..` and uploads owned by someone else are refused with **400** — upload chat attachments with `?visibility=private`). A block in either direction between sender and any participant returns **403** and nothing is stored. Other participants are notified in real time over WebSocket / MQTT.  
 **Authorization:** User  
 
 ---
@@ -1155,8 +1156,11 @@ GET /posts?offset=0&limit=20&state=Odisha
 #### 7.14.1 Upload File  
 **Endpoint:** `/storage/upload`  
 **Method:** `POST`  
-**Description:** Upload a file (image, document, encrypted blob).  
+**Description:** Upload a file (image, document, encrypted blob). Every upload is classified at creation time and stored under a generated name in `uploads/public/` or `uploads/private/` (§9.11).  
 **Headers:** `Authorization: Bearer <token>`, `Content-Type: multipart/form-data`  
+**Query Parameters:**  
+- `visibility` — `public` or `private`. **Defaults to `private`** when omitted (fail-safe: an undeclared upload is never world-readable). Public post images and avatars MUST be uploaded with `?visibility=public`; chat attachments must be uploaded `private`.  
+
 **Form Data:**  
 - `file` (binary file, max 10 MB)  
 
@@ -1164,22 +1168,32 @@ GET /posts?offset=0&limit=20&state=Odisha
 ```json
 {
   "path": "/files/1765127392869-899130489.pdf",
+  "visibility": "private",
   "originalName": "document.pdf",
   "size": 123456,
   "mimeType": "application/pdf"
 }
 ```
-**Notes:** Use the returned `path` as `imageUrl` when creating posts.  
-**Validation:** only `image/jpeg`, `image/png`, `image/webp`, `image/gif` and `application/pdf` are accepted. The declared MIME type, the filename extension **and the actual file bytes** (magic-number sniffing) must all agree — anything else (including a `.txt` or a renamed/mismatched file) returns **415** and the rejected file is deleted from disk. `mimeType` in the response is the *verified* content type. The stored extension is derived from the verified content.  
+**Notes:** Use the returned `path` as `imageUrl` when creating posts (public uploads only), as `avatarPath` on `PATCH /users/me` (public uploads only) or as `mediaUrl` when sending chat messages (your own uploads only).  
+**Validation:** only `image/jpeg`, `image/png`, `image/webp`, `image/gif` and `application/pdf` are accepted. The declared MIME type, the filename extension **and the actual file bytes** (magic-number sniffing) must all agree — anything else (including a `.txt` or a renamed/mismatched file) returns **415** and the rejected file is deleted from disk. An unknown `visibility` value returns **400** (also deleted). `mimeType` in the response is the *verified* content type. The stored extension is derived from the verified content.  
+**Status Codes:** `200` success · `400` missing file / invalid `visibility` · `401` missing or invalid token · `415` disallowed or mismatched content · `429` rate limited (sensitive limiter).  
 **Authorization:** User  
 
 #### 7.14.2 Get File  
 **Endpoint:** `/files/{filename}`  
 **Method:** `GET`  
-**Description:** Retrieve a file by its path.  
-**Path Parameters:** `filename` (string)  
-**Sample Response:** Binary file data with appropriate `Content-Type` header.  
-**Authorization:** None (public files) or User (private files)  
+**Description:** Retrieve a file by its generated storage name. Delivery is controlled by the upload's recorded visibility — there is **no** static directory and no directory listing (§9.11).  
+**Path Parameters:** `filename` (string — generated name only: `[A-Za-z0-9][A-Za-z0-9._-]*`, max 127 chars)  
+**Sample Response:** Binary file data with appropriate `Content-Type` and `Content-Disposition` headers.  
+**Access policy (database-backed — the requester's path is never trusted):**  
+- **Public upload** — served to everyone, `Cache-Control: public, max-age=86400`.  
+- **Private upload** — served only to its owner, or to participants of *every* conversation that references it (and only while no block exists between them and the other participants). Responses carry `Cache-Control: private, no-store` and `Vary: Authorization` — restricted files are never publicly cached.  
+- **No upload record** (unclassified/legacy file) — never served.  
+- **Bad credentials** — `401` for every request, verified *before* the file lookup, so a bad token can never be used to probe which files exist.  
+- **Denied or missing** — an identical JSON `404 {"error":"Not found"}` whether the file is private, unclassified or nonexistent: probing reveals nothing.  
+- Every response carries `X-Content-Type-Options: nosniff`; images are served `inline`, PDFs `attachment`. Traversal, encoded traversal and absolute paths are refused with `400`.  
+**Status Codes:** `200` success · `400` malformed name · `401` invalid credentials · `404` not found / not authorized (uniform).  
+**Authorization:** None (public uploads) · Owner or authorized conversation participant (private uploads) 
 
 ---
 
@@ -1699,13 +1713,18 @@ GET /posts?offset=0&limit=20&state=Odisha
 
 ### 7.21 WebSocket Server  
 
-A separate WebSocket server (`ws-server.js`, default port `4001`) delivers real-time notifications. Connect with the JWT as a query parameter:  
+A separate WebSocket server (`ws-server.js`, default port `4001`) delivers real-time notifications. **Authentication uses short-lived, single-use tickets — JWT query-string authentication (`?token=`) is rejected and there is deliberately no fallback** (close code `4001` / `ticket_required`; see §3.4 for the full protocol):
+
+1. Fetch a ticket: `POST /users/ws-ticket` with `Authorization: Bearer <JWT>` → `{ "ticket": "<32-char base64url>", "expiresIn": 30 }`.
+2. Connect with the ticket:  
 
 ```text
-ws://host:4001?token=<JWT_TOKEN>
+ws://host:4001?ticket=<ticket>
 ```
 
-The server validates the token, checks user status, and then forwards any Redis message published on channel `user:<userId>` to that user's open sockets. Clients may send `{ "type": "ping" }` and will receive `{ "type": "pong" }`.  
+Tickets expire after **30 seconds**, are **single-use** (redeemed atomically in Redis) and a **fresh ticket is required for every connection**. Connecting with `?token=<JWT>` or with no ticket is refused with close code `4001` — JWTs never appear in URLs, logs or proxies.
+
+After a successful handshake the server checks the account status from the database, then forwards any Redis message published on channel `user:<userId>` to that user's open sockets. Clients may send `{ "type": "ping" }` and will receive `{ "type": "pong" }`.  
 
 ---
 
@@ -1819,13 +1838,13 @@ curl -fsS http://localhost:4000/readyz   # {"status":"ready",...}
 |--------|-------|----------|----------------|
 | `pgdata` | `postgres:/var/lib/postgresql/data` | Database | All application data |
 | `redisdata` | `redis:/data` | Redis AOF | Notification stream/resume state |
-| `uploads` | `api:/app/uploads` | Uploaded files (KYC docs, avatars, post images, encrypted chat media) | Files must survive container replacement — the container filesystem is ephemeral |
+| `uploads` | `api:/app/uploads` | Uploaded files — split into `public/` and `private/` (avatars, post images, chat media; **KYC documents are never written to disk** — they stay in memory, §7.3.x) | Files must survive container replacement — the container filesystem is ephemeral |
 | `wa-auth` | `api:/app/wa-auth` | WhatsApp session state | Session must survive restarts |
 | `mosquitto-data` | `mosquitto:/mosquitto/data` | Broker persistence | Retained messages |
 
-- Uploaded files are served read-only from `GET /files/<name>`; the `uploads` volume is owned by the non-root `app` user (set up in the Dockerfile).
+- Uploaded files are served **read-only under access control** from `GET /files/<name>` — there is no static directory and no directory listing (§7.14.2, §9.11). The `uploads` volume is owned by the non-root `app` user (set up in the Dockerfile); at boot the app enforces `public/` = `0755` (files `0644`) and `private/` = `0700` (files `0600`), so restricted files are not readable by other local users even if the HTTP layer were bypassed.
 - **Never** bind-mount a host directory that is world-readable for uploads, and never commit `uploads/` to git (it is `.dockerignore`ed and `.gitignore`d).
-- Deleting and recreating the `api` container loses nothing; deleting the **volumes** (`docker compose down -v`) destroys data — that is only ever intentional with a backup in hand (§9.8).
+- Deleting and recreating the `api` container loses nothing (verified: file bytes **and** permissions survive recreation — §9.11); deleting the **volumes** (`docker compose down -v`) destroys data — that is only ever intentional with a backup in hand (§9.8).
 
 ### 9.4 Database Migration Procedure  
 
@@ -1904,6 +1923,8 @@ docker compose exec -T api tar czf - -C /app/uploads . \
 # docker compose exec -T api tar xzf - -C /app/uploads < backup_uploads_….tar.gz
 ```
 
+**Uploads ⇄ database consistency:** a file is only served when the `Upload` row in the database authorizes it (§9.11), so the uploads tarball and the database dump must be restored **as a pair** from the same point in time — restoring files without their rows fails safe (those files 404 until re-classified with `scripts/backfill-uploads.js`), and rows without files also 404. When restoring the tarball, keep the original permissions (`tar` preserves them): `private/` must stay `0700` and its files `0600`; if they were lost, re-apply with `chmod -R go-rwx uploads/private && find uploads/private -type f -exec chmod 600 {} +`.
+
 **Secrets:** back up `JWT_SECRET`, `KYC_DOC_HMAC_KEY` (+ `_PREVIOUS` during rotation) and `OTP_HMAC_KEY` in your **secret manager**, separately from data backups:
 - Losing `KYC_DOC_HMAC_KEY` breaks duplicate-document matching for every row hashed with it (§2.3).
 - Rotating `JWT_SECRET` invalidates all sessions (plan a maintenance window).
@@ -1946,6 +1967,100 @@ When Redis recovers, everything resumes automatically (clients reconnect; there 
 | `port is already allocated` | Another process uses 4000/4001 | Set `PORT` / `WS_PORT` in `.env` |
 | `docker-compose` MQTT auth errors | `deploy/mosquitto/passwd` missing or password mismatch | Recreate the password file (§9.6) with the current `MQTT_PASSWORD` |
 | Integration suite prints `integration tests SKIPPED` | `TEST_DATABASE_URL` missing/unreachable (CI misconfiguration) | CI treats this as a **failure**, never a pass — fix the runner configuration |
+| Legacy post image / avatar returns **404** after upgrade | The `Upload` row for that file was never created (backfill not run, or the file is an unreferenced orphan) | Run `scripts/backfill-uploads.js` (§9.12); orphans are reported and must be reviewed/re-uploaded manually |
+| A former private chat attachment is now **public** | Someone uploaded it with `visibility=public`, or the backfill misclassified it | Check `Upload.visibility` in the DB; fix with `UPDATE "Upload" SET visibility='private' WHERE …` and move the file into `uploads/private/` |
+
+---
+
+### 9.11 File Storage & Access Control  
+
+**Layout** (all URLs stay `/files/<name>` — no directory ever appears in a URL):
+
+```text
+uploads/
+├── public/    0755, files 0644   # world-readable media: post images, avatars
+├── private/   0700, files 0600   # restricted: chat attachments, undeclared uploads
+└── <name>     legacy root files  # written before the split; served only after the
+                                  # backfill (§9.12) classifies + moves them
+```
+
+**Classification — the `Upload` table is the single source of truth.** Every `POST /storage/upload` creates one row (`storageName`, `visibility`, `ownerId`, verified `mimeType`, `sizeBytes`); the directory a file sits in is physical separation, not the authorization decision. `visibility` is declared per upload and **defaults to `private`** — an upload whose intended visibility was never declared is never world-readable. KYC/identity documents are processed in memory and are **never written to `uploads/`**, so they can never have a `/files/` URL at all.
+
+**Delivery policy** (`GET /files/<name>` — `src/modules/storage/fileRoutes.js`, which replaced the old `express.static(uploads/)` mount):
+
+1. The name is validated against the generated-name charset (`[A-Za-z0-9][A-Za-z0-9._-]*`, no `..`, no separators, ≤127 chars) and the resolved realpath must stay inside `uploads/` — traversal, encoded traversal, null bytes, dot-files, symlinks escaping the root and absolute paths are refused with **400**.
+2. Credentials in `Authorization` are verified **before** any file lookup: an invalid token answers **401 for every request**, so a bad token can never probe which files exist.
+3. Authorization is computed from the database, never from the requester's path:
+   - **public** row → served to everyone;
+   - **private** row → served to the owner, or to a participant of *every* conversation that references the file, and only while no block exists between the requester and the other participants (suspended/banned/disabled/deleted accounts are refused);
+   - **no row** → **404** (unclassified files are never exposed, even if the bytes exist on disk).
+4. Every denial — nonexistent, unclassified, unauthorized — is the identical `404 {"error":"Not found"}`: probing reveals nothing. All errors are JSON (no HTML, no directory listing, no alternate route: `/files`, `/files/`, sub-paths and non-GET methods all end in the same 404).
+5. Headers: `X-Content-Type-Options: nosniff` on every response; `Content-Type` from the MIME recorded at upload time (never from the request); images `inline`, PDFs `attachment`; **public** → `Cache-Control: public, max-age=86400`; **private** → `Cache-Control: private, no-store` + `Vary: Authorization` (restricted files are never publicly cached); every denial is `no-store`.
+6. Access decisions for restricted files are logged (`name`, `userId`, decision only) — never file contents, tokens, document data or filesystem paths.
+
+**Reference-time validation** (defense in depth — a stored reference must be valid when it is written):
+
+- `POST /posts` → `imageUrl` must be a `/files/<name>` path whose upload exists and is **public** (the feed is world-readable) — otherwise **400**.
+- `PATCH /users/me` → `avatarPath` likewise must reference a **public** upload (`null` clears) — otherwise **400**.
+- `POST /chat/conversations/{id}/messages` → `mediaUrl` must reference an upload **owned by the sender** — otherwise **400** (a message can never pull someone else's file into a conversation's authorization set).
+
+**Signed URLs are not used.** Authorization is evaluated on every request instead, so there is no permanent or transferable link for restricted files: a private URL is only ever a file *name*, and every fetch re-checks the database.
+
+**Volume & permissions:** the compose stack mounts the named volume `uploads:/app/uploads`; the container runs as the non-root `app` user, and the app re-asserts `0755`/`0700` (and file `0644`/`0600`) at boot. Container recreation preserves both bytes and modes (verified in the Phase 1 closure smoke tests). Never bind-mount a world-readable host directory for uploads (§9.3).
+
+**Verification checklist after a change:**
+
+```bash
+# public post image → 200 without auth, nosniff present
+curl -si http://localhost:4000/files/<public-name> | head -3
+# private chat attachment → 404 without auth, 200 with the participant's token
+curl -si http://localhost:4000/files/<private-name> | head -3
+curl -si -H "Authorization: Bearer $TOKEN" http://localhost:4000/files/<private-name> | head -3
+# traversal / static bypass → 400 or 404, never bytes
+curl -si --path-as-is "http://localhost:4000/files/../package.json" | head -3
+```
+
+---
+
+### 9.12 Upgrade Procedure for Existing Installs (file-access hardening)
+
+Existing installations predate the public/private split: every file sits in `uploads/` (root) and the database has **no** `Upload` rows. The upgrade classifies them with `scripts/backfill-uploads.js`. Backward compatibility is preserved for legitimate public media (post images, avatars) and **no previously private file is made public**.
+
+**Procedure** (brief downtime; volumes are untouched — never use `docker compose down -v`):
+
+```bash
+# 1. Backup first (§9.8) — database AND uploads as a pair.
+docker compose exec -T postgres pg_dump -U "$POSTGRES_USER" -Fc "$POSTGRES_DB" > backup_pg.dump
+docker compose exec -T api tar czf - -C /app/uploads . > backup_uploads.tar.gz
+
+# 2. Stop the old stack (keeps volumes) and fetch the new image.
+docker compose down
+docker compose pull && docker compose build
+
+# 3. Apply the schema change (adds the Upload table — additive, §9.4).
+docker compose run --rm api npx prisma migrate deploy
+
+# 4. Classify + move legacy files (preview first, then apply).
+docker compose run --rm api node scripts/backfill-uploads.js --dry-run
+docker compose run --rm api node scripts/backfill-uploads.js
+
+# 5. Start the new stack.
+docker compose up -d
+
+# 6. Verify (§9.11 checklist): a known public post image returns 200
+#    anonymously; a known chat attachment returns 404 anonymously and 200
+#    for its participants; /readyz is green.
+```
+
+**What the backfill does** (idempotent — safe to re-run):
+
+- Referenced by ≥1 chat message → `visibility='private'`; referenced only by posts/avatars → `visibility='public'`.
+- `ownerId` = the single unique owner among post authors / avatar owners / message senders; ambiguous or missing → `null` (access is then granted only through conversation participation, never invented).
+- Moves each referenced file from `uploads/` into `uploads/public/` or `uploads/private/` and fixes its mode (`0644` / `0600`).
+- Files that nothing references (**orphans**) are only **listed**: they get no row and are therefore never served (404) — access permissions are never invented from missing metadata. Review them and re-upload or classify manually if they are legitimate.
+- Rows that already exist are skipped; a legacy file whose bytes still sit in the root is moved into place on re-run.
+
+**Until the backfill runs, legacy files are deliberately not served** (fail-safe 404 — an unclassified file has no proven visibility). This is why step 4 is part of the upgrade, not optional. **Rolling back to the previous image** restores the old `express.static` behaviour — the entire `uploads/` directory becomes world-readable again; prefer rolling forward, and remove any `Upload` rows you no longer want the new code to enforce only if you also accept that exposure.
 
 ---
 
