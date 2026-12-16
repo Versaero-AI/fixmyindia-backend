@@ -12,12 +12,10 @@
         "method": "GET",
         "header": [],
         "url": {
-          "raw": "http://localhost:4000/",
-          "protocol": "http",
+          "raw": "{{baseUrl}}/",
           "host": [
-            "localhost"
+            "{{baseUrl}}"
           ],
-          "port": "4000",
           "path": [
             ""
           ]
@@ -41,12 +39,10 @@
           }
         },
         "url": {
-          "raw": "http://localhost:4000/auth/request-otp",
-          "protocol": "http",
+          "raw": "{{baseUrl}}/auth/request-otp",
           "host": [
-            "localhost"
+            "{{baseUrl}}"
           ],
-          "port": "4000",
           "path": [
             "auth",
             "request-otp"
@@ -71,12 +67,10 @@
           }
         },
         "url": {
-          "raw": "http://localhost:4000/auth/verify-otp",
-          "protocol": "http",
+          "raw": "{{baseUrl}}/auth/verify-otp",
           "host": [
-            "localhost"
+            "{{baseUrl}}"
           ],
-          "port": "4000",
           "path": [
             "auth",
             "verify-otp"
@@ -102,12 +96,10 @@
         "method": "GET",
         "header": [],
         "url": {
-          "raw": "http://localhost:4000/users/me",
-          "protocol": "http",
+          "raw": "{{baseUrl}}/users/me",
           "host": [
-            "localhost"
+            "{{baseUrl}}"
           ],
-          "port": "4000",
           "path": [
             "users",
             "me"
@@ -142,12 +134,10 @@
           }
         },
         "url": {
-          "raw": "http://localhost:4000/posts",
-          "protocol": "http",
+          "raw": "{{baseUrl}}/posts",
           "host": [
-            "localhost"
+            "{{baseUrl}}"
           ],
-          "port": "4000",
           "path": [
             "posts"
           ]
@@ -162,12 +152,10 @@
         "method": "GET",
         "header": [],
         "url": {
-          "raw": "http://localhost:4000/posts",
-          "protocol": "http",
+          "raw": "{{baseUrl}}/posts",
           "host": [
-            "localhost"
+            "{{baseUrl}}"
           ],
-          "port": "4000",
           "path": [
             "posts"
           ]
@@ -201,12 +189,10 @@
           }
         },
         "url": {
-          "raw": "http://localhost:4000/votes/d5e9f121-773d-40b9-8c70-5fef533d608d",
-          "protocol": "http",
+          "raw": "{{baseUrl}}/votes/d5e9f121-773d-40b9-8c70-5fef533d608d",
           "host": [
-            "localhost"
+            "{{baseUrl}}"
           ],
-          "port": "4000",
           "path": [
             "votes",
             "d5e9f121-773d-40b9-8c70-5fef533d608d"
@@ -241,12 +227,10 @@
           }
         },
         "url": {
-          "raw": "http://localhost:4000/comments/d5e9f121-773d-40b9-8c70-5fef533d608d",
-          "protocol": "http",
+          "raw": "{{baseUrl}}/comments/d5e9f121-773d-40b9-8c70-5fef533d608d",
           "host": [
-            "localhost"
+            "{{baseUrl}}"
           ],
-          "port": "4000",
           "path": [
             "comments",
             "d5e9f121-773d-40b9-8c70-5fef533d608d"
@@ -262,12 +246,10 @@
         "method": "GET",
         "header": [],
         "url": {
-          "raw": "http://localhost:4000/comments/post/d5e9f121-773d-40b9-8c70-5fef533d608d",
-          "protocol": "http",
+          "raw": "{{baseUrl}}/comments/post/d5e9f121-773d-40b9-8c70-5fef533d608d",
           "host": [
-            "localhost"
+            "{{baseUrl}}"
           ],
-          "port": "4000",
           "path": [
             "comments",
             "post",
@@ -303,12 +285,10 @@
           }
         },
         "url": {
-          "raw": "http://localhost:4000/moderation/report",
-          "protocol": "http",
+          "raw": "{{baseUrl}}/moderation/report",
           "host": [
-            "localhost"
+            "{{baseUrl}}"
           ],
-          "port": "4000",
           "path": [
             "moderation",
             "report"
@@ -334,12 +314,10 @@
         "method": "GET",
         "header": [],
         "url": {
-          "raw": "http://localhost:4000/moderation/reports",
-          "protocol": "http",
+          "raw": "{{baseUrl}}/moderation/reports",
           "host": [
-            "localhost"
+            "{{baseUrl}}"
           ],
-          "port": "4000",
           "path": [
             "moderation",
             "reports"
@@ -374,12 +352,10 @@
           }
         },
         "url": {
-          "raw": "http://localhost:4000/moderation/reports/fb5174cf-09f9-4dc7-98ae-b8929acd61bd/resolve",
-          "protocol": "http",
+          "raw": "{{baseUrl}}/moderation/reports/fb5174cf-09f9-4dc7-98ae-b8929acd61bd/resolve",
           "host": [
-            "localhost"
+            "{{baseUrl}}"
           ],
-          "port": "4000",
           "path": [
             "moderation",
             "reports",
@@ -416,12 +392,10 @@
           }
         },
         "url": {
-          "raw": "http://localhost:4000/users/kyc",
-          "protocol": "http",
+          "raw": "{{baseUrl}}/users/kyc",
           "host": [
-            "localhost"
+            "{{baseUrl}}"
           ],
-          "port": "4000",
           "path": [
             "users",
             "kyc"
@@ -447,12 +421,10 @@
         "method": "GET",
         "header": [],
         "url": {
-          "raw": "http://localhost:4000/users/kyc",
-          "protocol": "http",
+          "raw": "{{baseUrl}}/users/kyc",
           "host": [
-            "localhost"
+            "{{baseUrl}}"
           ],
-          "port": "4000",
           "path": [
             "users",
             "kyc"
@@ -478,12 +450,10 @@
         "method": "POST",
         "header": [],
         "url": {
-          "raw": "http://localhost:4000/follow/a0c27eec-8b4f-42ed-9369-22f21b99bc2b",
-          "protocol": "http",
+          "raw": "{{baseUrl}}/follow/a0c27eec-8b4f-42ed-9369-22f21b99bc2b",
           "host": [
-            "localhost"
+            "{{baseUrl}}"
           ],
-          "port": "4000",
           "path": [
             "follow",
             "a0c27eec-8b4f-42ed-9369-22f21b99bc2b"
@@ -509,12 +479,10 @@
         "method": "GET",
         "header": [],
         "url": {
-          "raw": "http://localhost:4000/follow/followers/me",
-          "protocol": "http",
+          "raw": "{{baseUrl}}/follow/followers/me",
           "host": [
-            "localhost"
+            "{{baseUrl}}"
           ],
-          "port": "4000",
           "path": [
             "follow",
             "followers",
@@ -541,12 +509,10 @@
         "method": "GET",
         "header": [],
         "url": {
-          "raw": "http://localhost:4000/follow/following/me",
-          "protocol": "http",
+          "raw": "{{baseUrl}}/follow/following/me",
           "host": [
-            "localhost"
+            "{{baseUrl}}"
           ],
-          "port": "4000",
           "path": [
             "follow",
             "following",
@@ -573,12 +539,10 @@
         "method": "GET",
         "header": [],
         "url": {
-          "raw": "http://localhost:4000/notifications",
-          "protocol": "http",
+          "raw": "{{baseUrl}}/notifications",
           "host": [
-            "localhost"
+            "{{baseUrl}}"
           ],
-          "port": "4000",
           "path": [
             "notifications"
           ]
@@ -610,12 +574,10 @@
           "raw": ""
         },
         "url": {
-          "raw": "http://localhost:4000/notifications/count",
-          "protocol": "http",
+          "raw": "{{baseUrl}}/notifications/count",
           "host": [
-            "localhost"
+            "{{baseUrl}}"
           ],
-          "port": "4000",
           "path": [
             "notifications",
             "count"
@@ -650,12 +612,10 @@
           }
         },
         "url": {
-          "raw": "http://localhost:4000/notifications/mark-read",
-          "protocol": "http",
+          "raw": "{{baseUrl}}/notifications/mark-read",
           "host": [
-            "localhost"
+            "{{baseUrl}}"
           ],
-          "port": "4000",
           "path": [
             "notifications",
             "mark-read"
@@ -690,12 +650,10 @@
           }
         },
         "url": {
-          "raw": "http://localhost:4000/users/me",
-          "protocol": "http",
+          "raw": "{{baseUrl}}/users/me",
           "host": [
-            "localhost"
+            "{{baseUrl}}"
           ],
-          "port": "4000",
           "path": [
             "users",
             "me"
@@ -711,12 +669,10 @@
         "method": "GET",
         "header": [],
         "url": {
-          "raw": "http://localhost:4000/users/check-username?username=shakti_01",
-          "protocol": "http",
+          "raw": "{{baseUrl}}/users/check-username?username=shakti_01",
           "host": [
-            "localhost"
+            "{{baseUrl}}"
           ],
-          "port": "4000",
           "path": [
             "users",
             "check-username"
@@ -748,12 +704,10 @@
         "method": "GET",
         "header": [],
         "url": {
-          "raw": "http://localhost:4000/users/a0c27eec-8b4f-42ed-9369-22f21b99bc2b",
-          "protocol": "http",
+          "raw": "{{baseUrl}}/users/a0c27eec-8b4f-42ed-9369-22f21b99bc2b",
           "host": [
-            "localhost"
+            "{{baseUrl}}"
           ],
-          "port": "4000",
           "path": [
             "users",
             "a0c27eec-8b4f-42ed-9369-22f21b99bc2b"
@@ -779,12 +733,10 @@
         "method": "POST",
         "header": [],
         "url": {
-          "raw": "http://localhost:4000/users/me/disable",
-          "protocol": "http",
+          "raw": "{{baseUrl}}/users/me/disable",
           "host": [
-            "localhost"
+            "{{baseUrl}}"
           ],
-          "port": "4000",
           "path": [
             "users",
             "me",
@@ -810,12 +762,10 @@
           }
         },
         "url": {
-          "raw": "http://localhost:4000/auth/enable-request-otp",
-          "protocol": "http",
+          "raw": "{{baseUrl}}/auth/enable-request-otp",
           "host": [
-            "localhost"
+            "{{baseUrl}}"
           ],
-          "port": "4000",
           "path": [
             "auth",
             "enable-request-otp"
@@ -840,12 +790,10 @@
           }
         },
         "url": {
-          "raw": "http://localhost:4000/auth/enable-verify",
-          "protocol": "http",
+          "raw": "{{baseUrl}}/auth/enable-verify",
           "host": [
-            "localhost"
+            "{{baseUrl}}"
           ],
-          "port": "4000",
           "path": [
             "auth",
             "enable-verify"
@@ -875,12 +823,10 @@
           "raw": ""
         },
         "url": {
-          "raw": "http://localhost:4000/users/me/delete-request",
-          "protocol": "http",
+          "raw": "{{baseUrl}}/users/me/delete-request",
           "host": [
-            "localhost"
+            "{{baseUrl}}"
           ],
-          "port": "4000",
           "path": [
             "users",
             "me",
@@ -911,12 +857,10 @@
           "raw": ""
         },
         "url": {
-          "raw": "http://localhost:4000/users/block/a0c27eec-8b4f-42ed-9369-22f21b99bc2b",
-          "protocol": "http",
+          "raw": "{{baseUrl}}/users/block/a0c27eec-8b4f-42ed-9369-22f21b99bc2b",
           "host": [
-            "localhost"
+            "{{baseUrl}}"
           ],
-          "port": "4000",
           "path": [
             "users",
             "block",
@@ -943,12 +887,10 @@
         "method": "DELETE",
         "header": [],
         "url": {
-          "raw": "http://localhost:4000/users/block/a0c27eec-8b4f-42ed-9369-22f21b99bc2b",
-          "protocol": "http",
+          "raw": "{{baseUrl}}/users/block/a0c27eec-8b4f-42ed-9369-22f21b99bc2b",
           "host": [
-            "localhost"
+            "{{baseUrl}}"
           ],
-          "port": "4000",
           "path": [
             "users",
             "block",
@@ -975,12 +917,10 @@
         "method": "GET",
         "header": [],
         "url": {
-          "raw": "http://localhost:4000/users/blocked",
-          "protocol": "http",
+          "raw": "{{baseUrl}}/users/blocked",
           "host": [
-            "localhost"
+            "{{baseUrl}}"
           ],
-          "port": "4000",
           "path": [
             "users",
             "blocked"
@@ -1015,12 +955,10 @@
           }
         },
         "url": {
-          "raw": "http://localhost:4000/users/keys",
-          "protocol": "http",
+          "raw": "{{baseUrl}}/users/keys",
           "host": [
-            "localhost"
+            "{{baseUrl}}"
           ],
-          "port": "4000",
           "path": [
             "users",
             "keys"
@@ -1046,12 +984,10 @@
         "method": "GET",
         "header": [],
         "url": {
-          "raw": "http://localhost:4000/users/keys/me",
-          "protocol": "http",
+          "raw": "{{baseUrl}}/users/keys/me",
           "host": [
-            "localhost"
+            "{{baseUrl}}"
           ],
-          "port": "4000",
           "path": [
             "users",
             "keys",
@@ -1075,12 +1011,10 @@
           "raw": ""
         },
         "url": {
-          "raw": "http://localhost:4000/users/keys/4e91b81e-a282-46da-a4e4-e7eeab503248",
-          "protocol": "http",
+          "raw": "{{baseUrl}}/users/keys/4e91b81e-a282-46da-a4e4-e7eeab503248",
           "host": [
-            "localhost"
+            "{{baseUrl}}"
           ],
-          "port": "4000",
           "path": [
             "users",
             "keys",
@@ -1116,12 +1050,10 @@
           }
         },
         "url": {
-          "raw": "http://localhost:4000/chat/conversations",
-          "protocol": "http",
+          "raw": "{{baseUrl}}/chat/conversations",
           "host": [
-            "localhost"
+            "{{baseUrl}}"
           ],
-          "port": "4000",
           "path": [
             "chat",
             "conversations"
@@ -1147,12 +1079,10 @@
         "method": "GET",
         "header": [],
         "url": {
-          "raw": "http://localhost:4000/chat/conversations",
-          "protocol": "http",
+          "raw": "{{baseUrl}}/chat/conversations",
           "host": [
-            "localhost"
+            "{{baseUrl}}"
           ],
-          "port": "4000",
           "path": [
             "chat",
             "conversations"
@@ -1178,12 +1108,10 @@
         "method": "GET",
         "header": [],
         "url": {
-          "raw": "http://localhost:4000/chat/conversations/77848c42-95c1-406c-8e38-6c76971fc0d6/messages",
-          "protocol": "http",
+          "raw": "{{baseUrl}}/chat/conversations/77848c42-95c1-406c-8e38-6c76971fc0d6/messages",
           "host": [
-            "localhost"
+            "{{baseUrl}}"
           ],
-          "port": "4000",
           "path": [
             "chat",
             "conversations",
@@ -1220,12 +1148,10 @@
           }
         },
         "url": {
-          "raw": "http://localhost:4000/chat/conversations/77848c42-95c1-406c-8e38-6c76971fc0d6/messages",
-          "protocol": "http",
+          "raw": "{{baseUrl}}/chat/conversations/77848c42-95c1-406c-8e38-6c76971fc0d6/messages",
           "host": [
-            "localhost"
+            "{{baseUrl}}"
           ],
-          "port": "4000",
           "path": [
             "chat",
             "conversations",
@@ -1263,12 +1189,10 @@
           ]
         },
         "url": {
-          "raw": "http://localhost:4000/storage/upload",
-          "protocol": "http",
+          "raw": "{{baseUrl}}/storage/upload",
           "host": [
-            "localhost"
+            "{{baseUrl}}"
           ],
-          "port": "4000",
           "path": [
             "storage",
             "upload"
@@ -1291,12 +1215,10 @@
           "formdata": []
         },
         "url": {
-          "raw": "http://localhost:4000/files/1765127392869-899130489.pdf",
-          "protocol": "http",
+          "raw": "{{baseUrl}}/files/1765127392869-899130489.pdf",
           "host": [
-            "localhost"
+            "{{baseUrl}}"
           ],
-          "port": "4000",
           "path": [
             "files",
             "1765127392869-899130489.pdf"
@@ -1329,12 +1251,10 @@
           "formdata": []
         },
         "url": {
-          "raw": "http://localhost:4000/govt/posts",
-          "protocol": "http",
+          "raw": "{{baseUrl}}/govt/posts",
           "host": [
-            "localhost"
+            "{{baseUrl}}"
           ],
-          "port": "4000",
           "path": [
             "govt",
             "posts"
@@ -1369,12 +1289,10 @@
           }
         },
         "url": {
-          "raw": "http://localhost:4000/govt/posts/2d1061e3-01fb-4ba2-8ba7-b99c585ac934/status",
-          "protocol": "http",
+          "raw": "{{baseUrl}}/govt/posts/2d1061e3-01fb-4ba2-8ba7-b99c585ac934/status",
           "host": [
-            "localhost"
+            "{{baseUrl}}"
           ],
-          "port": "4000",
           "path": [
             "govt",
             "posts",
@@ -1409,12 +1327,10 @@
           "formdata": []
         },
         "url": {
-          "raw": "http://localhost:4000/admin/users",
-          "protocol": "http",
+          "raw": "{{baseUrl}}/admin/users",
           "host": [
-            "localhost"
+            "{{baseUrl}}"
           ],
-          "port": "4000",
           "path": [
             "admin",
             "users"
@@ -1449,11 +1365,10 @@
           }
         },
         "url": {
-          "raw": "localhost:4000/admin/users/a0c27eec-8b4f-42ed-9369-22f21b99bc2b/role",
+          "raw": "{{baseUrl}}/admin/users/a0c27eec-8b4f-42ed-9369-22f21b99bc2b/role",
           "host": [
-            "localhost"
+            "{{baseUrl}}"
           ],
-          "port": "4000",
           "path": [
             "admin",
             "users",
@@ -1490,11 +1405,10 @@
           }
         },
         "url": {
-          "raw": "localhost:4000/admin/users/a0c27eec-8b4f-42ed-9369-22f21b99bc2b/status",
+          "raw": "{{baseUrl}}/admin/users/a0c27eec-8b4f-42ed-9369-22f21b99bc2b/status",
           "host": [
-            "localhost"
+            "{{baseUrl}}"
           ],
-          "port": "4000",
           "path": [
             "admin",
             "users",
@@ -1531,11 +1445,10 @@
           }
         },
         "url": {
-          "raw": "localhost:4000/support/tickets",
+          "raw": "{{baseUrl}}/support/tickets",
           "host": [
-            "localhost"
+            "{{baseUrl}}"
           ],
-          "port": "4000",
           "path": [
             "support",
             "tickets"
@@ -1561,11 +1474,10 @@
         "method": "GET",
         "header": [],
         "url": {
-          "raw": "localhost:4000/support/tickets",
+          "raw": "{{baseUrl}}/support/tickets",
           "host": [
-            "localhost"
+            "{{baseUrl}}"
           ],
-          "port": "4000",
           "path": [
             "support",
             "tickets"
@@ -1591,11 +1503,10 @@
         "method": "GET",
         "header": [],
         "url": {
-          "raw": "localhost:4000/support/tickets/b3c404d2-936d-41aa-af9f-904a26245737",
+          "raw": "{{baseUrl}}/support/tickets/b3c404d2-936d-41aa-af9f-904a26245737",
           "host": [
-            "localhost"
+            "{{baseUrl}}"
           ],
-          "port": "4000",
           "path": [
             "support",
             "tickets",
@@ -1631,11 +1542,10 @@
           }
         },
         "url": {
-          "raw": "localhost:4000/support/tickets/b3c404d2-936d-41aa-af9f-904a26245737/messages",
+          "raw": "{{baseUrl}}/support/tickets/b3c404d2-936d-41aa-af9f-904a26245737/messages",
           "host": [
-            "localhost"
+            "{{baseUrl}}"
           ],
-          "port": "4000",
           "path": [
             "support",
             "tickets",
@@ -1663,11 +1573,10 @@
         "method": "GET",
         "header": [],
         "url": {
-          "raw": "localhost:4000/support/staff/tickets",
+          "raw": "{{baseUrl}}/support/staff/tickets",
           "host": [
-            "localhost"
+            "{{baseUrl}}"
           ],
-          "port": "4000",
           "path": [
             "support",
             "staff",
@@ -1703,11 +1612,10 @@
           }
         },
         "url": {
-          "raw": "localhost:4000/support/tickets/b3c404d2-936d-41aa-af9f-904a26245737/assign",
+          "raw": "{{baseUrl}}/support/tickets/b3c404d2-936d-41aa-af9f-904a26245737/assign",
           "host": [
-            "localhost"
+            "{{baseUrl}}"
           ],
-          "port": "4000",
           "path": [
             "support",
             "tickets",
@@ -1744,11 +1652,10 @@
           }
         },
         "url": {
-          "raw": "localhost:4000/support/tickets/b3c404d2-936d-41aa-af9f-904a26245737/status",
+          "raw": "{{baseUrl}}/support/tickets/b3c404d2-936d-41aa-af9f-904a26245737/status",
           "host": [
-            "localhost"
+            "{{baseUrl}}"
           ],
-          "port": "4000",
           "path": [
             "support",
             "tickets",
@@ -1785,11 +1692,10 @@
           }
         },
         "url": {
-          "raw": "localhost:4000/support/tickets/b3c404d2-936d-41aa-af9f-904a26245737/internal-note",
+          "raw": "{{baseUrl}}/support/tickets/b3c404d2-936d-41aa-af9f-904a26245737/internal-note",
           "host": [
-            "localhost"
+            "{{baseUrl}}"
           ],
-          "port": "4000",
           "path": [
             "support",
             "tickets",
@@ -1826,11 +1732,10 @@
           }
         },
         "url": {
-          "raw": "localhost:4000/users/consent",
+          "raw": "{{baseUrl}}/users/consent",
           "host": [
-            "localhost"
+            "{{baseUrl}}"
           ],
-          "port": "4000",
           "path": [
             "users",
             "consent"
@@ -1863,11 +1768,10 @@
           "raw": ""
         },
         "url": {
-          "raw": "localhost:4000/users/consent",
+          "raw": "{{baseUrl}}/users/consent",
           "host": [
-            "localhost"
+            "{{baseUrl}}"
           ],
-          "port": "4000",
           "path": [
             "users",
             "consent"
@@ -1883,11 +1787,10 @@
         "method": "GET",
         "header": [],
         "url": {
-          "raw": "localhost:4000/posts/d5e9f121-773d-40b9-8c70-5fef533d608d",
+          "raw": "{{baseUrl}}/posts/d5e9f121-773d-40b9-8c70-5fef533d608d",
           "host": [
-            "localhost"
+            "{{baseUrl}}"
           ],
-          "port": "4000",
           "path": [
             "posts",
             "d5e9f121-773d-40b9-8c70-5fef533d608d"
@@ -1913,11 +1816,10 @@
         "method": "DELETE",
         "header": [],
         "url": {
-          "raw": "localhost:4000/follow/a0c27eec-8b4f-42ed-9369-22f21b99bc2b",
+          "raw": "{{baseUrl}}/follow/a0c27eec-8b4f-42ed-9369-22f21b99bc2b",
           "host": [
-            "localhost"
+            "{{baseUrl}}"
           ],
-          "port": "4000",
           "path": [
             "follow",
             "a0c27eec-8b4f-42ed-9369-22f21b99bc2b"
@@ -1943,12 +1845,10 @@
         "method": "GET",
         "header": [],
         "url": {
-          "raw": "http://localhost:4000/whatsapp/admin/qr",
-          "protocol": "http",
+          "raw": "{{baseUrl}}/whatsapp/admin/qr",
           "host": [
-            "localhost"
+            "{{baseUrl}}"
           ],
-          "port": "4000",
           "path": [
             "whatsapp",
             "admin",
@@ -1975,12 +1875,10 @@
         "method": "POST",
         "header": [],
         "url": {
-          "raw": "http://localhost:4000/whatsapp/admin/reset",
-          "protocol": "http",
+          "raw": "{{baseUrl}}/whatsapp/admin/reset",
           "host": [
-            "localhost"
+            "{{baseUrl}}"
           ],
-          "port": "4000",
           "path": [
             "whatsapp",
             "admin",
@@ -1995,9 +1893,200 @@
       "id": "6edacdd3-1802-4f39-9170-f86621539a67",
       "request": {
         "method": "GET",
-        "header": []
+        "header": [],
+        "url": {
+          "raw": "{{baseUrl}}/whatsapp/admin/status",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "whatsapp",
+            "admin",
+            "status"
+          ]
+        }
       },
       "response": []
+    },
+    {
+      "name": "Register Device",
+      "id": "f5e42f7f-ff19-4fb7-a0fe-3d40eb48bf94",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "url": {
+          "raw": "{{baseUrl}}/devices/register",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "devices",
+            "register"
+          ]
+        },
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"deviceId\": \"android-01\",\n  \"clientId\": \"android:abcdef\",\n  \"deviceLabel\": \"My phone\",\n  \"capabilities\": {\n    \"mqtt\": true,\n    \"ws\": true,\n    \"canKeepWs\": true\n  }\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        }
+      },
+      "response": []
+    },
+    {
+      "name": "Unregister Device",
+      "id": "623c862b-e118-4594-8511-a5f673954122",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "url": {
+          "raw": "{{baseUrl}}/devices/unregister",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "devices",
+            "unregister"
+          ]
+        },
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"deviceId\": \"android-01\"\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        }
+      },
+      "response": []
+    },
+    {
+      "name": "Get WS Ticket",
+      "id": "d52de9bf-1a8a-438a-b5db-c9f16d109e50",
+      "request": {
+        "method": "POST",
+        "header": [],
+        "url": {
+          "raw": "{{baseUrl}}/users/ws-ticket",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "users",
+            "ws-ticket"
+          ]
+        }
+      },
+      "response": []
+    },
+    {
+      "name": "Set Govt Jurisdiction",
+      "id": "c80a4a9c-5737-45b8-8784-10982e29cabb",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "url": {
+          "raw": "{{baseUrl}}/admin/users/a0c27eec-8b4f-42ed-9369-22f21b99bc2b/jurisdiction",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "admin",
+            "users",
+            "a0c27eec-8b4f-42ed-9369-22f21b99bc2b",
+            "jurisdiction"
+          ]
+        },
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"govtState\": \"Odisha\",\n  \"govtDistrict\": \"Bhubaneswar\"\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        }
+      },
+      "response": []
+    },
+    {
+      "name": "Health Check",
+      "id": "94466248-5397-4c25-b8dd-d899b6a236db",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": {
+          "raw": "{{baseUrl}}/healthz",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "healthz"
+          ]
+        }
+      },
+      "response": []
+    },
+    {
+      "name": "Readiness Check",
+      "id": "eb1ab0b9-42ae-4721-a3f3-bfeecbc32589",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": {
+          "raw": "{{baseUrl}}/readyz",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "readyz"
+          ]
+        }
+      },
+      "response": []
+    },
+    {
+      "name": "Prometheus Metrics",
+      "id": "d7f9b3fc-cb99-4bea-a33b-ce3361f20ca5",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": {
+          "raw": "{{baseUrl}}/metrics",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "metrics"
+          ]
+        }
+      },
+      "response": []
+    }
+  ],
+  "variable": [
+    {
+      "key": "baseUrl",
+      "value": "http://localhost:4000"
     }
   ]
 }

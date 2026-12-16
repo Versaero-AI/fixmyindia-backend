@@ -4,19 +4,27 @@ const router = express.Router();
 const prisma = require('../../config/prisma');
 const { authRequired, requireKycVerified } = require('../../middleware/auth');
 const { createAndPushNotifications } = require('../notifications/service');
+const { commentWriteLimiter } = require('../../middleware/rateLimit');
+const { parsePagination } = require('../../lib/pagination');
+const { boundedText, LIMITS } = require('../../lib/validators');
 const log = require('../../lib/logger');
 
 // simple username pattern: @username
 const MENTION_REGEX = /@([a-z0-9_]{3,20})/gi;
 
 // POST /comments/:postId  { text }
-router.post('/:postId', authRequired, requireKycVerified, async (req, res) => {
+// commentWriteLimiter: per-USER write budget (API-07) — 60/min after auth.
+router.post('/:postId', authRequired, requireKycVerified, commentWriteLimiter, async (req, res) => {
   const userId = req.user.id;
   const postId = req.params.postId;
   const { text } = req.body;
 
   if (!text || text.trim().length < 2) {
     return res.status(400).json({ error: 'Comment too short' });
+  }
+  const capErr = boundedText(text, { min: 2, max: LIMITS.commentText, name: 'text' });
+  if (capErr) {
+    return res.status(400).json({ error: capErr });
   }
 
   try {
@@ -118,8 +126,15 @@ router.post('/:postId', authRequired, requireKycVerified, async (req, res) => {
 });
 
 // GET /comments/post/:postId
+// API-02: paginated (default 50, cap 100) — the list was previously
+// unbounded, so a post with thousands of comments could not be paged at all.
 router.get('/post/:postId', async (req, res) => {
   const postId = req.params.postId;
+
+  const page = parsePagination(req.query, { defaultLimit: 50 });
+  if (!page.ok) {
+    return res.status(400).json({ error: page.error });
+  }
 
   try {
     const comments = await prisma.comment.findMany({
@@ -128,6 +143,8 @@ router.get('/post/:postId', async (req, res) => {
         status: 'active'
       },
       orderBy: { createdAt: 'asc' },
+      take: page.limit,
+      skip: page.offset,
       include: {
         user: {
           select: { id: true, displayName: true, username: true, avatarPath: true }

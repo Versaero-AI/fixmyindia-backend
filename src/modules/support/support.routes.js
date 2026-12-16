@@ -5,6 +5,7 @@ const prisma = require('../../config/prisma');
 const { authRequired, requireAnyRole } = require('../../middleware/auth');
 const { parsePagination } = require('../../lib/pagination');
 const { isRecordMissing, isNotFound } = require('../../lib/prismaErrors');
+const { boundedText, LIMITS } = require('../../lib/validators');
 const log = require('../../lib/logger');
 
 // Helpers
@@ -28,6 +29,24 @@ router.post('/tickets', authRequired, async (req, res) => {
     if (!subject || subject.trim().length < 5) {
         return res.status(400).json({ error: 'Subject too short' });
     }
+    // API-03 caps: subject 5..200, message 2..5000, category ≤40 chars.
+    // category stays free-text (bounded) — its production value set cannot be
+    // surveyed from this workspace, so an enum would reject real data.
+    const subjectErr = boundedText(subject, {
+        min: LIMITS.supportSubject.min,
+        max: LIMITS.supportSubject.max,
+        name: 'subject'
+    });
+    if (subjectErr) return res.status(400).json({ error: subjectErr });
+    const categoryErr = boundedText(category, { max: LIMITS.supportCategory, name: 'category', required: false });
+    if (categoryErr) return res.status(400).json({ error: categoryErr });
+    const messageErr = boundedText(message, {
+        min: LIMITS.supportText.min,
+        max: LIMITS.supportText.max,
+        name: 'message',
+        required: false
+    });
+    if (messageErr) return res.status(400).json({ error: messageErr });
 
     try {
         const ticket = await prisma.supportTicket.create({
@@ -62,6 +81,8 @@ router.post('/tickets', authRequired, async (req, res) => {
 });
 
 // GET /support/tickets  (current user's tickets)
+// API-02: paginated (default 20, cap 100) — the list embeds every message
+// of every ticket, so an unbounded read was the heaviest of the ten.
 router.get('/tickets', authRequired, async (req, res) => {
     const userId = req.user.id;
     // Internal staff notes are only ever visible to support/moderator/admin —
@@ -69,10 +90,17 @@ router.get('/tickets', authRequired, async (req, res) => {
     // (the detail endpoint already filtered; this closes the list leak).
     const isStaff = staffRoles.includes(req.user.role);
 
+    const page = parsePagination(req.query, { defaultLimit: 20 });
+    if (!page.ok) {
+        return res.status(400).json({ error: page.error });
+    }
+
     try {
         const tickets = await prisma.supportTicket.findMany({
             where: { userId },
             orderBy: { createdAt: 'desc' },
+            take: page.limit,
+            skip: page.offset,
             include: {
                 messages: {
                     ...(isStaff ? {} : { where: { internal: false } }),
@@ -146,6 +174,9 @@ router.post('/tickets/:id/messages', authRequired, async (req, res) => {
     if (!text || text.trim().length < 2) {
         return res.status(400).json({ error: 'Message too short' });
     }
+    // API-03 cap: replies are stored verbatim and shown to staff.
+    const textErr = boundedText(text, { min: 2, max: LIMITS.supportText.max, name: 'text' });
+    if (textErr) return res.status(400).json({ error: textErr });
 
     const isStaff = staffRoles.includes(req.user.role);
 
@@ -373,6 +404,9 @@ router.post('/tickets/:id/internal-note', authRequired, staffOnly, async (req, r
     if (!text || text.trim().length < 2) {
         return res.status(400).json({ error: 'Note too short' });
     }
+    // API-03 cap (same 5000 bound as public replies).
+    const noteErr = boundedText(text, { min: 2, max: LIMITS.supportText.max, name: 'text' });
+    if (noteErr) return res.status(400).json({ error: noteErr });
 
     try {
         const msg = await prisma.supportMessage.create({

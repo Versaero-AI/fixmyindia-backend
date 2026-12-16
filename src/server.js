@@ -12,7 +12,7 @@ const log = require('./lib/logger');
 const metrics = require('./lib/metrics');
 const { ping: redisPing, quit: quitRedis } = require('./lib/redis');
 const prisma = require('./config/prisma');
-const { sensitiveLimiter, authLimiter, otpRequestLimiter } = require('./middleware/rateLimit');
+const { sensitiveLimiter, authLimiter, otpRequestLimiter, moderationLimiter, supportLimiter, deviceLimiter, whatsappLimiter, usersLimiter } = require('./middleware/rateLimit');
 const requestContext = require('./middleware/requestContext');
 
 const authRoutes = require('./modules/auth/auth.routes');
@@ -118,7 +118,10 @@ app.use('/auth', authLimiter, authRoutes);
 
 // Core app
 app.use('/posts', postRoutes);
-app.use('/users', userRoutes);
+// `/users` is light-limit per IP (300/min — covers the unauthenticated
+// username oracle, PRIV-08); the write budgets for votes/comments/follow/chat
+// are per-USER and live inside their route files, after authRequired (API-07).
+app.use('/users', usersLimiter, userRoutes);
 app.use('/votes', voteRoutes);
 app.use('/comments', commentRoutes);
 app.use('/follow', followRoutes);
@@ -128,15 +131,15 @@ app.use('/chat', chatRoutes);
 app.use('/storage', sensitiveLimiter, storageRoutes);
 
 // Moderation / govt / support / admin
-app.use('/moderation', moderationRoutes);
+app.use('/moderation', moderationLimiter, moderationRoutes);
 app.use('/govt', govtRoutes);
-app.use('/support', supportRoutes);
+app.use('/support', supportLimiter, supportRoutes);
 app.use('/admin', sensitiveLimiter, adminRoutes);
 
 // Notifications
 app.use('/notifications', notificationRoutes);
-app.use('/whatsapp', whatsappRoutes);
-app.use('/devices', deviceRoutes);
+app.use('/whatsapp', whatsappLimiter, whatsappRoutes);
+app.use('/devices', deviceLimiter, deviceRoutes);
 
 // 404 — JSON, not HTML (carries the correlation id, OBS-01)
 app.use((req, res) => {

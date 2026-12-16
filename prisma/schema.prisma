@@ -184,6 +184,13 @@ model Report {
   handledBy    User?    @relation("ReportHandledBy", fields: [handledById], references: [id])
   handledAt    DateTime?
   actionTaken  String?
+
+  // DB-M1 (Phase 2, DB-04): one report per reporter per target, EVER —
+  // duplicate-report spam cannot grow the moderator queue, and a retried
+  // report is answered idempotently from the existing row (P2002 → 200).
+  // Historical duplicates were deduped by the migration that introduced
+  // this constraint (keep the earliest report per key).
+  @@unique([reporterId, targetType, targetId])
 }
 
 model ModerationAction {

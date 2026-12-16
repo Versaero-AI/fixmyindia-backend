@@ -5,6 +5,8 @@ const prisma = require('../../config/prisma');
 const { authRequired } = require('../../middleware/auth');
 const { resolveGovtScope, isPostInJurisdiction } = require('../../lib/jurisdiction');
 const { parsePagination } = require('../../lib/pagination');
+const { boundedText, LIMITS } = require('../../lib/validators');
+const { govtWriteLimiter } = require('../../middleware/rateLimit');
 const { isRecordMissing } = require('../../lib/prismaErrors');
 const log = require('../../lib/logger');
 
@@ -99,7 +101,10 @@ router.get('/posts', authRequired, govtOnly, async (req, res) => {
 
 // POST /govt/posts/:id/status
 // { govtStatus: "acknowledged"|"in_progress"|"resolved"|"rejected", govtNote? }
-router.post('/posts/:id/status', authRequired, govtOnly, async (req, res) => {
+// govtWriteLimiter: per-USER write budget (API-07) — 60/min, mounted BEFORE
+// govtOnly so a non-govt token-holder flooding the route is throttled too
+// (the role check itself must not be an unbounded response source).
+router.post('/posts/:id/status', authRequired, govtWriteLimiter, govtOnly, async (req, res) => {
   const postId = req.params.id;
   const { govtStatus, govtNote } = req.body;
 
@@ -107,6 +112,9 @@ router.post('/posts/:id/status', authRequired, govtOnly, async (req, res) => {
   if (!govtStatus || !allowed.includes(govtStatus)) {
     return res.status(400).json({ error: 'Invalid govtStatus' });
   }
+  // API-03 cap: the note is stored on the post and shown to the citizen.
+  const noteErr = boundedText(govtNote, { max: LIMITS.govtNote, name: 'govtNote', required: false });
+  if (noteErr) return res.status(400).json({ error: noteErr });
 
   try {
     // The target post must lie inside the requester's jurisdiction.

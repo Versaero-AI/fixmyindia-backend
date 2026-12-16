@@ -4,10 +4,13 @@ const router = express.Router();
 const prisma = require('../../config/prisma');
 const { authRequired, requireKycVerified } = require('../../middleware/auth');
 const { isNotFound } = require('../../lib/prismaErrors');
+const { voteWriteLimiter } = require('../../middleware/rateLimit');
 const log = require('../../lib/logger');
 
 // POST /votes/:postId  { vote: 1 | -1 }
-router.post('/:postId', authRequired, requireKycVerified, async (req, res) => {
+// voteWriteLimiter: per-USER write budget (API-07) — keyed by account after
+// auth, so one account can never flood the vote table past 120/min.
+router.post('/:postId', authRequired, requireKycVerified, voteWriteLimiter, async (req, res) => {
   const userId = req.user.id;
   const postId = req.params.postId;
   const { vote } = req.body;

@@ -34,9 +34,9 @@ TEST_DATABASE_URL=postgresql://fixmy:fixmy@localhost:5432/fixmyindia_test npm te
 TEST_DATABASE_URL=postgresql://fixmy:fixmy@localhost:5432/fixmyindia_test npm run test:integration
 ```
 
-**Unit tests** (`test/authz.test.js`, `test/config.test.js`, `test/metrics.test.js`, `test/otp.test.js`, `test/security.unit.test.js`) need no database.
+**Unit tests** (the files in the `test:unit` script: `test/authz.test.js`, `test/config.test.js`, `test/logger.test.js`, `test/metrics.test.js`, `test/otp.test.js`, `test/pagination.test.js`, `test/security.unit.test.js`, `test/m1.observability.unit.test.js`, `test/m1.integrity.unit.test.js`, `test/m2.abuse.unit.test.js`, `test/postman.lint.test.js`) need no database. `test/rateLimit.store.test.js` is not in that list because it needs a reachable **Redis** (it runs in the full suite).
 
-**Integration tests** (`test/security.integration.test.js`) spawn the real API server and exercise the security fixes over HTTP. They require an **explicitly configured, isolated test database**:
+**Integration tests** (`test/security.integration.test.js`, `test/fileAccess.integration.test.js`, `test/m1.traceability.integration.test.js`, `test/m2.abuse.integration.test.js`) spawn the real API server and exercise the security fixes over HTTP. They require an **explicitly configured, isolated test database**:
 
 ```bash
 createdb fixmyindia_test
@@ -217,6 +217,10 @@ Sensitive query values (`phone`, `otp`, `token`, `ticket`, `key`, `secret`, `pas
 - All other `/auth/*` endpoints: **5 requests per minute per IP**.  
 - `/storage/upload`, `POST /users/kyc` and `/admin/*`: **30 requests per 15 minutes per IP**.  
 - `POST /users/ws-ticket`: **60 requests per minute per IP**; WebSocket handshakes: **60 per minute per IP** (shared across instances via Redis).  
+- **Mount budgets (per IP, per minute):** `/moderation/*` **60**, `/support/*` **60**, `/users/*` **300**, `/devices/*` **30**, `/whatsapp/admin/*` **30**. These were previously unlimited (Phase 2 finding API-07).
+- **Per-user write budgets (keyed by account, per minute):** `POST /moderation/report` **10**, post creation **10**, vote writes **120**, comment writes **60**, follow/unfollow **120** (POST and DELETE share one budget), chat writes **240** (conversation creation + message sends), govt status changes **60**, notification mark-read **120**. Together with the mount budgets above, **every write endpoint now has a budget**. The key is the authenticated user id, so one account gets one budget no matter how many IPs it rotates through; requests that pass authentication but carry no user id fall back to the IP key.
+- **Input caps (Phase 2 finding API-03):** every write endpoint bounds its free-text fields — post `description` ≤ 2000, comment `text` ≤ 5000, support `subject` 5–200 / `message` 2–5000 / `category` ≤ 40, report `reasonCode` `^[A-Za-z0-9_-]{1,40}$` / `reasonText` ≤ 1000, consent `type` ∈ `terms|privacy|marketing` with `version` `^[A-Za-z0-9._-]{1,32}$`, E2EE `publicKey` ≤ 2048 with `algorithm` `^[A-Za-z0-9._-]{1,32}$`, device `deviceId`/`clientId` ≤ 128, `deviceLabel` ≤ 100, govt note ≤ 1000, `state`/`district` ≤ 80, post `pincode` `^\d{6}$`. Post `category` and support `category` stay **bounded free text** (≤ 40 chars) on purpose: their production value sets cannot be surveyed from this workspace, and an invented enum would reject real data (deferral recorded in `PHASE_2_IMPLEMENTATION_LOG.md`).
+- **OTP request bodies** are capped at **4 KB** (`/auth/request-otp`, `/auth/verify-otp`, `/auth/enable-request-otp`, `/auth/enable-verify` answer **413** beyond it).
 - **Per-number OTP throttle:** a second `request-otp` for the **same phone number within 30 seconds** is answered **429** with a `Retry-After` header (whole seconds) and **no new code is issued or sent** — this bounds both abuse and outbound SMS cost. The first code in the window still verifies normally.  
 - **Fail-closed storage (production):** OTPs and rate-limit counters live in **Redis**, not process memory. If Redis is unreachable or stalls, `/auth/*-otp` answers **503** and every rate-limited route answers **429** — the system denies traffic rather than silently degrading to a per-instance (and therefore per-replica) budget. There is no flag to fail open.  
 - OTPs expire after **5 minutes**, are invalidated after **5 wrong attempts** (HTTP 429), and are stored **HMAC-hashed** (never plaintext) — see `OTP_STORE` / `OTP_HMAC_KEY` in §2.2.  
@@ -314,13 +318,15 @@ GET http://localhost:4000/
   "phone": "9999999999"
 }
 ```
-**Sample Success Response:**  
+**Sample Success Response:** (identical for **every** syntactically valid number — disabled, active, banned or unknown)
 ```json
 {
-  "success": true,
-  "message": "OTP sent for account re-enable."
+  "success": true
+
 }
 ```
+**Notes (Phase 2, API-08):** this endpoint used to answer 404 (unknown phone), 400 (account not disabled) or 403 (banned) before issuing anything — an account-existence-and-state oracle. The response is now a **constant 200** for all numbers, and the per-number OTP throttle (§6) runs for all of them too, so unknown/active/banned numbers are indistinguishable from the outside. The code itself is **delivered only to `disabled` accounts**; for every other number nothing is sent. Account state is revealed only **after** a correct OTP in §7.2.4, which the caller can only reach by receiving the code. Body over 4 KB → **413**.
+
 **Authorization:** None  
 
 #### 7.2.4 Verify Enable Account OTP  
@@ -343,6 +349,8 @@ GET http://localhost:4000/
   "user": { "id": "a0c27eec-8b4f-42ed-9369-22f21b99bc2b", "status": "active" }
 }
 ```
+**Notes:** this is where account state is finally revealed, and only to a caller who holds a real code: unknown phone → **404**, active phone → **400**, banned/deleted → **403**, disabled → **200** (re-enabled + logged in). Wrong/expired/locked OTP answers **400/400/429** before any state check.
+
 **Authorization:** None  
 
 ---
@@ -566,6 +574,8 @@ GET /users/check-username?username=shakti_01
 **Method:** `GET`  
 **Description:** Retrieve all consent records for the authenticated user.  
 **Headers:** `Authorization: Bearer <token>`  
+**Query Parameters:** `limit` (default **50**, max 100), `offset` (default 0) — malformed/out-of-range → **400** (§6).
+
 **Sample Success Response:** (a raw array of consent records)  
 ```json
 [
@@ -608,7 +618,8 @@ GET /users/check-username?username=shakti_01
   "isAnonymous": false
 }
 ```
-**Notes:** `imageUrl` must be a path previously obtained from `POST /storage/upload?visibility=public` — the upload must exist and be classified **public** (private or unclassified files can never enter the world-readable feed; anything else returns **400**). Coordinates must be inside India. `isAnonymous` is optional — when omitted, the user's `defaultAnonymous` profile setting is used.  
+**Notes:** `imageUrl` must be a path previously obtained from `POST /storage/upload?visibility=public` — the upload must exist and be classified **public** (private or unclassified files can never enter the world-readable feed; anything else returns **400**). Coordinates must be inside India. `isAnonymous` is optional — when omitted, the user's `defaultAnonymous` profile setting is used. **Input caps (§6):** `description` ≤ 2000 chars, `category` ≤ 40 chars (bounded free text — deliberately not an enum, see §6), `state`/`district` ≤ 80 chars, `pincode` must match `^\d{6}$`; violations return **400**. Rate-limited: **10 posts per minute per user** (§6).
+
 **Sample Success Response:** (the full created post)  
 ```json
 {
@@ -758,6 +769,8 @@ GET /posts?offset=0&limit=20&state=Odisha
 **Method:** `GET`  
 **Description:** Retrieve all comments for a specific post.  
 **Path Parameters:** `postId` (UUID)  
+**Query Parameters:** `limit` (default **50**, max 100), `offset` (default 0) — malformed/out-of-range → **400** (§6).
+
 **Sample Success Response:** (a raw array of comment records)  
 ```json
 [
@@ -820,6 +833,8 @@ GET /posts?offset=0&limit=20&state=Odisha
 **Method:** `GET`  
 **Description:** Retrieve list of users who follow the authenticated user.  
 **Headers:** `Authorization: Bearer <token>`  
+**Query Parameters:** `limit` (default **50**, max 100), `offset` (default 0) — malformed/out-of-range → **400** (§6).
+
 **Sample Success Response:** (a raw array of user objects)  
 ```json
 [
@@ -839,6 +854,8 @@ GET /posts?offset=0&limit=20&state=Odisha
 **Method:** `GET`  
 **Description:** Retrieve list of users the authenticated user follows.  
 **Headers:** `Authorization: Bearer <token>`  
+**Query Parameters:** `limit` (default **50**, max 100), `offset` (default 0) — malformed/out-of-range → **400** (§6).
+
 **Sample Success Response:** (a raw array of user objects)  
 ```json
 [
@@ -893,6 +910,8 @@ GET /posts?offset=0&limit=20&state=Odisha
 **Method:** `GET`  
 **Description:** Retrieve list of users blocked by the authenticated user.  
 **Headers:** `Authorization: Bearer <token>`  
+**Query Parameters:** `limit` (default **100**, max 100), `offset` (default 0) — malformed/out-of-range → **400** (§6).
+
 **Sample Success Response:** (a raw array of user objects)  
 ```json
 [
@@ -966,7 +985,8 @@ GET /posts?offset=0&limit=20&state=Odisha
   "updated": 2
 }
 ```
-**Notes:** With no `ids`, all unread notifications for the user are marked read.  
+**Notes:** With no `ids`, all unread notifications for the user are marked read. Rate-limited: **120 mark-read requests per minute per user** (§6).
+
 **Authorization:** User  
 
 ---
@@ -1004,6 +1024,8 @@ GET /posts?offset=0&limit=20&state=Odisha
 **Method:** `GET`  
 **Description:** Retrieve all conversations for the authenticated user.  
 **Headers:** `Authorization: Bearer <token>`  
+**Query Parameters:** `limit` (default **50**, max 100), `offset` (default 0) — malformed/out-of-range → **400** (§6).
+
 **Sample Success Response:** (a raw array — one entry per conversation)  
 ```json
 [
@@ -1128,6 +1150,8 @@ GET /posts?offset=0&limit=20&state=Odisha
 **Method:** `GET`  
 **Description:** Retrieve public keys for the authenticated user.  
 **Headers:** `Authorization: Bearer <token>`  
+**Query Parameters:** `limit` (default **50**, max 100), `offset` (default 0) — malformed/out-of-range → **400** (§6).
+
 **Sample Success Response:** (a raw array of active key records)  
 ```json
 [
@@ -1230,13 +1254,26 @@ GET /posts?offset=0&limit=20&state=Odisha
   "reasonText": "Just testing moderation"
 }
 ```
-**Sample Success Response:**  
+**Sample Success Response:** (the report record itself)
 ```json
 {
-  "success": true,
-  "reportId": "fb5174cf-09f9-4dc7-98ae-b8929acd61bd"
+  "id": "fb5174cf-09f9-4dc7-98ae-b8929acd61bd",
+  "reporterId": "4e91b81e-a282-46da-a4e4-e7eeab503248",
+  "targetType": "post",
+  "targetId": "d5e9f121-773d-40b9-8c70-5fef533d608d",
+  "reasonCode": "spam",
+  "reasonText": "Just testing moderation",
+  "status": "pending",
+  "createdAt": "2025-12-08T11:00:00Z"
+
 }
 ```
+**Notes (Phase 2):**
+- **Validation:** `targetType` must be `post`/`comment`/`user`, `reasonCode` must match `^[A-Za-z0-9_-]{1,40}$` (machine-readable slug), `reasonText` is optional and capped at 1000 chars — anything else is **400**.
+- **Target existence (PRIV-03):** a `targetId` that names no row (including malformed ids) is **404** — no orphan rows can enter the queue.
+- **One report per reporter per target (DB-04):** a unique index enforces it; a duplicate or concurrent retry answers **200 with the existing record** (idempotent — never an error, never a second row).
+- Rate-limited: **10 reports per minute per user** (§6).
+
 **Authorization:** User  
 
 #### 7.15.2 View Pending Reports  
@@ -1244,7 +1281,7 @@ GET /posts?offset=0&limit=20&state=Odisha
 **Method:** `GET`  
 **Description:** Retrieve pending moderation reports (for moderators).  
 **Headers:** `Authorization: Bearer <token>`  
-**Query Parameters:** None yet (returns all pending reports, oldest first).  
+**Query Parameters:** `limit` (default **50**, max 100), `offset` (default 0) — malformed or out-of-range values are rejected with **400** (§6).
 
 **Sample Success Response:** (a raw array of report records)  
 ```json
@@ -1262,7 +1299,8 @@ GET /posts?offset=0&limit=20&state=Odisha
   }
 ]
 ```
-**Notes:** Returns only `pending` reports, oldest first (no pagination yet).  
+**Notes:** Returns only `pending` reports, oldest first, paginated with `limit`/`offset` (default 50, max 100 per page).
+
 **Authorization:** Moderator  
 
 #### 7.15.3 Resolve Report  
@@ -1353,7 +1391,8 @@ GET /posts?offset=0&limit=20&state=Odisha
   "govtNote": "Work order issued."
 }
 ```
-**Notes:** Allowed values for `govtStatus`: `acknowledged` | `in_progress` | `resolved` | `rejected`. The target post must lie inside the requester's assigned jurisdiction — otherwise **403** `Post is outside your assigned jurisdiction` (admins may update any post; a non-existent post returns 404).  
+**Notes:** Allowed values for `govtStatus`: `acknowledged` | `in_progress` | `resolved` | `rejected`. The target post must lie inside the requester's assigned jurisdiction — otherwise **403** `Post is outside your assigned jurisdiction` (admins may update any post; a non-existent post returns 404). Rate-limited: **60 status changes per minute per user** (§6).
+
 **Sample Success Response:** (the full updated post)  
 ```json
 {
@@ -1382,6 +1421,8 @@ GET /posts?offset=0&limit=20&state=Odisha
   "message": "My KYC is stuck."
 }
 ```
+**Notes:** `subject` 5–200 chars, `message` 2–5000 chars, `category` ≤ 40 chars (bounded free text — deliberately not an enum, see §6); violations return **400**. Rate-limited: **60 requests per minute per IP** on `/support/*` (§6).
+
 **Sample Success Response:** (the full created ticket, including its messages array)  
 ```json
 {
@@ -1411,7 +1452,7 @@ GET /posts?offset=0&limit=20&state=Odisha
 **Method:** `GET`  
 **Description:** Retrieve tickets created by the authenticated user.  
 **Headers:** `Authorization: Bearer <token>`  
-**Query Parameters:** None yet (returns all of the caller's tickets).  
+**Query Parameters:** `limit` (default **20**, max 100), `offset` (default 0) — malformed/out-of-range → **400** (§6).
 
 **Sample Success Response:** (a raw array of ticket records, each with its `messages` array)  
 ```json
@@ -1429,7 +1470,8 @@ GET /posts?offset=0&limit=20&state=Odisha
   }
 ]
 ```
-**Notes:** Returns all of the caller's tickets (no pagination or status filter yet). Messages marked `internal: true` (staff-only notes) are **never** included for ordinary users — only `support` / `moderator` / `admin` see them (same rule as §7.17.3).  
+**Notes:** Returns the caller's tickets, newest first, paginated with `limit`/`offset` (default **20**, max 100; §6). Messages marked `internal: true` (staff-only notes) are **never** included for ordinary users — only `support` / `moderator` / `admin` see them (same rule as §7.17.3).
+
 **Authorization:** User  
 
 #### 7.17.3 View Ticket  
@@ -1692,28 +1734,45 @@ GET /posts?offset=0&limit=20&state=Odisha
 #### 7.19.1 Register Device  
 **Endpoint:** `/devices/register`  
 **Method:** `POST`  
-**Description:** Register a push-notification device token for the authenticated user.  
+**Description:** Register (or update) a push-notification device for the authenticated user. The `deviceId` is a **client-chosen free-form id** (1–128 chars) that names the device row.
+
 **Headers:** `Authorization: Bearer <token>`, `Content-Type: application/json`  
 **Request Body:**  
 ```json
 {
-  "token": "DEVICE_PUSH_TOKEN",
-  "platform": "android"
+  "deviceId": "android-01",
+  "clientId": "android:abcdef",
+  "deviceLabel": "My phone",
+  "capabilities": { "mqtt": true, "ws": true, "canKeepWs": true }
+
 }
 ```
+**Sample Success Response:**
+```json
+{
+  "ok": true,
+  "device": { "id": "android-01", "userId": "…", "deviceLabel": "My phone", "connected": true }
+}
+```
+**Notes (Phase 2, DB-02):** ownership is enforced by the write itself — only a row with `(deviceId, userId)` matching the caller can be updated. A `deviceId` owned by **another account is 403** and is never overwritten or stolen; registering an unknown id creates it for the caller; re-registering your own id is an **idempotent update** (200). `clientId`, `deviceLabel` are length-capped (§6).
+
 **Authorization:** User  
 
 #### 7.19.2 Unregister Device  
 **Endpoint:** `/devices/unregister`  
 **Method:** `POST`  
-**Description:** Remove a previously registered device token.  
+**Description:** Mark a previously registered device as disconnected.
+
 **Headers:** `Authorization: Bearer <token>`, `Content-Type: application/json`  
 **Request Body:**  
 ```json
 {
-  "token": "DEVICE_PUSH_TOKEN"
+  "deviceId": "android-01"
+
 }
 ```
+**Notes:** scoped to the caller's own rows (`updateMany` on `(deviceId, userId)`) — unregistering a device you do not own changes **nothing** and answers `200 { "ok": true }`. Same 128-char `deviceId` cap as §7.19.1.
+
 **Authorization:** User  
 
 ---

@@ -1,5 +1,5 @@
 // src/middleware/rateLimit.js
-const { rateLimit } = require('express-rate-limit');
+const { rateLimit, ipKeyGenerator } = require('express-rate-limit');
 const { redisFailFast, withTimeout } = require('../lib/redis');
 const log = require('../lib/logger');
 
@@ -197,16 +197,165 @@ function buildLimiters() {
     ...opts('otp-request', 5 * 60 * 1000, 3)
   });
 
-  return { sensitiveLimiter, authLimiter, otpRequestLimiter, wsTicketLimiter };
+  // ---------------------------------------------------------------------------
+  // Phase 2 (API-07): mounts for the previously unlimited surfaces.
+  // All IP-keyed; all share the same fail-closed Redis store in production.
+  // ---------------------------------------------------------------------------
+
+  // Moderation surface: report creation is the abuse hotspot (PRIV-03/DB-04);
+  // queue reads and resolves ride along. 60/min/IP is far above any human
+  // moderator's rate and far below report-spam rates.
+  const moderationLimiter = rateLimit({
+    windowMs: 60 * 1000,
+    limit: 60,
+    standardHeaders: 'draft-7',
+    legacyHeaders: false,
+    message: { error: 'Too many moderation requests, please try again later.' },
+    ...opts('moderation', 60 * 1000, 60)
+  });
+
+  // Support surface: ticket creation/replies (the write side of the budget).
+  const supportLimiter = rateLimit({
+    windowMs: 60 * 1000,
+    limit: 60,
+    standardHeaders: 'draft-7',
+    legacyHeaders: false,
+    message: { error: 'Too many support requests, please try again later.' },
+    ...opts('support', 60 * 1000, 60)
+  });
+
+  // Device registration: bounded Device-row creation even before the
+  // ownership check (DB-02) decides the request.
+  const deviceLimiter = rateLimit({
+    windowMs: 60 * 1000,
+    limit: 30,
+    standardHeaders: 'draft-7',
+    legacyHeaders: false,
+    message: { error: 'Too many device requests, please try again later.' },
+    ...opts('devices', 60 * 1000, 30)
+  });
+
+  // Internal WhatsApp admin surface (QR/status/reset are sensitive ops).
+  const whatsappLimiter = rateLimit({
+    windowMs: 60 * 1000,
+    limit: 30,
+    standardHeaders: 'draft-7',
+    legacyHeaders: false,
+    message: { error: 'Too many WhatsApp admin requests, please try again later.' },
+    ...opts('whatsapp', 60 * 1000, 30)
+  });
+
+  // Light IP limiter for /users — covers the unauthenticated username
+  // oracle (PRIV-08) and profile/key/block scraping without constraining a
+  // normal logged-in client (a busy session stays well under 300/min).
+  const usersLimiter = rateLimit({
+    windowMs: 60 * 1000,
+    limit: 300,
+    standardHeaders: 'draft-7',
+    legacyHeaders: false,
+    message: { error: 'Too many requests, please try again later.' },
+    ...opts('users', 60 * 1000, 300)
+  });
+
+  // ---------------------------------------------------------------------------
+  // Per-USER write budgets (authenticated, keyed by user id; IP fallback for
+  // the impossible case of a request that passed auth without a user).
+  // Mounted INSIDE the route files, after authRequired, so the key can be the
+  // account rather than the address — one attacker account gets one budget.
+  // ---------------------------------------------------------------------------
+  const userKey = (req) =>
+    req.user && req.user.id ? `u:${req.user.id}` : `ip:${ipKeyGenerator(req.ip)}`;
+
+  const userWriteLimiter = (name, windowMs, limit) =>
+    rateLimit({
+      windowMs,
+      limit,
+      standardHeaders: 'draft-7',
+      legacyHeaders: false,
+      keyGenerator: userKey,
+      message: { error: 'Too many requests, please slow down.' },
+      ...opts(name, windowMs, limit)
+    });
+
+  // Report spam (PRIV-03): 10/min per user — reporting is a rare, deliberate
+  // action; the queue dedupe (DB-04) makes anything above this pointless.
+  const reportLimiter = userWriteLimiter('report', 60 * 1000, 10);
+
+  // Content-write budgets: click/typing rates for humans, far below flood
+  // rates. Each is shared by the write routes of its resource.
+  const voteWriteLimiter = userWriteLimiter('vote-write', 60 * 1000, 120);
+  const commentWriteLimiter = userWriteLimiter('comment-write', 60 * 1000, 60);
+  const followWriteLimiter = userWriteLimiter('follow-write', 60 * 1000, 120);
+  const chatWriteLimiter = userWriteLimiter('chat-write', 60 * 1000, 240);
+
+  // The three remaining write surfaces named by API-07's affected list
+  // (/posts, /govt, /notifications) — closing "every write endpoint has a
+  // budget". Post creation is heavyweight and KYC-gated (10/min, same order
+  // as report spam); govt status changes are staff actions (60/min);
+  // notification mark-read is a batch client operation (120/min).
+  const postWriteLimiter = userWriteLimiter('post-write', 60 * 1000, 10);
+  const govtWriteLimiter = userWriteLimiter('govt-write', 60 * 1000, 60);
+  const notificationWriteLimiter = userWriteLimiter('notification-write', 60 * 1000, 120);
+
+  return {
+    sensitiveLimiter,
+    authLimiter,
+    otpRequestLimiter,
+    wsTicketLimiter,
+    moderationLimiter,
+    supportLimiter,
+    deviceLimiter,
+    whatsappLimiter,
+    usersLimiter,
+    reportLimiter,
+    voteWriteLimiter,
+    commentWriteLimiter,
+    followWriteLimiter,
+    chatWriteLimiter,
+    postWriteLimiter,
+    govtWriteLimiter,
+    notificationWriteLimiter
+  };
 }
 
-const { sensitiveLimiter, authLimiter, otpRequestLimiter, wsTicketLimiter } = buildLimiters();
+const {
+  sensitiveLimiter,
+  authLimiter,
+  otpRequestLimiter,
+  wsTicketLimiter,
+  moderationLimiter,
+  supportLimiter,
+  deviceLimiter,
+  whatsappLimiter,
+  usersLimiter,
+  reportLimiter,
+  voteWriteLimiter,
+  commentWriteLimiter,
+  followWriteLimiter,
+  chatWriteLimiter,
+  postWriteLimiter,
+  govtWriteLimiter,
+  notificationWriteLimiter
+} = buildLimiters();
 
 module.exports = {
   sensitiveLimiter,
   authLimiter,
   otpRequestLimiter,
   wsTicketLimiter,
+  moderationLimiter,
+  supportLimiter,
+  deviceLimiter,
+  whatsappLimiter,
+  usersLimiter,
+  reportLimiter,
+  voteWriteLimiter,
+  commentWriteLimiter,
+  followWriteLimiter,
+  chatWriteLimiter,
+  postWriteLimiter,
+  govtWriteLimiter,
+  notificationWriteLimiter,
   buildLimiters,
   RedisRateStore,
   redisRateLimitEnabled

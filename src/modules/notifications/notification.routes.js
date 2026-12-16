@@ -4,6 +4,7 @@ const router = express.Router();
 const prisma = require('../../config/prisma');
 const { authRequired } = require('../../middleware/auth');
 const { parsePagination } = require('../../lib/pagination');
+const { notificationWriteLimiter } = require('../../middleware/rateLimit');
 const log = require('../../lib/logger');
 
 // GET /notifications?unreadOnly=true&limit=&offset=
@@ -51,7 +52,9 @@ router.get('/count', authRequired, async (req, res) => {
 });
 
 // POST /notifications/mark-read  { ids?: [id1,id2,...] }
-router.post('/mark-read', authRequired, async (req, res) => {
+// notificationWriteLimiter: per-USER write budget (API-07) — 120/min, after
+// auth (keyed by account).
+router.post('/mark-read', authRequired, notificationWriteLimiter, async (req, res) => {
   const userId = req.user.id;
   const { ids } = req.body || {};  // ✅ safe destructure if body is undefined
 

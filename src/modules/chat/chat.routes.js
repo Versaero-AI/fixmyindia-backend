@@ -5,6 +5,7 @@ const prisma = require('../../config/prisma');
 const { authRequired, requireKycVerified } = require('../../middleware/auth');
 const { notifyRecipients } = require('./notify'); // adjust path if needed
 const { parsePagination } = require('../../lib/pagination');
+const { chatWriteLimiter } = require('../../middleware/rateLimit');
 const log = require('../../lib/logger');
 
 // Message types a client may send (schema: text, image, file, etc.).
@@ -48,7 +49,9 @@ async function isBlockedBetween(aId, bId) {
 // POST /chat/conversations
 // { userId: "<other_user_id>" }
 // Creates (or returns existing) 1-1 conversation between me and other user
-router.post('/conversations', authRequired, requireKycVerified, async (req, res) => {
+// chatWriteLimiter: per-USER write budget (API-07) — 240/min, shared with
+// message sends, so conversation-creation loops cannot flood the table.
+router.post('/conversations', authRequired, requireKycVerified, chatWriteLimiter, async (req, res) => {
   const meId = req.user.id;
   const { userId } = req.body;
 
@@ -135,8 +138,12 @@ router.post('/conversations', authRequired, requireKycVerified, async (req, res)
 
 // GET /chat/conversations
 // List my conversations (other user + last message)
+// API-02: paginated (default 50, cap 100) — previously unbounded.
 router.get('/conversations', authRequired, async (req, res) => {
   const meId = req.user.id;
+
+  const page = parsePagination(req.query, { defaultLimit: 50 });
+  if (!page.ok) return res.status(400).json({ error: page.error });
 
   try {
     const conversations = await prisma.conversation.findMany({
@@ -146,6 +153,8 @@ router.get('/conversations', authRequired, async (req, res) => {
         }
       },
       orderBy: { updatedAt: 'desc' },
+      take: page.limit,
+      skip: page.offset,
       include: {
         participants: {
           include: {
@@ -217,7 +226,9 @@ router.get('/conversations/:id/messages', authRequired, async (req, res) => {
 
 // POST /chat/conversations/:id/messages
 // { type?, ciphertext, mediaUrl?, mediaMimeType?, mediaSizeBytes? }
-router.post('/conversations/:id/messages', authRequired, async (req, res) => {
+// chatWriteLimiter: shares the per-USER 240/min budget with conversation
+// creation (API-07).
+router.post('/conversations/:id/messages', authRequired, chatWriteLimiter, async (req, res) => {
   const meId = req.user.id;
   const conversationId = req.params.id;
   const {

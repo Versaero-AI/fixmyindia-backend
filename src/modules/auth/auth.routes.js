@@ -6,6 +6,12 @@ const prisma = require('../../config/prisma');
 const whatsapp = require('../../services/whatsapp');
 const { normalizePhone, generateOtp } = require('../../lib/otp');
 const { issueOtp, verifyOtp, OtpStoreUnavailable } = require('../../lib/otpStore');
+const { bodyLimit } = require('../../lib/validators');
+
+// R-9 (Phase 2): OTP payloads are tiny ({ phone } / { phone, otp }); the
+// global 10 MB JSON parser stays as the outer bound, these routes refuse
+// oversized declared bodies with 413 before parsing matters.
+const OTP_BODY_LIMIT = 4 * 1024;
 
 // OTP persistence lives in src/lib/otpStore.js: Redis (shared, HMAC'd,
 // atomic) in production, an identical process-local store in development.
@@ -98,7 +104,7 @@ async function findOrCreateUserByPhone(phone, rawPhone, client = prisma) {
 // ---------- LOGIN OTP FLOW ----------
 
 // POST /auth/request-otp { phone }
-router.post('/request-otp', async (req, res) => {
+router.post('/request-otp', bodyLimit(OTP_BODY_LIMIT), async (req, res) => {
   const phone = normalizePhone(req.body?.phone);
   if (!phone) {
     return res.status(400).json({ error: 'Invalid phone number' });
@@ -136,7 +142,7 @@ router.post('/request-otp', async (req, res) => {
 });
 
 // POST /auth/verify-otp { phone, otp }
-router.post('/verify-otp', async (req, res) => {
+router.post('/verify-otp', bodyLimit(OTP_BODY_LIMIT), async (req, res) => {
   const phone = normalizePhone(req.body?.phone);
   const otp = req.body?.otp != null ? String(req.body.otp).trim() : '';
 
@@ -187,30 +193,27 @@ router.post('/verify-otp', async (req, res) => {
 // ---------- RE-ENABLE FLOW (FOR DISABLED ACCOUNTS) ----------
 
 // POST /auth/enable-request-otp { phone }
-router.post('/enable-request-otp', async (req, res) => {
+//
+// API-08 (Phase 2): this endpoint used to answer 404 (unknown phone),
+// 400 (account not disabled) or 403 (banned) BEFORE issuing anything —
+// an account-existence-and-state oracle. The response is now constant:
+// every syntactically valid number gets the same `200 { success: true }`,
+// and the per-number OTP throttle runs for ALL numbers (it used to apply
+// only after the existence check). State is revealed only POST-OTP in
+// /auth/enable-verify, which the caller can only reach by receiving the
+// code — and the code is delivered ONLY for `disabled` accounts, so the
+// flow stays meaningful for its legitimate users while unknown/active/
+// banned numbers are indistinguishable from the outside.
+router.post('/enable-request-otp', bodyLimit(OTP_BODY_LIMIT), async (req, res) => {
   const phone = normalizePhone(req.body?.phone);
   if (!phone) {
     return res.status(400).json({ error: 'Invalid phone number' });
   }
 
-  const user = await findUserByPhone(phone, req.body?.phone);
-
-  if (!user) {
-    return res.status(404).json({ error: 'User not found' });
-  }
-
-  if (['banned', 'deleted'].includes(user.status)) {
-    return res.status(403).json({ error: 'Account blocked. Contact support.' });
-  }
-
-  if (user.status !== 'disabled') {
-    return res
-      .status(400)
-      .json({ error: 'Account is not disabled. Use normal login.' });
-  }
-
   const otp = generateOtp();
 
+  // Issue (and throttle) FIRST, for every number — uniform cost and
+  // uniform 429/503 outcomes regardless of account state.
   let issued;
   try {
     issued = await issueOtp('enable', phone, otp);
@@ -223,21 +226,35 @@ router.post('/enable-request-otp', async (req, res) => {
     return res.status(429).json({ error: 'Please wait before requesting another code' });
   }
 
+  // Delivery decision only — never reflected in the response. Lookup errors
+  // must not turn into a distinguishable status either: an unexpected DB
+  // failure is logged and treated as "no delivery" (the caller still gets
+  // the constant 200; enable-verify will fail closed for them).
+  let shouldDeliver = false;
   try {
-    const sent = await whatsapp.sendOtpViaWhatsApp(phone, otp);
-    if (!sent) {
+    const user = await findUserByPhone(phone, req.body?.phone);
+    shouldDeliver = !!user && user.status === 'disabled';
+  } catch (err) {
+    log.error({ mod: 'auth', reqId: req.id }, 'enable-request-otp lookup failed:', err);
+  }
+
+  if (shouldDeliver) {
+    try {
+      const sent = await whatsapp.sendOtpViaWhatsApp(phone, otp);
+      if (!sent) {
+        logFallbackOtp('ENABLE', phone, otp);
+      }
+    } catch (err) {
+      log.error({ mod: 'auth' }, 'Error sending WA ENABLE OTP:', err);
       logFallbackOtp('ENABLE', phone, otp);
     }
-  } catch (err) {
-    log.error({ mod: 'auth' }, 'Error sending WA ENABLE OTP:', err);
-    logFallbackOtp('ENABLE', phone, otp);
   }
 
   res.json({ success: true });
 });
 
 // POST /auth/enable-verify { phone, otp }
-router.post('/enable-verify', async (req, res) => {
+router.post('/enable-verify', bodyLimit(OTP_BODY_LIMIT), async (req, res) => {
   const phone = normalizePhone(req.body?.phone);
   const otp = req.body?.otp != null ? String(req.body.otp).trim() : '';
 

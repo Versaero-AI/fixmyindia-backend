@@ -127,3 +127,157 @@ routers. The integration test reuses `test/helpers/testDbGuard.js`
   but the asserted outcome `[200,409]` + exactly-one-row holds either way.
 
 ---
+
+## M2 — Abuse Surface
+
+**Scope (report §7):** API-02, API-03, API-07, API-08, API-10, PRIV-03,
+PRIV-08, DB-02, DB-04.
+**Exit criteria (verbatim):** *write budgets everywhere · report
+validate+dedupe · device ownership tests · Postman lint green · DB-M1
+applied to dev DB only · full suite green · `git diff --check` ·
+health/readiness + API/WS operational · M2 log written.*
+
+### Requirements completed
+
+| Req | What was implemented |
+|---|---|
+| **API-07** | `src/middleware/rateLimit.js` now builds **17 limiters** (was 13; the four pre-existing ones are byte-identical — C-4). Five new **per-IP mounts** in `src/server.js`: `/moderation/*` 60/min, `/support/*` 60/min, `/devices/*` 30/min, `/whatsapp/admin/*` 30/min, `/users/*` 300/min (covers the `check-username` oracle — PRIV-08). Eight new **per-user write budgets** via the `userWriteLimiter` factory, mounted inside each route file **after `authRequired`** with key `u:<userId>` (IP fallback when no user id): report 10/min, votes 120/min, comments 60/min, follow/unfollow 120/min (POST+DELETE share), chat 240/min (conversation create + message send), **post create 10/min, govt status change 60/min, notification mark-read 120/min** — these three close the audit's remaining `/posts`, `/govt`, `/notifications` write surfaces so *every write endpoint has a budget*. Production uses the shared fail-closed Redis store (`rl:<name>:` prefix); dev/test keep the per-process MemoryStore. |
+| **API-02** | Every list endpoint named in the audit parses `limit`/`offset` through `src/lib/pagination.js`: comments-per-post (default 50), followers/following (50), support own tickets (20), chat conversations (50) + messages (50), moderation queue (50), blocked users (100), `keys/me` (50), consent (50) — plus the already-bounded feeds. Malformed/out-of-range/repeated values → **400** before any query; hard cap 100. |
+| **API-03** | New shared `src/lib/validators.js`: `boundedText`, `matchesIfPresent`, integer-range checks, `LIMITS` table, and `bodyLimit(bytes)` (Content-Length check → **413**, no body parsing). Applied to comment text (5000), post description (2000)/category (40)/state/district (80)/pincode (`^\d{6}$`), support subject (5–200)/message (2–5000)/category (40), govt note (1000), consent type enum + version pattern, report reasonCode (`^[A-Za-z0-9_-]{1,40}$`)/reasonText (1000), E2EE publicKey (2048)/algorithm pattern, device deviceId/clientId (128)/deviceLabel (100), chat mediaMimeType pattern + mediaSizeBytes ≤ 10 MB. The four OTP routes carry `bodyLimit(4KB)`. **Enum deferral:** post/support `category` stay length-bounded free text — their production value sets cannot be surveyed from this workspace and an invented enum would reject real data (see risks). |
+| **API-08** | `POST /auth/enable-request-otp` answers a **constant `200 { success: true }`** for every syntactically valid number (disabled, active, banned, unknown); the per-number 30s OTP throttle now runs for **all** of them; the code is delivered **only** to `disabled` accounts (dev fallback log line, masked phone — production never prints OTPs); account state is revealed only **post-OTP** in `/auth/enable-verify` (unknown 404 / active 400 / banned 403 / disabled 200). Bodies over 4 KB → **413**. |
+| **API-10** | Postman collection rebuilt to 66 requests, every URL `{{baseUrl}}`-relative, all audit-missing endpoints present (devices, ws-ticket, jurisdiction, health, …); `scripts/lint-postman.js` enforces variable + URL shape + required-endpoint list; `scripts/fix-postman.js` was the one-time normalizer. |
+| **PRIV-03** | `POST /moderation/report` validates `targetType`/`reasonCode`/`reasonText`, then checks **target existence** (post/comment/user) → **404** for unknown *and* malformed ids (via M1's P2023 mapping — no 500s, no orphan rows), rate-limited 10/min per user, queue paginated (API-02). |
+| **PRIV-08** | `GET /users/check-username` is now throttled by the `/users` mount (300/min/IP) — live-verified with draft-7 headers. |
+| **DB-02** | Device register refuses a **foreign-owned `deviceId` with 403** and never overwrites `userId`/`deviceLabel`; same-owner re-register stays an idempotent 200; the create race (`P2002`) re-checks ownership instead of hijacking; unregister stays owner-scoped (`updateMany` on `(deviceId, userId)`). |
+| **DB-04** | `@@unique([reporterId, targetType, targetId])` (migration **DB-M1**); a duplicate/concurrent retry maps `P2002` → **200 with the EXISTING row** — idempotent, never an error, never a second row. |
+
+### Files changed
+
+- **New:** `src/lib/validators.js`, `scripts/lint-postman.js`,
+  `scripts/fix-postman.js`, `test/m2.abuse.unit.test.js`,
+  `test/m2.abuse.integration.test.js`, `test/postman.lint.test.js`,
+  `prisma/migrations/20261216090000_db_m1_report_unique/`.
+- **Modified (source):** `src/middleware/rateLimit.js` (17 limiters, new
+  `userWriteLimiter` budgets), `src/server.js` (5 new mounts),
+  `src/modules/{auth,chat,comments,devices,follow,govt,moderation,notifications,posts,support,users,votes}/**.routes.js`
+  (caps + per-route write limiters), `prisma/schema.prisma` (DB-M1
+  `@@unique`).
+- **Modified (docs/meta):** `README.md` (§6 mount/per-user budgets + input
+  caps + 4 KB OTP body caps; §7.2.3/7.2.4 constant-shape enable flow;
+  §7.5.2–§7.17.2 query parameters + corrected report/device samples;
+  §7.6.1/7.11.3/7.15.1/7.16.2/7.17.1/7.19 endpoint notes; §2.1 test-file
+  lists), `package.json` (`test:unit` now includes the two new unit files),
+  `postman/collections/FixMyIndia.postman_collection.json`,
+  `test/rateLimit.store.test.js` (+3 tests).
+- Diff size at log time: 19 tracked files, +1043/−323, plus the 7 new
+  files above.
+
+### Migrations created
+
+**DB-M1** — `prisma/migrations/20261216090000_db_m1_report_unique/`
+(SQL shown above in the repo): deduplicates existing `Report` rows
+(keep earliest per reporter/target, id tie-break) then creates
+`Report_reporterId_targetType_targetId_key`. Backward compatible — no
+columns change, nothing dropped; the dedupe is required before the index
+can be created. `npx prisma migrate diff` against the schema → empty
+(validated). Applied with `npx prisma migrate deploy` to the local
+**development** database `fixmyindia` **and** the guarded test database
+`fixmyindia_test` (the suite needs the constraint) — both report
+**15/15 up to date**. **Production: untouched** (no access from this
+workspace — nothing was faked).
+
+### Tests added (78)
+
+| File | Count | Covers |
+|---|---|---|
+| `test/m2.abuse.unit.test.js` | 36 | validator boundaries/enums/patterns (400, no DB write), `bodyLimit` → 413 from Content-Length alone, `buildLimiters()` exports all 17 limiters store-bound, write-limiters sit **after** `authRequired` in all 10 route stacks (incl. the three new ones), account-vs-IP keying proven behaviourally (user A exhausted → user B on the same IP sails through), `server.js` mounts the 5 new IP limiters + the four pre-existing mounts byte-identical (C-4), API-08 constant shape / delivery-only-disabled / state-reveal-post-OTP / production-never-logs-OTP, DB-02 ownership incl. the P2002 create race, PRIV-03 target validation, DB-04 idempotent 200 from the existing row |
+| `test/postman.lint.test.js` | 8 | shipped collection passes lint (exit 0); lint **fails** on each drift class (missing URL, mixed/hard-coded bases, missing `baseUrl` variable, removed required endpoint); REQUIRED list covers every endpoint the audit named |
+| `test/m2.abuse.integration.test.js` | 31 | real spawned server on port 4350 vs guarded test DB: pagination bounds over 11 endpoints (default cap, `limit=1000` → 400, malformed → 400, raw-array shape kept), input caps end-to-end (consent/keys/support/device/report), DB-02 owner/foreign/idempotent/unregister live, DB-04 single row + **concurrent race → both 200, one row**, PRIV-03 unknown+malformed → 404, API-01 vote 404 regression, follow POST+DELETE through the shared budget, API-08 full flow (exactly 5 `/auth` requests = the authLimiter budget; dev fallback OTP line asserted, masked; no raw phone in logs; 413), **8 per-user budget exhaustions with exact boundaries** (report 10+1, votes 120+1, comments 60+1, follow 120+1, chat 240+1, post 10+1, govt 60+1, mark-read 120+1), **5 mount budget trips** (/users ≥250, /moderation ≥30, /support ≥45, /devices ≥20, /whatsapp ≥25 through before 429), 429 carries draft-7 headers + JSON error |
+| `test/rateLimit.store.test.js` (+3 → 17) | 17 | seeded-key `resetKey` proof that the 5 M2 mounts **and** all 8 per-user write limiters operate on Redis keys in production, and that non-production keeps the per-process store (C-4 fail-closed semantics carry over) |
+
+Cross-suite note: the integration file spends its `authLimiter` budget
+(5/min/IP) deliberately — the three API-08 requests plus the 413 test are
+exactly five `/auth` calls; exhaustion tests run **last** because they
+trip their limiter for the rest of that server process's life, and their
+floors account for cross-budget spend (the report loop also spends the
+`/moderation` IP budget).
+
+### Test results (actual output)
+
+- `npm run test:unit` → **tests 264, pass 264, fail 0** (M1's 220 + 44
+  new: 36 + 8).
+- Full suite `TEST_DATABASE_URL=postgresql://fixmy:fixmy@localhost:5432/fixmyindia_test npm test`
+  → **exit 0, tests 440, pass 440, fail 0, cancelled 0, skipped 0**
+  (M1's 362 + 78 new; every pre-existing test still green — the 20
+  controls included).
+- Individual new/changed files: 36/36, 8/8, 31/31, store 17/17 (all
+  verified by direct runs).
+- `npx prisma validate` → *“The schema at prisma/schema.prisma is valid 🚀”*.
+- `npx prisma migrate status` → *“Database schema is up to date!”* (15/15,
+  dev DB).
+- `node scripts/lint-postman.js` → `postman-lint: OK (66 requests,
+  baseUrl variable, all required endpoints present)`.
+- `git diff --check` → clean (exit 0).
+- Test DB residue after the suite: 0 M2 fixture users/devices/comments/
+  reports (cleanup is per-step so one failing delete can't skip the rest).
+
+### Live behaviour verification (not just tests)
+
+- `PORT=4360..4365 node src/server.js` (dev DB): `/healthz` →
+  `{"status":"ok",...}` 200; `/readyz` →
+  `{"status":"ready","checks":{"database":"ok","redis":"ok"}}` 200;
+  public `GET /posts` → 200; `GET /users/check-username` → draft-7
+  `RateLimit-Policy: 300;w=60` / `RateLimit: limit=300, remaining=299,
+  reset=60`; unauthenticated `GET /moderation/reports` → 401 **with**
+  `RateLimit-Policy: 60;w=60` (mount before auth); authenticated
+  `POST /notifications/mark-read` → 200 with `RateLimit-Policy:
+  120;w=60`; authenticated `POST /posts` (validation failure) → 400 with
+  `RateLimit-Policy: 10;w=60, remaining=9` (the limiter counts before the
+  handler); authenticated `GET /users/me` → 200 (auth regression).
+- `node ws-server.js`: boots (`listening on ws://0.0.0.0:4001`, redis
+  ready) and shuts down cleanly on SIGTERM.
+
+### Exit criteria
+
+| Criterion | Status |
+|---|---|
+| **Write budgets everywhere** | ✅ 17 limiters — 5 IP mounts + 8 per-user write budgets cover every write route; exhaustion-tested with exact boundaries (8) + mount trips (5) |
+| Report validate + dedupe | ✅ unknown/malformed target → 404, bad reasonCode/reasonText → 400, duplicate + concurrent retry → idempotent 200, exactly one row |
+| Device ownership tests | ✅ unit (incl. P2002 race) + integration (foreign 403 untouched, owner idempotent, unregister scoped) |
+| Postman lint green | ✅ 66 requests, `lint-postman.js` exit 0, 8 lint tests |
+| DB-M1 applied to dev DB only | ✅ dev `fixmyindia` + test `fixmyindia_test` at 15/15; **production untouched** |
+| Full suite green | ✅ **440/440**, exit 0 |
+| `git diff --check` | ✅ clean |
+| `/healthz` + `/readyz` OK on a live run | ✅ smoke above |
+| API + WS processes start and serve | ✅ smoke above + ws boots |
+| M2 log written | ✅ this section |
+
+### Known risks & blockers (M2)
+
+- **API-08 residual (Low):** the pre-OTP response is byte-identical and
+  the throttle is uniform, but *timing* differences (DB lookup paths) are
+  not equalised — a sufficiently precise attacker could still infer
+  something from latency. Documented; constant-shape + OTP-gated state
+  removal covers the practical oracle.
+- **Category enum deferral (documented):** post/support `category` are
+  bounded free text (≤40) instead of enums. Surveying the real production
+  value set is **BLOCKED-ENV** (no production access); inventing an enum
+  would reject legitimate data. README §6 states this explicitly.
+- **Path-id UUID pre-checks not added as regex:** API-03 suggested UUID
+  path checks; malformed ids instead reach Prisma and are mapped to **404**
+  by M1's `prismaErrors` (P2023) — the integration suite asserts
+  unknown *and* malformed ids answer 404, never 500. Contract preserved
+  without a second validation path.
+- **Per-user budgets after auth:** unauthenticated requests are rejected
+  by `authRequired` (401) before the limiter, so they never consume a
+  user budget; the IP fallback key exists for authenticated requests that
+  somehow carry no user id. The three new limiters therefore attach their
+  `RateLimit` headers only to authenticated calls (mount limiters attach
+  theirs to every call, including 401s).
+- **Store scope:** dev/test limiters are per-process (MemoryStore) —
+  exhaustion tests are scoped to their own spawned server; production is
+  Redis-shared and fail-closed, proven in both directions by
+  `rateLimit.store.test.js`.
+- **BLOCKED-ENV:** VPS verification (systemd units, ports 4100/4101 on
+  Roxy, the VPS `.env`, public-port privacy, production category survey)
+  cannot be performed from this workspace — recorded, not faked.

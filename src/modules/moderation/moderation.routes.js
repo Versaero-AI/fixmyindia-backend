@@ -3,22 +3,63 @@ const express = require('express');
 const router = express.Router();
 const prisma = require('../../config/prisma');
 const { authRequired, requireKycVerified , requireRole } = require('../../middleware/auth');
+const { reportLimiter } = require('../../middleware/rateLimit');
+const { parsePagination } = require('../../lib/pagination');
+const { boundedText, LIMITS } = require('../../lib/validators');
+const { isUniqueViolation, isRecordMissing } = require('../../lib/prismaErrors');
 const log = require('../../lib/logger');
+
+// PRIV-03: the reported target must actually exist. targetId is a bare
+// String in the schema (no FK), so the check is per targetType here. A
+// malformed id (not a UUID) throws P2023 from the query engine and is
+// treated the same as "no such row": it cannot name a target either.
+async function targetExists(targetType, targetId) {
+  try {
+    const row = await prisma[targetType].findUnique({
+      where: { id: targetId },
+      select: { id: true }
+    });
+    return !!row;
+  } catch (err) {
+    if (isRecordMissing(err)) return false;
+    throw err;
+  }
+}
 
 // POST /moderation/report
 // { targetType: 'post'|'comment'|'user', targetId, reasonCode, reasonText? }
-router.post('/report', authRequired, requireKycVerified, async (req, res) => {
+// reportLimiter: per-USER 10/min (API-07) — reporting is rare and deliberate.
+router.post('/report', authRequired, requireKycVerified, reportLimiter, async (req, res) => {
   const reporterId = req.user.id;
   const { targetType, targetId, reasonCode, reasonText } = req.body;
 
   if (!['post', 'comment', 'user'].includes(targetType)) {
     return res.status(400).json({ error: 'Invalid targetType' });
   }
-  if (!targetId || !reasonCode) {
+  if (!targetId || typeof targetId !== 'string' || !reasonCode) {
     return res.status(400).json({ error: 'targetId and reasonCode required' });
   }
+  // API-03: reasonCode is a machine-readable slug (documented shape),
+  // reasonText a bounded free-text note.
+  if (typeof reasonCode !== 'string' || !LIMITS.reasonCode.test(reasonCode)) {
+    return res.status(400).json({
+      error: 'reasonCode must be 1–40 chars: letters, numbers, "_" or "-"'
+    });
+  }
+  const textErr = boundedText(reasonText, {
+    max: LIMITS.reasonText,
+    name: 'reasonText',
+    required: false
+  });
+  if (textErr) return res.status(400).json({ error: textErr });
 
   try {
+    // PRIV-03: refuse reports against targets that do not exist, instead of
+    // inserting rows the moderator queue can never resolve.
+    if (!(await targetExists(targetType, targetId))) {
+      return res.status(404).json({ error: 'Report target not found' });
+    }
+
     const report = await prisma.report.create({
       data: {
         reporterId,
@@ -31,17 +72,43 @@ router.post('/report', authRequired, requireKycVerified, async (req, res) => {
 
     res.json(report);
   } catch (err) {
-    log.error({ mod: 'moderation' }, 'Error creating report:', err);
+    // DB-04: @@unique([reporterId, targetType, targetId]) — one report per
+    // reporter per target, ever. A concurrent duplicate loses the race with
+    // P2002 and gets the EXISTING row back with 200 (idempotent), not an
+    // error: retrying a report must never create a second row nor fail.
+    if (isUniqueViolation(err)) {
+      const existing = await prisma.report.findFirst({
+        where: { reporterId, targetType, targetId }
+      });
+      if (existing) {
+        return res.json(existing);
+      }
+      // The row vanished between the violation and the re-fetch (or the
+      // violation came from a different unique): fall through to 500.
+    }
+    if (isRecordMissing(err)) {
+      return res.status(404).json({ error: 'Report target not found' });
+    }
+    log.error({ mod: 'moderation', reqId: req.id }, 'Error creating report:', err);
     res.status(500).json({ error: 'Server error' });
   }
 });
 
 // GET /moderation/reports (later: only for moderators)
+// API-02: paginated (default 50, cap 100) — the pending queue was
+// unbounded, so report spam could make it unusable (PRIV-03 impact).
 router.get('/reports', authRequired, requireRole('MODERATOR'), async (req, res) => {
+  const page = parsePagination(req.query, { defaultLimit: 50 });
+  if (!page.ok) {
+    return res.status(400).json({ error: page.error });
+  }
+
   try {
     const reports = await prisma.report.findMany({
       where: { status: 'pending' },
       orderBy: { createdAt: 'asc' },
+      take: page.limit,
+      skip: page.offset,
       include: {
         reporter: {
           select: { id: true, phone: true, displayName: true }

@@ -11,6 +11,8 @@ const { hashDoc, docHashLookupCandidates, normalizeDocNumber, validateDocNumber 
 const { validateUpload } = require('../../lib/fileType');
 const { describeProviderError } = require('../../lib/providerLog');
 const { redisFailFast, withTimeout } = require('../../lib/redis');
+const { parsePagination } = require('../../lib/pagination');
+const { boundedText, matchesIfPresent, oneOf, LIMITS } = require('../../lib/validators');
 
 const axios = require('axios');
 const multer = require('multer');
@@ -832,6 +834,14 @@ router.post('/keys', authRequired, async (req, res) => {
       .status(400)
       .json({ error: 'publicKey and algorithm are required' });
   }
+  // API-03 caps: the key material is stored and served to chat peers, so it
+  // must be a bounded string of key-shaped text — not a megabyte blob.
+  const keyErr = boundedText(publicKey, { min: 1, max: LIMITS.publicKey, name: 'publicKey' });
+  if (keyErr) return res.status(400).json({ error: keyErr });
+  const algErr = matchesIfPresent(algorithm, LIMITS.algorithm, 'algorithm');
+  if (algErr) return res.status(400).json({ error: algErr });
+  const devErr = boundedText(deviceId, { max: LIMITS.deviceId, name: 'deviceId', required: false });
+  if (devErr) return res.status(400).json({ error: devErr });
 
   try {
     // Deactivating the previous key and inserting the new one is ONE
@@ -869,13 +879,21 @@ router.post('/keys', authRequired, async (req, res) => {
 });
 
 // GET /users/keys/me
+// API-02: paginated (default 50, cap 100).
 router.get('/keys/me', authRequired, async (req, res) => {
   const userId = req.user.id;
+
+  const page = parsePagination(req.query, { defaultLimit: 50 });
+  if (!page.ok) {
+    return res.status(400).json({ error: page.error });
+  }
 
   try {
     const keys = await prisma.userKey.findMany({
       where: { userId, isActive: true },
-      orderBy: { createdAt: 'desc' }
+      orderBy: { createdAt: 'desc' },
+      take: page.limit,
+      skip: page.offset
     });
 
     res.json(keys);
@@ -893,6 +911,11 @@ router.get('/keys/me', authRequired, async (req, res) => {
 router.get('/keys/:userId', optionalAuth, async (req, res) => {
   const userId = req.params.userId;
 
+  const page = parsePagination(req.query, { defaultLimit: 50 });
+  if (!page.ok) {
+    return res.status(400).json({ error: page.error });
+  }
+
   try {
     const owner = await prisma.user.findUnique({
       where: { id: userId },
@@ -907,7 +930,9 @@ router.get('/keys/:userId', optionalAuth, async (req, res) => {
 
     const keys = await prisma.userKey.findMany({
       where: { userId, isActive: true },
-      orderBy: { createdAt: 'desc' }
+      orderBy: { createdAt: 'desc' },
+      take: page.limit,
+      skip: page.offset
     });
 
     res.json(keys);
@@ -970,12 +995,20 @@ router.delete('/block/:userId', authRequired, async (req, res) => {
 });
 
 // GET /users/blocked
+// API-02: paginated (default 100, cap 100).
 router.get('/blocked', authRequired, async (req, res) => {
   const userId = req.user.id;
+
+  const page = parsePagination(req.query, { defaultLimit: 100 });
+  if (!page.ok) {
+    return res.status(400).json({ error: page.error });
+  }
 
   try {
     const blocks = await prisma.block.findMany({
       where: { blockerId: userId },
+      take: page.limit,
+      skip: page.offset,
       include: {
         blocked: {
           select: { id: true, displayName: true, username: true }
@@ -1003,6 +1036,13 @@ router.post('/consent', authRequired, async (req, res) => {
       .status(400)
       .json({ error: 'type, version, accepted are required' });
   }
+  // API-03: `type` is a documented enum (README §7.5), `version` a bounded
+  // document-version string — free text here would let arbitrary rows into
+  // the consent record that backs account deletion/ToS disputes.
+  const typeErr = oneOf(type, LIMITS.consentType, 'type');
+  if (typeErr) return res.status(400).json({ error: typeErr });
+  const versionErr = matchesIfPresent(version, LIMITS.consentVersion, 'version');
+  if (versionErr) return res.status(400).json({ error: versionErr });
 
   try {
     const consent = await prisma.userConsent.create({
@@ -1022,13 +1062,21 @@ router.post('/consent', authRequired, async (req, res) => {
 });
 
 // GET /users/consent
+// API-02: paginated (default 50, cap 100).
 router.get('/consent', authRequired, async (req, res) => {
   const userId = req.user.id;
+
+  const page = parsePagination(req.query, { defaultLimit: 50 });
+  if (!page.ok) {
+    return res.status(400).json({ error: page.error });
+  }
 
   try {
     const consents = await prisma.userConsent.findMany({
       where: { userId },
-      orderBy: { acceptedAt: 'desc' }
+      orderBy: { acceptedAt: 'desc' },
+      take: page.limit,
+      skip: page.offset
     });
 
     res.json(consents);

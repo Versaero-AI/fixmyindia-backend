@@ -4,10 +4,14 @@ const router = express.Router();
 const prisma = require('../../config/prisma');
 const { authRequired, requireKycVerified, optionalAuth } = require('../../middleware/auth');
 const { canViewProfile } = require('../../lib/profilePrivacy');
+const { followWriteLimiter } = require('../../middleware/rateLimit');
+const { parsePagination } = require('../../lib/pagination');
 const log = require('../../lib/logger');
 
 // POST /follow/:userId  → follow a user
-router.post('/:userId', authRequired, requireKycVerified, async (req, res) => {
+// followWriteLimiter: per-USER write budget (API-07) — POST and DELETE share
+// one 120/min budget, so follow/unfollow churn cannot flood the table.
+router.post('/:userId', authRequired, requireKycVerified, followWriteLimiter, async (req, res) => {
   const followerId = req.user.id;
   const followingId = req.params.userId;
 
@@ -63,8 +67,8 @@ router.post('/:userId', authRequired, requireKycVerified, async (req, res) => {
   }
 });
 
-// DELETE /follow/:userId  → unfollow
-router.delete('/:userId', authRequired, requireKycVerified, async (req, res) => {
+// DELETE /follow/:userId  → unfollow (shares followWriteLimiter with POST)
+router.delete('/:userId', authRequired, requireKycVerified, followWriteLimiter, async (req, res) => {
   const followerId = req.user.id;
   const followingId = req.params.userId;
 
@@ -83,13 +87,20 @@ router.delete('/:userId', authRequired, requireKycVerified, async (req, res) => 
   }
 });
 
-// GET /follow/following/me → list who I follow
+// GET /follow/following/me → list who I follow (API-02: default 50, cap 100)
 router.get('/following/me', authRequired, async (req, res) => {
   const userId = req.user.id;
+
+  const page = parsePagination(req.query, { defaultLimit: 50 });
+  if (!page.ok) {
+    return res.status(400).json({ error: page.error });
+  }
 
   try {
     const follows = await prisma.follow.findMany({
       where: { followerId: userId },
+      take: page.limit,
+      skip: page.offset,
       include: {
         following: {
           select: {
@@ -112,13 +123,20 @@ router.get('/following/me', authRequired, async (req, res) => {
   }
 });
 
-// GET /follow/followers/me → list who follows me
+// GET /follow/followers/me → list who follows me (API-02: default 50, cap 100)
 router.get('/followers/me', authRequired, async (req, res) => {
   const userId = req.user.id;
+
+  const page = parsePagination(req.query, { defaultLimit: 50 });
+  if (!page.ok) {
+    return res.status(400).json({ error: page.error });
+  }
 
   try {
     const followers = await prisma.follow.findMany({
       where: { followingId: userId },
+      take: page.limit,
+      skip: page.offset,
       include: {
         follower: {
           select: {
@@ -156,8 +174,15 @@ router.get('/following/:userId', optionalAuth, async (req, res) => {
       return res.status(403).json({ error: 'Private profile' });
     }
 
+    const page = parsePagination(req.query, { defaultLimit: 50 });
+    if (!page.ok) {
+      return res.status(400).json({ error: page.error });
+    }
+
     const follows = await prisma.follow.findMany({
       where: { followerId: userId },
+      take: page.limit,
+      skip: page.offset,
       include: {
         following: {
           select: {
@@ -194,8 +219,15 @@ router.get('/followers/:userId', optionalAuth, async (req, res) => {
       return res.status(403).json({ error: 'Private profile' });
     }
 
+    const page = parsePagination(req.query, { defaultLimit: 50 });
+    if (!page.ok) {
+      return res.status(400).json({ error: page.error });
+    }
+
     const followers = await prisma.follow.findMany({
       where: { followingId: userId },
+      take: page.limit,
+      skip: page.offset,
       include: {
         follower: {
           select: {

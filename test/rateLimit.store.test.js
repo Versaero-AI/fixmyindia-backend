@@ -256,4 +256,101 @@ describe('limiter wiring', () => {
       assert.equal(typeof limiters[name].resetKey, 'function', `${name} must expose resetKey`);
     }
   });
+
+  // Phase 2 M2 (API-07): the limiters ADDED for the previously unlimited
+  // surfaces must share the same production Redis budget as the originals —
+  // a fresh buildLimiters() in production must operate on Redis keys, proven
+  // through the seeded-key resetKey pattern.
+  test('M2 IP mount limiters are Redis-backed in production', async () => {
+    setNodeEnv('production');
+    try {
+      const limiters = buildLimiters();
+      const ip = '203.0.113.77';
+      const mounts = [
+        ['moderation', 'moderationLimiter'],
+        ['support', 'supportLimiter'],
+        ['devices', 'deviceLimiter'],
+        ['whatsapp', 'whatsappLimiter'],
+        ['users', 'usersLimiter']
+      ];
+      for (const [name] of mounts) {
+        const seeded = `rl:${name}:${ip}`;
+        touchedKeys.push(seeded);
+        await redis.set(seeded, '1');
+      }
+      for (const [, limiterName] of mounts) {
+        await limiters[limiterName].resetKey(ip);
+      }
+      for (const [name] of mounts) {
+        assert.equal(
+          await redis.exists(`rl:${name}:${ip}`),
+          0,
+          `the ${name} limiter must be backed by the Redis store in production`
+        );
+        touchedKeys.pop();
+      }
+    } finally {
+      setNodeEnv(SAVED_NODE_ENV);
+    }
+  });
+
+  test('M2 per-user write limiters are Redis-backed in production', async () => {
+    setNodeEnv('production');
+    try {
+      const limiters = buildLimiters();
+      const userKey = 'u:m2-redis-proof';
+      const writes = [
+        ['report', 'reportLimiter'],
+        ['vote-write', 'voteWriteLimiter'],
+        ['comment-write', 'commentWriteLimiter'],
+        ['follow-write', 'followWriteLimiter'],
+        ['chat-write', 'chatWriteLimiter'],
+        ['post-write', 'postWriteLimiter'],
+        ['govt-write', 'govtWriteLimiter'],
+        ['notification-write', 'notificationWriteLimiter']
+      ];
+      for (const [name] of writes) {
+        const seeded = `rl:${name}:${userKey}`;
+        touchedKeys.push(seeded);
+        await redis.set(seeded, '1');
+      }
+      for (const [, limiterName] of writes) {
+        // The keyGenerator produces `u:<userId>` — resetKey takes the SAME
+        // post-keyGenerator key the store will be asked about.
+        await limiters[limiterName].resetKey(userKey);
+      }
+      for (const [name] of writes) {
+        assert.equal(
+          await redis.exists(`rl:${name}:${userKey}`),
+          0,
+          `the ${name} limiter must be backed by the Redis store in production`
+        );
+        touchedKeys.pop();
+      }
+    } finally {
+      setNodeEnv(SAVED_NODE_ENV);
+    }
+  });
+
+  test('M2 limiters keep the per-process store outside production', async () => {
+    setNodeEnv('development');
+    try {
+      const limiters = buildLimiters();
+      const seeded = 'rl:moderation:203.0.113.78';
+      touchedKeys.push(seeded);
+      await redis.set(seeded, '1');
+
+      await limiters.moderationLimiter.resetKey('203.0.113.78');
+      assert.equal(
+        await redis.exists(seeded),
+        1,
+        'dev/test must not share counters through Redis'
+      );
+
+      await redis.del(seeded);
+      touchedKeys.pop();
+    } finally {
+      setNodeEnv(SAVED_NODE_ENV);
+    }
+  });
 });

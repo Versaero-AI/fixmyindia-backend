@@ -3,7 +3,9 @@ const express = require('express');
 const router = express.Router();
 const prisma = require('../../config/prisma');
 const { authRequired, requireKycVerified } = require('../../middleware/auth');
+const { postWriteLimiter } = require('../../middleware/rateLimit');
 const { parsePagination } = require('../../lib/pagination');
+const { boundedText, matchesIfPresent, LIMITS } = require('../../lib/validators');
 const log = require('../../lib/logger');
 
 // India bounds (approx)
@@ -17,7 +19,9 @@ function isInsideIndia(lat, lng) {
 }
 
 // POST /posts  (create issue)
-router.post('/', authRequired, requireKycVerified, async (req, res) => {
+// postWriteLimiter: per-USER write budget (API-07) — 10/min, mounted after
+// auth+KYC (keyed by account).
+router.post('/', authRequired, requireKycVerified, postWriteLimiter, async (req, res) => {
   try {
     const userId = req.user.id;
     const {
@@ -35,6 +39,21 @@ router.post('/', authRequired, requireKycVerified, async (req, res) => {
     if (!imageUrl || !description || !category || lat == null || lng == null) {
       return res.status(400).json({ error: 'Missing required fields' });
     }
+
+    // API-03 caps. `category` is bounded free-text (its production value
+    // set cannot be surveyed from this workspace — an invented enum would
+    // reject real data); state/district are bounded names; pincode must be
+    // a 6-digit Indian PIN when present.
+    const descErr = boundedText(description, { min: 1, max: LIMITS.postDescription, name: 'description' });
+    if (descErr) return res.status(400).json({ error: descErr });
+    const catErr = boundedText(category, { min: 1, max: LIMITS.postCategory, name: 'category' });
+    if (catErr) return res.status(400).json({ error: catErr });
+    const stateErr = boundedText(state, { max: LIMITS.regionName, name: 'state', required: false });
+    if (stateErr) return res.status(400).json({ error: stateErr });
+    const districtErr = boundedText(district, { max: LIMITS.regionName, name: 'district', required: false });
+    if (districtErr) return res.status(400).json({ error: districtErr });
+    const pinErr = matchesIfPresent(pincode, LIMITS.pincode, 'pincode');
+    if (pinErr) return res.status(400).json({ error: pinErr });
 
     // The feed is world-readable: imageUrl must be a generated upload path
     // whose Upload row is PUBLIC. Private or unclassified files can never be
