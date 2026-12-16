@@ -7,6 +7,7 @@ const fs = require('fs');
 const { authRequired } = require('../../middleware/auth');
 const { isAllowedMime, validateUpload } = require('../../lib/fileType');
 const prisma = require('../../config/prisma');
+const log = require('../../lib/logger');
 const {
   PUBLIC_DIR,
   PRIVATE_DIR,
@@ -89,7 +90,7 @@ router.post('/upload', authRequired, upload.single('file'), async (req, res) => 
   try {
     buffer = await fs.promises.readFile(req.file.path);
   } catch (err) {
-    console.error('Error reading uploaded file:', err);
+    log.error({ mod: 'storage' }, 'Error reading uploaded file:', err);
     await discard(req.file.path);
     return res.status(500).json({ error: 'Server error' });
   }
@@ -121,7 +122,7 @@ router.post('/upload', authRequired, upload.single('file'), async (req, res) => 
       filename = target;
     } catch (err) {
       // keep the original name rather than failing a valid upload
-      console.error('Error renaming uploaded file:', err);
+      log.error({ mod: 'storage' }, 'Error renaming uploaded file:', err);
     }
   }
 
@@ -135,7 +136,7 @@ router.post('/upload', authRequired, upload.single('file'), async (req, res) => 
     // Least-privilege file modes (defence in depth alongside the HTTP layer).
     await fs.promises.chmod(finalPath, visibility === 'public' ? 0o644 : 0o600);
   } catch (err) {
-    console.error('Error placing uploaded file:', err);
+    log.error({ mod: 'storage' }, 'Error placing uploaded file:', err);
     await discard(filePath);
     return res.status(500).json({ error: 'Server error' });
   }
@@ -153,7 +154,7 @@ router.post('/upload', authRequired, upload.single('file'), async (req, res) => 
       }
     });
   } catch (err) {
-    console.error('Error recording upload:', err);
+    log.error({ mod: 'storage' }, 'Error recording upload:', err);
     await discard(finalPath);
     return res.status(500).json({ error: 'Server error' });
   }

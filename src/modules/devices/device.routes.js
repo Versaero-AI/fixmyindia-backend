@@ -3,6 +3,7 @@ const express = require('express');
 const router = express.Router();
 const prisma = require('../../config/prisma');
 const { authRequired } = require('../../middleware/auth');
+const log = require('../../lib/logger');
 
 /**
  * POST /devices/register
@@ -43,7 +44,7 @@ router.post('/register', authRequired, async (req, res) => {
 
     return res.json({ ok: true, device });
   } catch (err) {
-    console.error('Device register error:', err);
+    log.error({ mod: 'device' }, 'Device register error:', err);
 
     // Helpful dev-time response: include prisma error message if present
     if (err && err.code && process.env.NODE_ENV !== 'production') {
@@ -67,7 +68,7 @@ router.post('/unregister', authRequired, async (req, res) => {
     });
     return res.json({ ok: true });
   } catch (err) {
-    console.error('device unregister error', err);
+    log.error({ mod: 'device' }, 'device unregister error', err);
     return res.status(500).json({ error: 'Server error' });
   }
 });

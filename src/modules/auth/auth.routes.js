@@ -13,13 +13,25 @@ const { issueOtp, verifyOtp, OtpStoreUnavailable } = require('../../lib/otpStore
 // it never falls back to a per-process store and never treats an unchecked
 // code as verified.
 
-// Only log OTPs outside production — logs are often shipped to third parties
+// Only log OTPs outside production — logs are often shipped to third parties.
+// The phone is ALWAYS masked (even in dev): the raw number is personal data
+// (OBS-03/PRIV-07) and must never reach a log line. The OTP itself is echoed
+// in development/test only — that line is the development delivery channel
+// (no WhatsApp bridge in dev) and is asserted by the test suite; production
+// never prints it.
+const log = require('../../lib/logger');
+
+function maskPhone(phone) {
+  const s = String(phone || '');
+  return s.length >= 4 ? `***${s.slice(-4)}` : '***';
+}
+
 function logFallbackOtp(kind, phone, otp) {
   if (process.env.NODE_ENV === 'production') {
-    console.error(`[otp] ${kind} delivery failed for ${phone} — OTP not logged (production)`);
+    log.error({ mod: 'otp' }, `${kind} delivery failed for ${maskPhone(phone)} — OTP not logged (production)`);
     return;
   }
-  console.log(`(FALLBACK) ${kind} OTP for ${phone}: ${otp}`);
+  log.info({ mod: 'otp' }, `(FALLBACK) ${kind} OTP for ${maskPhone(phone)}: ${otp}`);
 }
 
 /** Fail-closed response for an unusable OTP store (never a silent fallback). */
@@ -28,7 +40,7 @@ function storeUnavailable(res, err) {
   // timeout, missing key material). Anything else is logged distinctly so an
   // unexpected bug is never mistaken for a Redis blip.
   const expected = err instanceof OtpStoreUnavailable;
-  console.error('[otp] store unavailable:', expected ? err.code : 'unexpected', err && err.name);
+  log.error({ mod: 'otp' }, 'store unavailable:', expected ? err.code : 'unexpected', err && err.name);
   return res.status(503).json({ error: 'Service temporarily unavailable' });
 }
 
@@ -53,6 +65,34 @@ function findUserByPhone(phone, rawPhone) {
   return prisma.user.findFirst({
     where: { phone: { in: [phone, rawPhone].filter(Boolean) } }
   });
+}
+
+// Race-safe find-or-create (Phase 2 finding DB-03): two concurrent first
+// logins for the same number both miss the find and both attempt to create.
+// The loser gets P2002 (User.phone is @unique) and RE-FETCHES the winner's
+// row instead of failing the login with a 500. `client` is injectable so the
+// race path is unit-testable without a real database.
+async function findOrCreateUserByPhone(phone, rawPhone, client = prisma) {
+  const where = { phone: { in: [phone, rawPhone].filter(Boolean) } };
+
+  const existing = await client.user.findFirst({ where });
+  if (existing) return existing;
+
+  try {
+    return await client.user.create({
+      data: {
+        phone,
+        displayName: `User${phone.slice(-4)}`
+      }
+    });
+  } catch (err) {
+    if (err && err.code === 'P2002') {
+      // Another request created the row between our find and our create.
+      const winner = await client.user.findFirst({ where });
+      if (winner) return winner;
+    }
+    throw err;
+  }
 }
 
 // ---------- LOGIN OTP FLOW ----------
@@ -88,7 +128,7 @@ router.post('/request-otp', async (req, res) => {
       logFallbackOtp('LOGIN', phone, otp);
     }
   } catch (err) {
-    console.error('Error sending WA OTP:', err);
+    log.error({ mod: 'auth' }, 'Error sending WA OTP:', err);
     logFallbackOtp('LOGIN', phone, otp);
   }
 
@@ -123,16 +163,9 @@ router.post('/verify-otp', async (req, res) => {
     return res.status(400).json({ error: 'Invalid OTP' });
   }
 
-  let user = await findUserByPhone(phone, req.body?.phone);
-
-  if (!user) {
-    user = await prisma.user.create({
-      data: {
-        phone,
-        displayName: `User${phone.slice(-4)}`
-      }
-    });
-  }
+  // Race-safe: concurrent first logins converge on exactly one User row
+  // (DB-03) instead of one request failing with a 500.
+  let user = await findOrCreateUserByPhone(phone, req.body?.phone);
 
   if (['banned', 'deleted'].includes(user.status)) {
     return res.status(403).json({ error: 'Account blocked. Contact support.' });
@@ -196,7 +229,7 @@ router.post('/enable-request-otp', async (req, res) => {
       logFallbackOtp('ENABLE', phone, otp);
     }
   } catch (err) {
-    console.error('Error sending WA ENABLE OTP:', err);
+    log.error({ mod: 'auth' }, 'Error sending WA ENABLE OTP:', err);
     logFallbackOtp('ENABLE', phone, otp);
   }
 
@@ -267,3 +300,5 @@ router.get('/me', (req, res) => {
 });
 
 module.exports = router;
+// Exported for unit tests (DB-03 race path) — the router itself is unchanged.
+module.exports.findOrCreateUserByPhone = findOrCreateUserByPhone;

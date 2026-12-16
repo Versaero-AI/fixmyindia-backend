@@ -193,6 +193,23 @@ All error responses use a single human-readable `error` field:
 ```
 Rate-limit responses (429) follow the same shape. Unexpected server errors are returned as `{ "error": "INTERNAL_ERROR", "message": "..." }` (the `message` is omitted in production).
 
+#### 5.3 Request Correlation IDs & Access Logs (Phase 2)
+
+Every response carries an **`X-Request-Id`** header:
+
+- If the client sends a sane `X-Request-Id` (1–64 chars of `A–Z a–z 0–9 . _ -`), it is echoed verbatim so client-side logs and server logs can be joined.
+- Otherwise the server mints a UUID (hostile/oversized values are discarded).
+
+The same id appears as **`reqId`** in JSON **404** bodies and in every **error-handler** body, and exactly **one structured access log line** is written per request (success, 404 and error paths alike):
+
+```json
+{"time":"...","level":"info","msg":"request completed","mod":"access","event":"access","method":"GET","path":"/feed?limit=20","status":200,"durationMs":3.42,"reqId":"…","userId":"…"}
+```
+
+Sensitive query values (`phone`, `otp`, `token`, `ticket`, `key`, `secret`, `password`, `authorization`, `ciphertext`, …) are masked as `***` in the logged path, and structured log bindings are scrubbed by key (phones, OTPs, tokens, passwords, document numbers…) before any line is written. Request bodies and `Authorization` headers are never logged.
+
+**Status-code mapping for missing records (Phase 2):** endpoints that address a row by id answer **404** when the id does not name an existing row — including the create-side foreign-key violation (P2003) and the update-side "record not found" (P2025) cases that previously surfaced as 500 (admin user role/status/jurisdiction, support ticket assign/status/messages/internal-note, govt status updates, votes on unknown posts). A duplicate username under concurrency answers **409**, never 500.
+
 ---
 
 ## 6. Rate Limiting & Security Notes  
@@ -704,7 +721,7 @@ GET /posts?offset=0&limit=20&state=Odisha
   "score": 16
 }
 ```
-**Notes:** `score` is the net total (+1 per upvote, −1 per downvote). Re-voting updates your previous vote.  
+**Notes:** `score` is the net total (+1 per upvote, −1 per downvote). Re-voting updates your previous vote. Voting on a `postId` that does not exist returns **404** `{"error":"Post not found"}` (Phase 2: previously a 500 via FK violation).
 **Authorization:** User (KYC verified)  
 
 ---

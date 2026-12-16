@@ -3,6 +3,7 @@ const express = require('express');
 const router = express.Router();
 const prisma = require('../../config/prisma');
 const { authRequired, requireKycVerified , requireRole } = require('../../middleware/auth');
+const log = require('../../lib/logger');
 
 // POST /moderation/report
 // { targetType: 'post'|'comment'|'user', targetId, reasonCode, reasonText? }
@@ -30,7 +31,7 @@ router.post('/report', authRequired, requireKycVerified, async (req, res) => {
 
     res.json(report);
   } catch (err) {
-    console.error('Error creating report:', err);
+    log.error({ mod: 'moderation' }, 'Error creating report:', err);
     res.status(500).json({ error: 'Server error' });
   }
 });
@@ -53,7 +54,7 @@ router.get('/reports', authRequired, requireRole('MODERATOR'), async (req, res) 
 
     res.json(reports);
   } catch (err) {
-    console.error('Error listing reports:', err);
+    log.error({ mod: 'moderation' }, 'Error listing reports:', err);
     res.status(500).json({ error: 'Server error' });
   }
 });
@@ -174,7 +175,7 @@ router.post('/reports/:id/resolve', authRequired, requireRole('MODERATOR'), asyn
       // (including the claim) rolled back, so the report stays pending.
       return res.status(404).json({ error: 'Report target no longer exists' });
     }
-    console.error('Error resolving report:', err);
+    log.error({ mod: 'moderation' }, 'Error resolving report:', err);
     res.status(500).json({ error: 'Server error' });
   }
 });

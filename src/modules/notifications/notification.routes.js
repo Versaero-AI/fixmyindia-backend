@@ -4,6 +4,7 @@ const router = express.Router();
 const prisma = require('../../config/prisma');
 const { authRequired } = require('../../middleware/auth');
 const { parsePagination } = require('../../lib/pagination');
+const log = require('../../lib/logger');
 
 // GET /notifications?unreadOnly=true&limit=&offset=
 router.get('/', authRequired, async (req, res) => {
@@ -28,7 +29,7 @@ router.get('/', authRequired, async (req, res) => {
 
     res.json(notifications);
   } catch (err) {
-    console.error('Error listing notifications:', err);
+    log.error({ mod: 'notification' }, 'Error listing notifications:', err);
     res.status(500).json({ error: 'Server error' });
   }
 });
@@ -44,7 +45,7 @@ router.get('/count', authRequired, async (req, res) => {
 
     res.json({ unread: count });
   } catch (err) {
-    console.error('Error counting notifications:', err);
+    log.error({ mod: 'notification' }, 'Error counting notifications:', err);
     res.status(500).json({ error: 'Server error' });
   }
 });
@@ -70,7 +71,7 @@ router.post('/mark-read', authRequired, async (req, res) => {
 
     res.json({ updated: result.count });
   } catch (err) {
-    console.error('Error marking notifications read:', err);
+    log.error({ mod: 'notification' }, 'Error marking notifications read:', err);
     res.status(500).json({ error: 'Server error' });
   }
 });

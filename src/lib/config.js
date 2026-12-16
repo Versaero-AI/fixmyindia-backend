@@ -1,12 +1,12 @@
 // src/lib/config.js
 // Fail fast at boot instead of 401-ing every request or leaking crypto errors.
+const log = require('./logger');
 const REQUIRED = ['DATABASE_URL', 'JWT_SECRET'];
 
 function validateConfig() {
   const missing = REQUIRED.filter((k) => !process.env[k]);
   if (missing.length) {
-    // eslint-disable-next-line no-console
-    console.error(
+    log.error({ mod: 'config' },
       `[config] FATAL: missing required environment variable(s): ${missing.join(', ')}.\n` +
       '         Copy .env.example to .env and fill in the values.'
     );
@@ -14,8 +14,7 @@ function validateConfig() {
   }
 
   if (process.env.JWT_SECRET.length < 32) {
-    // eslint-disable-next-line no-console
-    console.error(
+    log.error({ mod: 'config' },
       '[config] FATAL: JWT_SECRET must be at least 32 characters.\n' +
       '         Generate one with: openssl rand -hex 32'
     );
@@ -26,8 +25,7 @@ function validateConfig() {
   // service can never silently fall back to a derived key after a key
   // change — that would mint hashes unable to match previously stored rows.
   if (process.env.NODE_ENV === 'production' && !process.env.KYC_DOC_HMAC_KEY) {
-    // eslint-disable-next-line no-console
-    console.error(
+    log.error({ mod: 'config' },
       '[config] FATAL: KYC_DOC_HMAC_KEY must be set in production (>= 32 characters).\n' +
       '         Generate one with: openssl rand -hex 32\n' +
       '         Persist it in your secret store — losing it breaks duplicate-document matching.'
@@ -36,8 +34,7 @@ function validateConfig() {
   }
 
   if (process.env.KYC_DOC_HMAC_KEY && process.env.KYC_DOC_HMAC_KEY.length < 32) {
-    // eslint-disable-next-line no-console
-    console.error(
+    log.error({ mod: 'config' },
       '[config] FATAL: KYC_DOC_HMAC_KEY must be at least 32 characters when set.\n' +
       '         Generate one with: openssl rand -hex 32'
     );
@@ -46,8 +43,7 @@ function validateConfig() {
 
   // Previous key kept during rotation (see README "HMAC key rotation").
   if (process.env.KYC_DOC_HMAC_KEY_PREVIOUS && process.env.KYC_DOC_HMAC_KEY_PREVIOUS.length < 32) {
-    // eslint-disable-next-line no-console
-    console.error('[config] FATAL: KYC_DOC_HMAC_KEY_PREVIOUS must be at least 32 characters when set.');
+    log.error({ mod: 'config' }, '[config] FATAL: KYC_DOC_HMAC_KEY_PREVIOUS must be at least 32 characters when set.');
     process.exit(1);
   }
 
@@ -55,8 +51,7 @@ function validateConfig() {
   // be strong; when unset the validated JWT_SECRET is used instead, so OTPs
   // are never hashed with a weak or derived value.
   if (process.env.OTP_HMAC_KEY && process.env.OTP_HMAC_KEY.length < 32) {
-    // eslint-disable-next-line no-console
-    console.error('[config] FATAL: OTP_HMAC_KEY must be at least 32 characters when set.\n' +
+    log.error({ mod: 'config' }, '[config] FATAL: OTP_HMAC_KEY must be at least 32 characters when set.\n' +
       '         Generate one with: openssl rand -hex 32');
     process.exit(1);
   }
@@ -72,8 +67,7 @@ function validateConfig() {
       .filter(Boolean);
 
     if (origins.length === 0) {
-      // eslint-disable-next-line no-console
-      console.error('[config] FATAL: CORS_ORIGINS must be set in production.');
+      log.error({ mod: 'config' }, '[config] FATAL: CORS_ORIGINS must be set in production.');
       process.exit(1);
     }
 
@@ -88,8 +82,7 @@ function validateConfig() {
       }
     }
     if (invalid.length) {
-      // eslint-disable-next-line no-console
-      console.error(`[config] FATAL: invalid CORS_ORIGINS in production: ${invalid.join('; ')}`);
+      log.error({ mod: 'config' }, `[config] FATAL: invalid CORS_ORIGINS in production: ${invalid.join('; ')}`);
       process.exit(1);
     }
 
@@ -99,8 +92,7 @@ function validateConfig() {
     // so an explicit opt-out is refused rather than honoured.
     const otpStore = String(process.env.OTP_STORE || '').trim().toLowerCase();
     if (otpStore === 'memory') {
-      // eslint-disable-next-line no-console
-      console.error(
+      log.error({ mod: 'config' },
         '[config] FATAL: OTP_STORE=memory is not allowed in production.\n' +
         '         Use OTP_STORE=redis (or leave OTP_STORE unset — redis is the\n' +
         '         production default) so every instance shares OTP state.'
@@ -108,8 +100,7 @@ function validateConfig() {
       process.exit(1);
     }
     if (otpStore && otpStore !== 'redis') {
-      // eslint-disable-next-line no-console
-      console.error(`[config] FATAL: invalid OTP_STORE value "${otpStore}" (expected "redis" or "memory").`);
+      log.error({ mod: 'config' }, `[config] FATAL: invalid OTP_STORE value "${otpStore}" (expected "redis" or "memory").`);
       process.exit(1);
     }
   }

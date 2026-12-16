@@ -4,6 +4,7 @@ const router = express.Router();
 const prisma = require('../../config/prisma');
 const { authRequired, requireKycVerified } = require('../../middleware/auth');
 const { createAndPushNotifications } = require('../notifications/service');
+const log = require('../../lib/logger');
 
 // simple username pattern: @username
 const MENTION_REGEX = /@([a-z0-9_]{3,20})/gi;
@@ -36,61 +37,28 @@ router.post('/:postId', authRequired, requireKycVerified, async (req, res) => {
       }
     });
 
-    // prepare commenter display
-    const commenter = await prisma.user.findUnique({
-      where: { id: userId },
-      select: { displayName: true, username: true }
-    });
-    const display = commenter?.displayName || commenter?.username || 'Someone';
-    const shortPreview = text.length > 120 ? text.slice(0, 120) + '...' : text;
-
-    // 1) Notify post owner (if commenter != owner)
-    if (post.userId && post.userId !== userId) {
-      // send a comment notification specifically to post owner
-      await createAndPushNotifications({
-        type: 'comment',
-        actorId: userId,
-        recipients: [post.userId],
-        
-        title: `${display} commented on your issue`,
-        body: shortPreview,
-        data: {
-          postId: post.id,
-          commentId: comment.id,
-          deepLink: `app://post/${post.id}#comment-${comment.id}`
-        }
+    // The comment is committed at this point. Everything below is a
+    // notification side effect: it is best-effort and can NEVER turn this
+    // committed write into a 500 (DB-01 — a failed fan-out used to abort
+    // the response even though the comment existed).
+    try {
+      // prepare commenter display
+      const commenter = await prisma.user.findUnique({
+        where: { id: userId },
+        select: { displayName: true, username: true }
       });
-    }
+      const display = commenter?.displayName || commenter?.username || 'Someone';
+      const shortPreview = text.length > 120 ? text.slice(0, 120) + '...' : text;
 
-    // 2) Handle @mentions separately (send mention notifications)
-    // Collect unique usernames from text
-    const mentionedUsernames = new Set();
-    let match;
-    while ((match = MENTION_REGEX.exec(text)) !== null) {
-      mentionedUsernames.add(match[1].toLowerCase());
-    }
-
-    if (mentionedUsernames.size > 0) {
-      // Load mentioned users
-      const users = await prisma.user.findMany({
-        where: {
-          username: { in: Array.from(mentionedUsernames) }
-        },
-        select: { id: true, username: true }
-      });
-
-      // Filter out the commenter themself and the post owner if already notified (avoid duplicate)
-      const mentionRecipients = users
-        .map(u => u.id)
-        .filter(id => id !== userId && id !== post.userId);
-
-      if (mentionRecipients.length > 0) {
+      // 1) Notify post owner (if commenter != owner)
+      if (post.userId && post.userId !== userId) {
+        // send a comment notification specifically to post owner
         await createAndPushNotifications({
-          type: 'mention',
+          type: 'comment',
           actorId: userId,
-          recipients: mentionRecipients,
-          
-          title: `${display} mentioned you`,
+          recipients: [post.userId],
+
+          title: `${display} commented on your issue`,
           body: shortPreview,
           data: {
             postId: post.id,
@@ -99,11 +67,52 @@ router.post('/:postId', authRequired, requireKycVerified, async (req, res) => {
           }
         });
       }
+
+      // 2) Handle @mentions separately (send mention notifications)
+      // Collect unique usernames from text
+      const mentionedUsernames = new Set();
+      let match;
+      while ((match = MENTION_REGEX.exec(text)) !== null) {
+        mentionedUsernames.add(match[1].toLowerCase());
+      }
+
+      if (mentionedUsernames.size > 0) {
+        // Load mentioned users
+        const users = await prisma.user.findMany({
+          where: {
+            username: { in: Array.from(mentionedUsernames) }
+          },
+          select: { id: true, username: true }
+        });
+
+        // Filter out the commenter themself and the post owner if already notified (avoid duplicate)
+        const mentionRecipients = users
+          .map(u => u.id)
+          .filter(id => id !== userId && id !== post.userId);
+
+        if (mentionRecipients.length > 0) {
+          await createAndPushNotifications({
+            type: 'mention',
+            actorId: userId,
+            recipients: mentionRecipients,
+
+            title: `${display} mentioned you`,
+            body: shortPreview,
+            data: {
+              postId: post.id,
+              commentId: comment.id,
+              deepLink: `app://post/${post.id}#comment-${comment.id}`
+            }
+          });
+        }
+      }
+    } catch (notifyErr) {
+      log.error({ mod: 'comment', reqId: req.id }, 'comment created but notification failed:', notifyErr);
     }
 
     res.json(comment);
   } catch (err) {
-    console.error('Error creating comment:', err);
+    log.error({ mod: 'comment' }, 'Error creating comment:', err);
     res.status(500).json({ error: 'Server error' });
   }
 });
@@ -128,7 +137,7 @@ router.get('/post/:postId', async (req, res) => {
 
     res.json(comments);
   } catch (err) {
-    console.error('Error listing comments:', err);
+    log.error({ mod: 'comment' }, 'Error listing comments:', err);
     res.status(500).json({ error: 'Server error' });
   }
 });

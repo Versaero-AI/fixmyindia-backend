@@ -4,6 +4,7 @@ const router = express.Router();
 const prisma = require('../../config/prisma');
 const { authRequired, requireKycVerified, optionalAuth } = require('../../middleware/auth');
 const { canViewProfile } = require('../../lib/profilePrivacy');
+const log = require('../../lib/logger');
 
 // POST /follow/:userId  → follow a user
 router.post('/:userId', authRequired, requireKycVerified, async (req, res) => {
@@ -57,7 +58,7 @@ router.post('/:userId', authRequired, requireKycVerified, async (req, res) => {
 
     res.json(follow);
   } catch (err) {
-    console.error('Error following user:', err);
+    log.error({ mod: 'follow' }, 'Error following user:', err);
     res.status(500).json({ error: 'Server error' });
   }
 });
@@ -77,7 +78,7 @@ router.delete('/:userId', authRequired, requireKycVerified, async (req, res) => 
 
     res.json({ success: true });
   } catch (err) {
-    console.error('Error unfollowing user:', err);
+    log.error({ mod: 'follow' }, 'Error unfollowing user:', err);
     res.status(500).json({ error: 'Server error' });
   }
 });
@@ -106,7 +107,7 @@ router.get('/following/me', authRequired, async (req, res) => {
 
     res.json(follows.map((f) => f.following));
   } catch (err) {
-    console.error('Error listing following:', err);
+    log.error({ mod: 'follow' }, 'Error listing following:', err);
     res.status(500).json({ error: 'Server error' });
   }
 });
@@ -135,7 +136,7 @@ router.get('/followers/me', authRequired, async (req, res) => {
 
     res.json(followers.map((f) => f.follower));
   } catch (err) {
-    console.error('Error listing followers:', err);
+    log.error({ mod: 'follow' }, 'Error listing followers:', err);
     res.status(500).json({ error: 'Server error' });
   }
 });
@@ -174,7 +175,7 @@ router.get('/following/:userId', optionalAuth, async (req, res) => {
 
     res.json(follows.map((f) => f.following));
   } catch (err) {
-    console.error('Error listing user following:', err);
+    log.error({ mod: 'follow' }, 'Error listing user following:', err);
     res.status(500).json({ error: 'Server error' });
   }
 });
@@ -212,7 +213,7 @@ router.get('/followers/:userId', optionalAuth, async (req, res) => {
 
     res.json(followers.map((f) => f.follower));
   } catch (err) {
-    console.error('Error listing user followers:', err);
+    log.error({ mod: 'follow' }, 'Error listing user followers:', err);
     res.status(500).json({ error: 'Server error' });
   }
 });

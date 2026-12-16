@@ -4,6 +4,8 @@ const router = express.Router();
 const prisma = require('../../config/prisma');
 const { authRequired, requireAnyRole } = require('../../middleware/auth');
 const { parsePagination } = require('../../lib/pagination');
+const { isRecordMissing, isNotFound } = require('../../lib/prismaErrors');
+const log = require('../../lib/logger');
 
 // Helpers
 const staffRoles = ['support', 'moderator', 'admin'];
@@ -54,7 +56,7 @@ router.post('/tickets', authRequired, async (req, res) => {
 
         res.json(ticket);
     } catch (err) {
-        console.error('Error creating ticket:', err);
+        log.error({ mod: 'support' }, 'Error creating ticket:', err);
         res.status(500).json({ error: 'Server error' });
     }
 });
@@ -81,7 +83,7 @@ router.get('/tickets', authRequired, async (req, res) => {
 
         res.json(tickets);
     } catch (err) {
-        console.error('Error listing user tickets:', err);
+        log.error({ mod: 'support' }, 'Error listing user tickets:', err);
         res.status(500).json({ error: 'Server error' });
     }
 });
@@ -129,7 +131,7 @@ router.get('/tickets/:id', authRequired, async (req, res) => {
 
     res.json(ticket);
 } catch (err) {
-    console.error('Error fetching ticket:', err);
+    log.error({ mod: 'support' }, 'Error fetching ticket:', err);
     res.status(500).json({ error: 'Server error' });
 }
 });
@@ -162,20 +164,24 @@ router.post('/tickets/:id/messages', authRequired, async (req, res) => {
             return res.status(403).json({ error: 'Forbidden' });
         }
 
-        const msg = await prisma.supportMessage.create({
+        // Message + cross-side notification are ONE atomic unit (DB-01): a
+        // half-written exchange (message without its notification, or the
+        // reverse) can no longer exist, and a retry after a failure creates
+        // both or neither — never a duplicate.
+        const ops = [prisma.supportMessage.create({
             data: {
                 ticketId,
                 senderId: userId,
                 text,
                 internal: false // user/staff normal conversation
             }
-        });
+        })];
 
         // Notify the other side
         // If sender is user -> notify assignedTo or any staff
         // If sender is staff -> notify user
         if (isStaff) {
-            await prisma.notification.create({
+            ops.push(prisma.notification.create({
                 data: {
                     userId: ticket.userId,
                     type: 'support',
@@ -184,9 +190,9 @@ router.post('/tickets/:id/messages', authRequired, async (req, res) => {
                         ticketId: ticket.id
                     }
                 }
-            });
+            }));
         } else if (ticket.assignedToId) {
-            await prisma.notification.create({
+            ops.push(prisma.notification.create({
                 data: {
                     userId: ticket.assignedToId,
                     type: 'support',
@@ -195,12 +201,18 @@ router.post('/tickets/:id/messages', authRequired, async (req, res) => {
                         ticketId: ticket.id
                     }
                 }
-            });
+            }));
         }
+
+        const [msg] = await prisma.$transaction(ops);
 
         res.json(msg);
     } catch (err) {
-        console.error('Error sending ticket message:', err);
+        // A ticket id that does not exist (FK on supportMessage) is a 404.
+        if (isNotFound(err)) {
+            return res.status(404).json({ error: 'Ticket not found' });
+        }
+        log.error({ mod: 'support', reqId: req.id }, 'Error sending ticket message:', err);
         res.status(500).json({ error: 'Server error' });
     }
 });
@@ -239,7 +251,7 @@ router.get('/staff/tickets', authRequired, staffOnly, async (req, res) => {
 
         res.json(tickets);
     } catch (err) {
-        console.error('Error listing staff tickets:', err);
+        log.error({ mod: 'support' }, 'Error listing staff tickets:', err);
         res.status(500).json({ error: 'Server error' });
     }
 });
@@ -254,29 +266,46 @@ router.post('/tickets/:id/assign', authRequired, staffOnly, async (req, res) => 
     try {
         const newAssigneeId = assignedToId || staffId;
 
-        const ticket = await prisma.supportTicket.update({
+        // Pre-check (also supplies the notification recipient) so an unknown
+        // ticket id is a clean 404 instead of a P2025 from the update.
+        const existing = await prisma.supportTicket.findUnique({
             where: { id: ticketId },
-            data: {
-                assignedToId: newAssigneeId,
-                status: 'in_progress'
-            }
+            select: { userId: true }
         });
+        if (!existing) {
+            return res.status(404).json({ error: 'Ticket not found' });
+        }
 
-        // Notify user that ticket is being handled
-        await prisma.notification.create({
-            data: {
-                userId: ticket.userId,
-                type: 'support',
-                message: 'Your support ticket is being handled',
+        // Assignment + its notification commit together (DB-01): a failure
+        // in either step leaves no half-assigned ticket.
+        const [ticket] = await prisma.$transaction([
+            prisma.supportTicket.update({
+                where: { id: ticketId },
                 data: {
-                    ticketId: ticket.id
+                    assignedToId: newAssigneeId,
+                    status: 'in_progress'
                 }
-            }
-        });
+            }),
+            // Notify user that ticket is being handled
+            prisma.notification.create({
+                data: {
+                    userId: existing.userId,
+                    type: 'support',
+                    message: 'Your support ticket is being handled',
+                    data: {
+                        ticketId
+                    }
+                }
+            })
+        ]);
 
         res.json(ticket);
     } catch (err) {
-        console.error('Error assigning ticket:', err);
+        // Concurrent delete between check and update → 404 (API-05).
+        if (isRecordMissing(err)) {
+            return res.status(404).json({ error: 'Ticket not found' });
+        }
+        log.error({ mod: 'support', reqId: req.id }, 'Error assigning ticket:', err);
         res.status(500).json({ error: 'Server error' });
     }
 });
@@ -293,28 +322,44 @@ router.post('/tickets/:id/status', authRequired, staffOnly, async (req, res) => 
     }
 
     try {
-        const ticket = await prisma.supportTicket.update({
+        // Pre-check supplies the notification recipient and turns an unknown
+        // ticket id into a clean 404 (API-05).
+        const existing = await prisma.supportTicket.findUnique({
+            where: { id: ticketId },
+            select: { userId: true }
+        });
+        if (!existing) {
+            return res.status(404).json({ error: 'Ticket not found' });
+        }
+
+        const ops = [prisma.supportTicket.update({
             where: { id: ticketId },
             data: { status }
-        });
+        })];
 
-        // Notify user on important changes
+        // Notify user on important changes — same transaction as the status
+        // change (DB-01): the ticket never changes state without its notice.
         if (['escalated', 'resolved', 'closed'].includes(status)) {
-            await prisma.notification.create({
+            ops.push(prisma.notification.create({
                 data: {
-                    userId: ticket.userId,
+                    userId: existing.userId,
                     type: 'support',
                     message: `Your support ticket is now "${status}"`,
                     data: {
-                        ticketId: ticket.id
+                        ticketId
                     }
                 }
-            });
+            }));
         }
+
+        const [ticket] = await prisma.$transaction(ops);
 
         res.json(ticket);
     } catch (err) {
-        console.error('Error updating ticket status:', err);
+        if (isRecordMissing(err)) {
+            return res.status(404).json({ error: 'Ticket not found' });
+        }
+        log.error({ mod: 'support', reqId: req.id }, 'Error updating ticket status:', err);
         res.status(500).json({ error: 'Server error' });
     }
 });
@@ -341,7 +386,11 @@ router.post('/tickets/:id/internal-note', authRequired, staffOnly, async (req, r
 
         res.json(msg);
     } catch (err) {
-        console.error('Error creating internal note:', err);
+        // A note on a ticket that does not exist (FK violation) is a 404.
+        if (isNotFound(err)) {
+            return res.status(404).json({ error: 'Ticket not found' });
+        }
+        log.error({ mod: 'support', reqId: req.id }, 'Error creating internal note:', err);
         res.status(500).json({ error: 'Server error' });
     }
 });

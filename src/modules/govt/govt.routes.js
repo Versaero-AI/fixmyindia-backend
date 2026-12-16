@@ -5,6 +5,8 @@ const prisma = require('../../config/prisma');
 const { authRequired } = require('../../middleware/auth');
 const { resolveGovtScope, isPostInJurisdiction } = require('../../lib/jurisdiction');
 const { parsePagination } = require('../../lib/pagination');
+const { isRecordMissing } = require('../../lib/prismaErrors');
+const log = require('../../lib/logger');
 
 // Middleware: only govt (or admin) users, and loads the requester's
 // authoritative jurisdiction assignment from the DB (never from the client).
@@ -90,7 +92,7 @@ router.get('/posts', authRequired, govtOnly, async (req, res) => {
 
     res.json(posts);
   } catch (err) {
-    console.error('Error listing govt posts:', err);
+    log.error({ mod: 'govt' }, 'Error listing govt posts:', err);
     res.status(500).json({ error: 'Server error' });
   }
 });
@@ -110,7 +112,7 @@ router.post('/posts/:id/status', authRequired, govtOnly, async (req, res) => {
     // The target post must lie inside the requester's jurisdiction.
     const target = await prisma.post.findUnique({
       where: { id: postId },
-      select: { id: true, state: true, district: true }
+      select: { id: true, userId: true, state: true, district: true }
     });
     if (!target) {
       return res.status(404).json({ error: 'Post not found' });
@@ -127,32 +129,39 @@ router.post('/posts/:id/status', authRequired, govtOnly, async (req, res) => {
         .json({ error: 'Post is outside your assigned jurisdiction' });
     }
 
-    const post = await prisma.post.update({
-      where: { id: postId },
-      data: {
-        govtStatus,
-        govtNote: govtNote || null,
-        govtStatusUpdatedAt: new Date()
-      }
-    });
-
-    // Notify post owner
-    await prisma.notification.create({
-      data: {
-        userId: post.userId,
-        type: 'govt_update',
-        message: `Government updated status of your issue to "${govtStatus}"`,
+    // Status change + owner notification commit together (DB-01): a failure
+    // in the notification can no longer leave a half-recorded status update
+    // (nor turn a committed one into a 500).
+    const [post] = await prisma.$transaction([
+      prisma.post.update({
+        where: { id: postId },
         data: {
-          postId: post.id,
           govtStatus,
-          govtNote: govtNote || null
+          govtNote: govtNote || null,
+          govtStatusUpdatedAt: new Date()
         }
-      }
-    });
+      }),
+      // Notify post owner
+      prisma.notification.create({
+        data: {
+          userId: target.userId,
+          type: 'govt_update',
+          message: `Government updated status of your issue to "${govtStatus}"`,
+          data: {
+            postId,
+            govtStatus,
+            govtNote: govtNote || null
+          }
+        }
+      })
+    ]);
 
-    res.json(post);
-  } catch (err) {
-    console.error('Error updating govt status:', err);
+    res.json(post);  } catch (err) {
+    // Post deleted between the jurisdiction check and the update (P2025).
+    if (isRecordMissing(err)) {
+      return res.status(404).json({ error: 'Post not found' });
+    }
+    log.error({ mod: 'govt', reqId: req.id }, 'Error updating govt status:', err);
     res.status(500).json({ error: 'Server error' });
   }
 });

@@ -4,6 +4,7 @@ const router = express.Router();
 const prisma = require('../../config/prisma');
 const { authRequired, requireKycVerified } = require('../../middleware/auth');
 const { parsePagination } = require('../../lib/pagination');
+const log = require('../../lib/logger');
 
 // India bounds (approx)
 function isInsideIndia(lat, lng) {
@@ -95,7 +96,7 @@ router.post('/', authRequired, requireKycVerified, async (req, res) => {
 
     res.json(post);
   } catch (err) {
-    console.error('Error creating post:', err);
+    log.error({ mod: 'post' }, 'Error creating post:', err);
     res.status(500).json({ error: 'Server error' });
   }
 });
@@ -156,7 +157,7 @@ router.get('/', async (req, res) => {
 
     res.json(safePosts);
   } catch (err) {
-    console.error('Error listing posts:', err);
+    log.error({ mod: 'post' }, 'Error listing posts:', err);
     res.status(500).json({ error: 'Server error' });
   }
 });
@@ -196,7 +197,7 @@ router.get('/:id', async (req, res) => {
 
     res.json(safePost);
   } catch (err) {
-    console.error('Error fetching post:', err);
+    log.error({ mod: 'post' }, 'Error fetching post:', err);
     res.status(500).json({ error: 'Server error' });
   }
 });

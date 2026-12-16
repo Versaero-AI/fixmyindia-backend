@@ -1,6 +1,7 @@
 // src/middleware/auth.js
 const jwt = require('jsonwebtoken');
 const prisma = require('../config/prisma');
+const log = require('../lib/logger');
 
 // Helper to extract user id from token payload (supports both sub and id)
 function extractUserIdFromPayload(payload) {
@@ -222,7 +223,7 @@ async function requireKycVerified(req, res, next) {
 
     next();
   } catch (err) {
-    console.error('Error in requireKycVerified middleware:', err);
+    log.error({ mod: 'auth-mw' }, 'Error in requireKycVerified middleware:', err);
     res.status(500).json({ error: 'Server error' });
   }
 }

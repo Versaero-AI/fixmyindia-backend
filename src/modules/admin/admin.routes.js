@@ -4,6 +4,8 @@ const router = express.Router();
 const prisma = require('../../config/prisma');
 const { authRequired, requireRole } = require('../../middleware/auth');
 const { parsePagination } = require('../../lib/pagination');
+const { isRecordMissing } = require('../../lib/prismaErrors');
+const log = require('../../lib/logger');
 
 // All routes here are admin-only
 router.use(authRequired, requireRole('admin'));
@@ -53,7 +55,7 @@ router.get('/users', async (req, res) => {
 
     res.json(users);
   } catch (err) {
-    console.error('Error listing users:', err);
+    log.error({ mod: 'admin' }, 'Error listing users:', err);
     res.status(500).json({ error: 'Server error' });
   }
 });
@@ -76,7 +78,11 @@ router.post('/users/:id/role', async (req, res) => {
 
     res.json(user);
   } catch (err) {
-    console.error('Error updating user role:', err);
+    // Unknown user id in the path → 404, not a 500 (Phase 2 finding API-05).
+    if (isRecordMissing(err)) {
+      return res.status(404).json({ error: 'User not found' });
+    }
+    log.error({ mod: 'admin', reqId: req.id }, 'Error updating user role:', err);
     res.status(500).json({ error: 'Server error' });
   }
 });
@@ -103,7 +109,11 @@ router.post('/users/:id/status', async (req, res) => {
 
     res.json(user);
   } catch (err) {
-    console.error('Error updating user status:', err);
+    // Unknown user id in the path → 404, not a 500 (Phase 2 finding API-05).
+    if (isRecordMissing(err)) {
+      return res.status(404).json({ error: 'User not found' });
+    }
+    log.error({ mod: 'admin', reqId: req.id }, 'Error updating user status:', err);
     res.status(500).json({ error: 'Server error' });
   }
 });
@@ -161,7 +171,12 @@ router.post('/users/:id/jurisdiction', async (req, res) => {
 
     res.json(updated);
   } catch (err) {
-    console.error('Error assigning jurisdiction:', err);
+    // The pre-check above normally404s; a concurrent delete between the
+    // check and the update still surfaces as P2025 → also 404 (API-05).
+    if (isRecordMissing(err)) {
+      return res.status(404).json({ error: 'User not found' });
+    }
+    log.error({ mod: 'admin', reqId: req.id }, 'Error assigning jurisdiction:', err);
     res.status(500).json({ error: 'Server error' });
   }
 });

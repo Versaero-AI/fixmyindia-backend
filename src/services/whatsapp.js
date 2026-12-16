@@ -4,6 +4,7 @@ const fs = require('fs');
 const path = require('path');
 
 const baileys = require('@whiskeysockets/baileys');
+const log = require('../lib/logger');
 const makeWASocket = baileys.default;
 const {
   useMultiFileAuthState,
@@ -355,9 +356,9 @@ async function startSocket() {
     const authPath = path.join(process.cwd(), 'wa-auth');
     try {
       fs.rmSync(authPath, { recursive: true, force: true });
-      console.log('Cleared wa-auth because status=needs_pairing');
+      log.info({ mod: 'whatsapp' }, 'Cleared wa-auth because status=needs_pairing');
     } catch (e) {
-      console.error('Failed to clear wa-auth:', e);
+      log.error({ mod: 'whatsapp' }, 'Failed to clear wa-auth:', e);
     }
     lastQR = null;
   }
@@ -383,7 +384,7 @@ async function startSocket() {
     if (qr) {
       // new QR generated → store it
       lastQR = qr;
-      console.log('New WhatsApp QR received (length):', qr.length);
+      log.info({ mod: 'whatsapp' }, 'New WhatsApp QR received (length):', qr.length);
 
       const rowNow = await getOrCreateSessionRow();
       sessionRow = await prisma.whatsAppSession.update({
@@ -398,7 +399,7 @@ async function startSocket() {
     }
 
     if (connection === 'open') {
-      console.log('WhatsApp connected (socket open)');
+      log.info({ mod: 'whatsapp' }, 'WhatsApp connected (socket open)');
       sock.isConnected = true;
       lastQR = null; // no QR while connected
 
@@ -424,19 +425,19 @@ async function startSocket() {
         ? String(lastDisconnect.error)
         : String(statusCode);
 
-      console.log('WhatsApp disconnected:', statusCode, reasonText);
+      log.info({ mod: 'whatsapp' }, 'WhatsApp disconnected:', statusCode, reasonText);
 
       sock.isConnected = false;
       let newStatus = 'disconnected';
 
       if (statusCode === DisconnectReason.loggedOut || statusCode === 401) {
         newStatus = 'needs_pairing';
-        console.log('Marking WhatsApp session as needs_pairing (401/loggedOut)');
+        log.info({ mod: 'whatsapp' }, 'Marking WhatsApp session as needs_pairing (401/loggedOut)');
       }
 
       if (statusCode === 408) {
         newStatus = 'needs_pairing';
-        console.log('Marking WhatsApp session as needs_pairing (QR timed out)');
+        log.info({ mod: 'whatsapp' }, 'Marking WhatsApp session as needs_pairing (QR timed out)');
       }
 
       const rowNow = await getOrCreateSessionRow();
@@ -449,9 +450,9 @@ async function startSocket() {
       });
 
       if (newStatus === 'disconnected') {
-        console.log('Reconnecting WhatsApp in 5s...');
+        log.info({ mod: 'whatsapp' }, 'Reconnecting WhatsApp in 5s...');
         setTimeout(() => {
-          startSocket().catch(console.error);
+          startSocket().catch((e) => log.error({ mod: 'whatsapp' }, 'async error', e));
         }, 5000);
       }
 
@@ -479,14 +480,14 @@ async function init() {
     ) {
       await startSocket();
     } else {
-      console.log(
+      log.info({ mod: 'whatsapp' },
         'WhatsApp init: status is',
         row.status,
         '- waiting for admin reset/pair'
       );
     }
   } catch (err) {
-    console.error('WhatsApp init failed:', err);
+    log.error({ mod: 'whatsapp' }, 'WhatsApp init failed:', err);
   } finally {
     initializing = false;
   }
@@ -499,9 +500,9 @@ async function resetSession(ownerId) {
   const authPath = path.join(process.cwd(), 'wa-auth');
   try {
     fs.rmSync(authPath, { recursive: true, force: true });
-    console.log('Manually cleared wa-auth via admin reset');
+    log.info({ mod: 'whatsapp' }, 'Manually cleared wa-auth via admin reset');
   } catch (e) {
-    console.error('Failed to clear wa-auth folder:', e);
+    log.error({ mod: 'whatsapp' }, 'Failed to clear wa-auth folder:', e);
   }
 
   lastQR = null;
@@ -549,7 +550,7 @@ async function sendOtpViaWhatsApp(toPhone, otp) {
   const row = await getOrCreateSessionRow();
 
   if (!sock || !sock.isConnected || row.status !== 'connected') {
-    console.log('WA not connected, cannot send OTP via WhatsApp');
+    log.info({ mod: 'whatsapp' }, 'WA not connected, cannot send OTP via WhatsApp');
     return false;
   }
 
@@ -594,10 +595,10 @@ async function sendOtpViaWhatsApp(toPhone, otp) {
 
   try {
     await sock.sendMessage(jid, { text: body });
-    console.log(`OTP sent via WhatsApp with template style`);
+    log.info({ mod: 'whatsapp' }, `OTP sent via WhatsApp with template style`);
     return true;
   } catch (err) {
-    console.error('Failed to send WA OTP:', err);
+    log.error({ mod: 'whatsapp' }, 'Failed to send WA OTP:', err);
     return false;
   }
 }

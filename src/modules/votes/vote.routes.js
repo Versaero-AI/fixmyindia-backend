@@ -3,6 +3,8 @@ const express = require('express');
 const router = express.Router();
 const prisma = require('../../config/prisma');
 const { authRequired, requireKycVerified } = require('../../middleware/auth');
+const { isNotFound } = require('../../lib/prismaErrors');
+const log = require('../../lib/logger');
 
 // POST /votes/:postId  { vote: 1 | -1 }
 router.post('/:postId', authRequired, requireKycVerified, async (req, res) => {
@@ -15,6 +17,18 @@ router.post('/:postId', authRequired, requireKycVerified, async (req, res) => {
   }
 
   try {
+    // The target post must exist BEFORE we touch the vote table: an unknown
+    // postId used to reach the upsert, violate the FK (P2003) and surface as
+    // a 500. It is a 404 — same semantics as commenting on a missing post
+    // (Phase 2 finding API-01).
+    const post = await prisma.post.findUnique({
+      where: { id: postId },
+      select: { id: true }
+    });
+    if (!post) {
+      return res.status(404).json({ error: 'Post not found' });
+    }
+
     await prisma.postVote.upsert({
       where: {
         postId_userId: { postId, userId }
@@ -36,7 +50,12 @@ router.post('/:postId', authRequired, requireKycVerified, async (req, res) => {
 
     res.json({ postId, score });
   } catch (err) {
-    console.error('Error voting:', err);
+    // Belt-and-braces: the post can be deleted between the check and the
+    // upsert (P2003), or the id may be malformed (P2023) — both are 404s.
+    if (isNotFound(err)) {
+      return res.status(404).json({ error: 'Post not found' });
+    }
+    log.error({ mod: 'vote', reqId: req.id }, 'Error voting:', err);
     res.status(500).json({ error: 'Server error' });
   }
 });

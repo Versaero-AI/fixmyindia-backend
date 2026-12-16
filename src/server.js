@@ -13,6 +13,7 @@ const metrics = require('./lib/metrics');
 const { ping: redisPing, quit: quitRedis } = require('./lib/redis');
 const prisma = require('./config/prisma');
 const { sensitiveLimiter, authLimiter, otpRequestLimiter } = require('./middleware/rateLimit');
+const requestContext = require('./middleware/requestContext');
 
 const authRoutes = require('./modules/auth/auth.routes');
 const postRoutes = require('./modules/posts/post.routes');
@@ -37,6 +38,9 @@ const deviceRoutes = require('./modules/devices/device.routes');
 const app = express();
 
 app.use(helmet());
+// Correlation id + one structured access log per request (OBS-01) — mounted
+// before everything that can respond, so 404s and errors are covered too.
+app.use(requestContext);
 app.use(metrics.httpRequestMiddleware());
 
 // CORS: explicit allowlist via CORS_ORIGINS (comma-separated).
@@ -53,7 +57,9 @@ app.use(cors({
     return callback(null, false);
   },
   methods: ['GET', 'POST', 'PATCH', 'PUT', 'DELETE', 'OPTIONS'],
-  allowedHeaders: ['Content-Type', 'Authorization'],
+  allowedHeaders: ['Content-Type', 'Authorization', 'X-Request-Id'],
+  // Let browser clients read the correlation id back from responses.
+  exposedHeaders: ['X-Request-Id'],
   maxAge: 600
 }));
 
@@ -132,20 +138,25 @@ app.use('/notifications', notificationRoutes);
 app.use('/whatsapp', whatsappRoutes);
 app.use('/devices', deviceRoutes);
 
-// 404 — JSON, not HTML
+// 404 — JSON, not HTML (carries the correlation id, OBS-01)
 app.use((req, res) => {
-  res.status(404).json({ error: 'Not Found', message: `Route ${req.method} ${req.originalUrl} not found.` });
+  res.status(404).json({
+    error: 'Not Found',
+    message: `Route ${req.method} ${req.originalUrl} not found.`,
+    reqId: req.id
+  });
 });
 
 // Global error handler — JSON per README §5.2 (Express 5 forwards async errors here)
 // eslint-disable-next-line no-unused-vars
 app.use((err, req, res, next) => {
-  log.error({ mod: 'http', method: req.method, path: req.path }, err);
+  log.error({ mod: 'http', reqId: req.id, method: req.method, path: req.path }, err);
   metrics.inc('http_errors_total', {}, 1);
   if (res.headersSent) return next(err);
   res.status(err.status || 500).json({
     error: err.code || 'INTERNAL_ERROR',
-    message: process.env.NODE_ENV === 'production' ? 'Internal server error.' : err.message
+    message: process.env.NODE_ENV === 'production' ? 'Internal server error.' : err.message,
+    reqId: req.id
   });
 });
 

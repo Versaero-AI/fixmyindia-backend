@@ -5,6 +5,7 @@ const prisma = require('../../config/prisma');
 const { authRequired, requireKycVerified } = require('../../middleware/auth');
 const { notifyRecipients } = require('./notify'); // adjust path if needed
 const { parsePagination } = require('../../lib/pagination');
+const log = require('../../lib/logger');
 
 // Message types a client may send (schema: text, image, file, etc.).
 const MESSAGE_TYPES = ['text', 'image', 'file', 'audio', 'video'];
@@ -66,7 +67,7 @@ router.post('/conversations', authRequired, requireKycVerified, async (req, res)
       return res.status(403).json({ error: 'Conversation not allowed due to block between users' });
     }
   } catch (err) {
-    console.error('Error checking block for conversation:', err);
+    log.error({ mod: 'chat' }, 'Error checking block for conversation:', err);
     return res.status(500).json({ error: 'Server error' });
   }
 
@@ -127,7 +128,7 @@ router.post('/conversations', authRequired, requireKycVerified, async (req, res)
 
     res.json(conversation);
   } catch (err) {
-    console.error('Error creating conversation:', err);
+    log.error({ mod: 'chat' }, 'Error creating conversation:', err);
     res.status(500).json({ error: 'Server error' });
   }
 });
@@ -175,7 +176,7 @@ router.get('/conversations', authRequired, async (req, res) => {
 
     res.json(result);
   } catch (err) {
-    console.error('Error listing conversations:', err);
+    log.error({ mod: 'chat' }, 'Error listing conversations:', err);
     res.status(500).json({ error: 'Server error' });
   }
 });
@@ -209,7 +210,7 @@ router.get('/conversations/:id/messages', authRequired, async (req, res) => {
     // ciphertext + media fields are returned as-is
     res.json(messages);
   } catch (err) {
-    console.error('Error listing messages:', err);
+    log.error({ mod: 'chat' }, 'Error listing messages:', err);
     res.status(500).json({ error: 'Server error' });
   }
 });
@@ -275,37 +276,40 @@ router.post('/conversations/:id/messages', authRequired, async (req, res) => {
       }
     }
 
-    // 1) Create message
-    const message = await prisma.message.create({
-      data: {
-        conversationId,
-        senderId: meId,
-        type,
-        ciphertext,
-        mediaUrl: mediaUrl || null,
-        mediaMimeType: mediaMimeType || null,
-        mediaSizeBytes: mediaSizeBytes || null
-      }
-    });
-
-    // 2) Update conversation timestamp
-    await prisma.conversation.update({
-      where: { id: conversationId },
-      data: { updatedAt: new Date() }
-    });
+    // 1)+2) The message and the conversation's updatedAt are ONE atomic
+    // unit (DB-01): a crash between them used to leave a stored message on
+    // a conversation that looked stale, and a retry could double-post.
+    const [message] = await prisma.$transaction([
+      prisma.message.create({
+        data: {
+          conversationId,
+          senderId: meId,
+          type,
+          ciphertext,
+          mediaUrl: mediaUrl || null,
+          mediaMimeType: mediaMimeType || null,
+          mediaSizeBytes: mediaSizeBytes || null
+        }
+      }),
+      prisma.conversation.update({
+        where: { id: conversationId },
+        data: { updatedAt: new Date() }
+      })
+    ]);
 
     // 3) Recipients for the notification system (WS + MQTT)
     const recipients = otherIds;
 
-    // 4) Fire the notification system (WS + MQTT)
+    // 4) Fire the notification system (WS + MQTT) — post-commit side effect,
+    // isolated from the response: a push failure never fails a stored message.
     notifyRecipients(recipients, message)
-      .catch(err => console.error('notify error', err));
+      .catch(err => log.error({ mod: 'chat', reqId: req.id }, 'notify error', err));
 
     // 5) Respond immediately
     res.json(message);
 
   } catch (err) {
-    console.error('Error sending message:', err);
+    log.error({ mod: 'chat', reqId: req.id }, 'Error sending message:', err);
     res.status(500).json({ error: 'Server error' });
   }
 });

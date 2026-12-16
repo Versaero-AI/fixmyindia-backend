@@ -5,6 +5,7 @@ const crypto = require('crypto');
 const prisma = require('../../config/prisma');
 const { authRequired, optionalAuth } = require('../../middleware/auth');
 const { canViewProfile } = require('../../lib/profilePrivacy');
+const { isUniqueViolation } = require('../../lib/prismaErrors');
 const { sensitiveLimiter, wsTicketLimiter } = require('../../middleware/rateLimit');
 const { hashDoc, docHashLookupCandidates, normalizeDocNumber, validateDocNumber } = require('../../lib/docHash');
 const { validateUpload } = require('../../lib/fileType');
@@ -14,6 +15,7 @@ const { redisFailFast, withTimeout } = require('../../lib/redis');
 const axios = require('axios');
 const multer = require('multer');
 const FormData = require('form-data');
+const log = require('../../lib/logger');
 const upload = multer({ limits: { fileSize: 10 * 1024 * 1024 } }); // in-memory upload, 10MB max (README §6)
 
 // ---------- Cashfree config ----------
@@ -255,7 +257,7 @@ router.get('/me', authRequired, async (req, res) => {
 
     res.json(user);
   } catch (err) {
-    console.error('Error fetching current user:', err);
+    log.error({ mod: 'user' }, 'Error fetching current user:', err);
     res.status(500).json({ error: 'Server error' });
   }
 });
@@ -345,7 +347,13 @@ router.patch('/me', authRequired, async (req, res) => {
 
     res.json(updated);
   } catch (err) {
-    console.error('Error updating user:', err);
+    // Two concurrent PATCHes can both pass the uniqueness pre-check; the
+    // loser hits the @unique index (P2002). That is a 409 conflict, never a
+    // 500 (Phase 2 finding DB-07).
+    if (isUniqueViolation(err)) {
+      return res.status(409).json({ error: 'Username already taken' });
+    }
+    log.error({ mod: 'user', reqId: req.id }, 'Error updating user:', err);
     res.status(500).json({ error: 'Server error' });
   }
 });
@@ -376,7 +384,7 @@ router.post('/ws-ticket', wsTicketLimiter, authRequired, async (req, res) => {
     );
   } catch (err) {
     // Fail CLOSED — without Redis the WS server cannot verify tickets anyway.
-    console.error('ws-ticket issue failed:', err && err.name, err && err.code);
+    log.error({ mod: 'user' }, 'ws-ticket issue failed:', err && err.name, err && err.code);
     return res.status(503).json({ error: 'Service temporarily unavailable' });
   }
   // The ticket value itself is never written to any log.
@@ -480,7 +488,7 @@ router.post(
     }
 
     if (!CF_CLIENT_ID || !CF_CLIENT_SECRET) {
-      console.error('Cashfree config missing');
+      log.error({ mod: 'user' }, 'Cashfree config missing');
       return res.status(500).json({ error: 'KYC provider not configured' });
     }
 
@@ -766,7 +774,7 @@ router.post(
       // OCR'd Aadhaar/PAN fields), never headers (x-client-id/secret), never
       // raw error objects. Timeouts get a distinct `kind` in the log (2C).
       // The client response stays generic below.
-      console.error('[kyc] provider request failed', describeProviderError(err, {
+      log.error({ mod: 'user' }, '[kyc] provider request failed', describeProviderError(err, {
         verificationId,
         timeoutMs: CF_TIMEOUT_MS,
       }));
@@ -806,7 +814,7 @@ router.get('/kyc', authRequired, async (req, res) => {
       createdAt: kyc.createdAt
     });
   } catch (err) {
-    console.error('Error fetching KYC:', err);
+    log.error({ mod: 'user' }, 'Error fetching KYC:', err);
     res.status(500).json({ error: 'Server error' });
   }
 });
@@ -826,26 +834,36 @@ router.post('/keys', authRequired, async (req, res) => {
   }
 
   try {
-    if (deviceId) {
-      await prisma.userKey.updateMany({
-        where: { userId, deviceId },
-        data: { isActive: false }
-      });
-    }
+    // Deactivating the previous key and inserting the new one is ONE
+    // atomic unit (DB-01): a failure between them used to leave both keys
+    // active (or none), and a retry could produce duplicate active rows.
+    const ops = [
+      ...(deviceId
+        ? [prisma.userKey.updateMany({
+            where: { userId, deviceId },
+            data: { isActive: false }
+          })]
+        : []),
+      prisma.userKey.create({
+        data: {
+          userId,
+          publicKey,
+          algorithm,
+          deviceId: deviceId || null,
+          isActive: true
+        }
+      })
+    ];
 
-    const key = await prisma.userKey.create({
-      data: {
-        userId,
-        publicKey,
-        algorithm,
-        deviceId: deviceId || null,
-        isActive: true
-      }
-    });
+    // $transaction returns one result PER op, in order — the create is
+    // always the LAST op, so take the last result (not the first: with a
+    // deviceId the first op is the deactivation).
+    const results = await prisma.$transaction(ops);
+    const key = results[results.length - 1];
 
     res.json(key);
   } catch (err) {
-    console.error('Error saving public key:', err);
+    log.error({ mod: 'user', reqId: req.id }, 'Error saving public key:', err);
     res.status(500).json({ error: 'Server error' });
   }
 });
@@ -862,7 +880,7 @@ router.get('/keys/me', authRequired, async (req, res) => {
 
     res.json(keys);
   } catch (err) {
-    console.error('Error fetching my keys:', err);
+    log.error({ mod: 'user' }, 'Error fetching my keys:', err);
     res.status(500).json({ error: 'Server error' });
   }
 });
@@ -894,7 +912,7 @@ router.get('/keys/:userId', optionalAuth, async (req, res) => {
 
     res.json(keys);
   } catch (err) {
-    console.error('Error fetching user keys:', err);
+    log.error({ mod: 'user' }, 'Error fetching user keys:', err);
     res.status(500).json({ error: 'Server error' });
   }
 });
@@ -929,7 +947,7 @@ router.post('/block/:userId', authRequired, async (req, res) => {
 
     res.json(block);
   } catch (err) {
-    console.error('Error blocking user:', err);
+    log.error({ mod: 'user' }, 'Error blocking user:', err);
     res.status(500).json({ error: 'Server error' });
   }
 });
@@ -946,7 +964,7 @@ router.delete('/block/:userId', authRequired, async (req, res) => {
 
     res.json({ success: true });
   } catch (err) {
-    console.error('Error unblocking user:', err);
+    log.error({ mod: 'user' }, 'Error unblocking user:', err);
     res.status(500).json({ error: 'Server error' });
   }
 });
@@ -967,7 +985,7 @@ router.get('/blocked', authRequired, async (req, res) => {
 
     res.json(blocks.map(b => b.blocked));
   } catch (err) {
-    console.error('Error listing blocked users:', err);
+    log.error({ mod: 'user' }, 'Error listing blocked users:', err);
     res.status(500).json({ error: 'Server error' });
   }
 });
@@ -998,7 +1016,7 @@ router.post('/consent', authRequired, async (req, res) => {
 
     res.json(consent);
   } catch (err) {
-    console.error('Error saving consent:', err);
+    log.error({ mod: 'user' }, 'Error saving consent:', err);
     res.status(500).json({ error: 'Server error' });
   }
 });
@@ -1015,7 +1033,7 @@ router.get('/consent', authRequired, async (req, res) => {
 
     res.json(consents);
   } catch (err) {
-    console.error('Error fetching consents:', err);
+    log.error({ mod: 'user' }, 'Error fetching consents:', err);
     res.status(500).json({ error: 'Server error' });
   }
 });
@@ -1037,7 +1055,7 @@ router.post('/me/disable', authRequired, async (req, res) => {
 
     res.json({ success: true, user });
   } catch (err) {
-    console.error('Error disabling account:', err);
+    log.error({ mod: 'user' }, 'Error disabling account:', err);
     res.status(500).json({ error: 'Server error' });
   }
 });
@@ -1062,7 +1080,7 @@ router.post('/me/delete-request', authRequired, async (req, res) => {
 
     res.json({ success: true, user });
   } catch (err) {
-    console.error('Error requesting delete:', err);
+    log.error({ mod: 'user' }, 'Error requesting delete:', err);
     res.status(500).json({ error: 'Server error' });
   }
 });
@@ -1107,7 +1125,7 @@ router.get('/:id', optionalAuth, async (req, res) => {
 
     res.json(user);
   } catch (err) {
-    console.error('Error fetching user:', err);
+    log.error({ mod: 'user' }, 'Error fetching user:', err);
     res.status(500).json({ error: 'Server error' });
   }
 });
