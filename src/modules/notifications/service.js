@@ -3,6 +3,23 @@ const prisma = require('../../config/prisma');
 const { redis, publishUserEvent } = require('../../lib/redis');
 const { publishUserPush } = require('../../lib/mqtt');
 const log = require('../../lib/logger');
+const metrics = require('../../lib/metrics');
+
+// OBS-02 (Phase 2 M3): `notify_failures_total{stage}` — every stage of the
+// fan-out reports its own failures so a delivery gap is a rate on a
+// dashboard, not a silent drop. The series are PRE-REGISTERED at 0 at load
+// time: an alert must not depend on having observed a first failure, and a
+// scrape right after boot must show the stage exists. Stage values are
+// bounded to this set (C-19).
+const NOTIFY_STAGES = ['create', 'publish', 'registry', 'mqtt'];
+
+function countNotifyFailure(stage) {
+  metrics.inc('notify_failures_total', { stage: metrics.bounded(stage, NOTIFY_STAGES) }, 1);
+}
+
+for (const stage of NOTIFY_STAGES) {
+  metrics.inc('notify_failures_total', { stage }, 0); // pre-register at 0
+}
 
 /**
  * createAndPushNotifications(opts)
@@ -86,6 +103,7 @@ async function createAndPushNotifications(opts = {}) {
       });
       return row;
     } catch (e) {
+      countNotifyFailure('create');
       log.error({ mod: 'notify' }, 'prisma.notification.create error for user', uId, e);
       return null;
     }
@@ -151,6 +169,7 @@ async function createAndPushNotifications(opts = {}) {
     try {
       await publishUserEvent(uId, payload);
     } catch (e) {
+      countNotifyFailure('publish');
       log.warn({ mod: 'notify' }, 'publish error for user', uId, e && e.message);
     }
 
@@ -159,6 +178,7 @@ async function createAndPushNotifications(opts = {}) {
     try {
       sockets = await redis.smembers(`user:sockets:${uId}`);
     } catch (e) {
+      countNotifyFailure('registry');
       log.warn({ mod: 'notify' }, 'smembers error', e && e.message);
     }
 
@@ -178,6 +198,7 @@ async function createAndPushNotifications(opts = {}) {
       try {
         publishUserPush(uId, pushPayload, { qos: 1 });
       } catch (e) {
+        countNotifyFailure('mqtt');
         log.error({ mod: 'notify' }, 'mqtt publish error', e);
       }
     }
@@ -209,6 +230,7 @@ async function pushExistingNotificationRow(notificationRow) {
   try {
     await publishUserEvent(uId, payload);
   } catch (e) {
+    countNotifyFailure('publish');
     log.warn({ mod: 'notify' }, 'publish existing error', e && e.message);
   }
 
@@ -217,6 +239,7 @@ async function pushExistingNotificationRow(notificationRow) {
     try {
       publishUserPush(uId, payload, { qos: 1 });
     } catch (e) {
+      countNotifyFailure('mqtt');
       log.error({ mod: 'notify' }, 'mqtt publishExisting error', e);
     }
   }

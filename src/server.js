@@ -11,6 +11,7 @@ validateConfig(); // fail fast on missing/weak secrets before anything binds
 const log = require('./lib/logger');
 const metrics = require('./lib/metrics');
 const { ping: redisPing, quit: quitRedis } = require('./lib/redis');
+const { isConnected: mqttConnected } = require('./lib/mqtt');
 const prisma = require('./config/prisma');
 const { sensitiveLimiter, authLimiter, otpRequestLimiter, moderationLimiter, supportLimiter, deviceLimiter, whatsappLimiter, usersLimiter } = require('./middleware/rateLimit');
 const requestContext = require('./middleware/requestContext');
@@ -94,7 +95,14 @@ app.get('/readyz', async (req, res) => {
 
   checks.redis = (await redisPing(1500)) ? 'ok' : 'error';
 
-  const ready = Object.values(checks).every((v) => v === 'ok');
+  // RES-04 (Phase 2 M3): MQTT is the push FALLBACK, not a hard dependency.
+  // A broker outage must not take the API out of rotation (that would turn a
+  // degraded notification path into a full outage), so it is reported as
+  // `degraded` and deliberately does not gate readiness — `ready` still means
+  // "database and Redis are reachable", exactly as before.
+  checks.mqtt = mqttConnected() ? 'ok' : 'degraded';
+
+  const ready = checks.database === 'ok' && checks.redis === 'ok';
   res.status(ready ? 200 : 503).json({ status: ready ? 'ready' : 'unavailable', checks });
 });
 

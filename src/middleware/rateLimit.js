@@ -2,10 +2,82 @@
 const { rateLimit, ipKeyGenerator } = require('express-rate-limit');
 const { redisFailFast, withTimeout } = require('../lib/redis');
 const log = require('../lib/logger');
+const metrics = require('../lib/metrics');
 
 // Upper bound on a single rate-limit round trip before we give up and fail
 // closed (see RedisRateStore.increment).
 const STORE_TIMEOUT_MS = 1000;
+
+// ---------------------------------------------------------------------------
+// OBS-02 (Phase 2 M3): `rate_limit_decisions_total{limiter,verdict}`.
+//
+//   allowed     — the request fit inside its budget and was handed to the route
+//   throttled   — over budget; the limiter answered 429
+//   fail_closed — the Redis store could not count, so the client was assumed
+//                 over budget. That path still flows through the throttled
+//                 handler (429), so `fail_closed` is a SUBSET of `throttled` —
+//                 documented deliberately: it is the alarm that says "the
+//                 limiter is refusing everything", not a third exclusive bucket.
+//
+// `limiter` is the store name (bounded to the 17 known limiters) and
+// `verdict` to the three values above — C-19: no caller-supplied label can
+// ever create an unbounded number of series.
+// ---------------------------------------------------------------------------
+const LIMITER_NAMES = [
+  'sensitive', 'auth', 'otp-request', 'ws-ticket', 'moderation', 'support',
+  'devices', 'whatsapp', 'users', 'report', 'vote-write', 'comment-write',
+  'follow-write', 'chat-write', 'post-write', 'govt-write', 'notification-write'
+];
+const VERDICTS = ['allowed', 'throttled', 'fail_closed'];
+
+function countDecision(limiter, verdict) {
+  metrics.inc('rate_limit_decisions_total', {
+    limiter: metrics.bounded(limiter, LIMITER_NAMES),
+    verdict: metrics.bounded(verdict, VERDICTS)
+  }, 1);
+}
+
+/**
+ * The limiter's own 429 answer, instrumented. Mirrors express-rate-limit's
+ * default handler byte for byte (same status code, same message object, same
+ * "never write twice" guard) — only the metric is added, so existing 429
+ * contracts and their draft-7 headers are untouched.
+ */
+function throttledHandler(limiter) {
+  return async (req, res, next, options) => {
+    countDecision(limiter, 'throttled');
+    res.status(options.statusCode);
+    if (!res.writableEnded) res.send(options.message);
+    void next;
+  };
+}
+
+/**
+ * Wrap a limiter so every pass-through is counted as `allowed`.
+ *
+ * The count happens in the `next` callback rather than before the call:
+ * express-rate-limit only calls `next()` when the request fit the budget, so
+ * a throttled request is never double-reported as allowed.
+ *
+ * express-rate-limit attaches `resetKey`/`getKey` (bound store methods) as
+ * OWN properties of the middleware — tests and admin tooling call them. They
+ * are copied across; `name`, `length` (Express uses arity to spot error
+ * handlers) and `prototype` are deliberately NOT.
+ */
+function instrument(middleware, limiter) {
+  const wrapped = function rateLimited(req, res, next) {
+    return middleware(req, res, function countedNext(err) {
+      if (err) return next(err);
+      countDecision(limiter, 'allowed');
+      return next();
+    });
+  };
+  for (const prop of Object.getOwnPropertyNames(middleware)) {
+    if (prop === 'name' || prop === 'length' || prop === 'prototype') continue;
+    wrapped[prop] = middleware[prop];
+  }
+  return wrapped;
+}
 
 /**
  * Rate limiting is shared through Redis ONLY in production: multiple API
@@ -95,6 +167,7 @@ class RedisRateStore {
       // FAIL CLOSED: cannot count => assume the budget is exhausted.
       // The Redis client already logs connection errors; this covers the
       // slow/stalled case, throttled so a Redis outage cannot flood the log.
+      countDecision(this.name, 'fail_closed');
       this.warnFailClosed(err);
       return {
         totalHits: this.limit + 1,
@@ -151,7 +224,10 @@ function buildLimiters() {
 
   const opts = (name, windowMs, limit) => {
     const s = store(name, windowMs, limit);
-    return s ? { store: s } : {};
+    // The instrumented 429 handler is installed in BOTH modes: a throttled
+    // decision is part of the metrics pack no matter which store counted it.
+    const handler = throttledHandler(name);
+    return s ? { store: s, handler } : { handler };
   };
 
   // Generic limiter for sensitive-but-not-auth endpoints (KYC, uploads, admin...)
@@ -297,24 +373,27 @@ function buildLimiters() {
   const govtWriteLimiter = userWriteLimiter('govt-write', 60 * 1000, 60);
   const notificationWriteLimiter = userWriteLimiter('notification-write', 60 * 1000, 120);
 
+  // Every limiter leaves the factory wrapped by `instrument()` so each
+  // pass-through is counted (OBS-02). The names below are the store names —
+  // they are the `limiter` label of rate_limit_decisions_total.
   return {
-    sensitiveLimiter,
-    authLimiter,
-    otpRequestLimiter,
-    wsTicketLimiter,
-    moderationLimiter,
-    supportLimiter,
-    deviceLimiter,
-    whatsappLimiter,
-    usersLimiter,
-    reportLimiter,
-    voteWriteLimiter,
-    commentWriteLimiter,
-    followWriteLimiter,
-    chatWriteLimiter,
-    postWriteLimiter,
-    govtWriteLimiter,
-    notificationWriteLimiter
+    sensitiveLimiter: instrument(sensitiveLimiter, 'sensitive'),
+    authLimiter: instrument(authLimiter, 'auth'),
+    otpRequestLimiter: instrument(otpRequestLimiter, 'otp-request'),
+    wsTicketLimiter: instrument(wsTicketLimiter, 'ws-ticket'),
+    moderationLimiter: instrument(moderationLimiter, 'moderation'),
+    supportLimiter: instrument(supportLimiter, 'support'),
+    deviceLimiter: instrument(deviceLimiter, 'devices'),
+    whatsappLimiter: instrument(whatsappLimiter, 'whatsapp'),
+    usersLimiter: instrument(usersLimiter, 'users'),
+    reportLimiter: instrument(reportLimiter, 'report'),
+    voteWriteLimiter: instrument(voteWriteLimiter, 'vote-write'),
+    commentWriteLimiter: instrument(commentWriteLimiter, 'comment-write'),
+    followWriteLimiter: instrument(followWriteLimiter, 'follow-write'),
+    chatWriteLimiter: instrument(chatWriteLimiter, 'chat-write'),
+    postWriteLimiter: instrument(postWriteLimiter, 'post-write'),
+    govtWriteLimiter: instrument(govtWriteLimiter, 'govt-write'),
+    notificationWriteLimiter: instrument(notificationWriteLimiter, 'notification-write')
   };
 }
 

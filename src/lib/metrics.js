@@ -74,6 +74,24 @@ function render() {
 
 // --- app-specific helpers -------------------------------------------------
 
+/**
+ * Bounded label values (control C-19): every label that can take a value we
+ * do not control (a new status, an unexpected error code, a future enum
+ * value) must be collapsed into a known set. One time series exists per
+ * DISTINCT label combination, so an unbounded label is a memory leak and a
+ * cardinality bomb for the scraper. Callers pass their documented value set;
+ * anything outside it becomes `fallback` (default 'other').
+ *
+ * @param {any} value raw label value
+ * @param {readonly string[]} allowed documented values for this label
+ * @param {string} [fallback] bucket for anything unexpected
+ * @returns {string} a value guaranteed to be inside `allowed` or `fallback`
+ */
+function bounded(value, allowed, fallback = 'other') {
+  const v = String(value);
+  return allowed.includes(v) ? v : fallback;
+}
+
 function httpRequestMiddleware() {
   return (req, res, next) => {
     const endStart = process.hrtime.bigint();
@@ -92,4 +110,4 @@ function httpRequestMiddleware() {
   };
 }
 
-module.exports = { inc, setGauge, observe, render, httpRequestMiddleware };
+module.exports = { inc, setGauge, observe, render, httpRequestMiddleware, bounded };

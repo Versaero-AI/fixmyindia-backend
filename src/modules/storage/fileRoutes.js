@@ -38,6 +38,7 @@ const fs = require('fs');
 const jwt = require('jsonwebtoken');
 const prisma = require('../../config/prisma');
 const log = require('../../lib/logger');
+const metrics = require('../../lib/metrics');
 const {
   UPLOADS_ROOT,
   PUBLIC_DIR,
@@ -56,9 +57,23 @@ const NOT_FOUND = { error: 'Not found' };
 const UNAUTHORIZED = { error: 'Unauthorized' };
 const BAD_NAME = { error: 'Invalid file name' };
 
+// OBS-02 (Phase 2 M3): `file_access_total{result}` — one sample per request,
+// never two. Denials and errors are recorded at the moment of the decision;
+// a served file is recorded when the response finishes. The flag is what
+// makes a late stream failure count as `error` instead of a second sample,
+// and keeps the label set bounded (C-19).
+const FILE_RESULTS = ['allowed', 'denied', 'error'];
+
+function countFileAccess(res, result) {
+  if (res.__fileAccessCounted) return;
+  res.__fileAccessCounted = true;
+  metrics.inc('file_access_total', { result: metrics.bounded(result, FILE_RESULTS) }, 1);
+}
+
 // Every non-200 answer carries nosniff + no-store: denials (and errors) are
 // never cacheable, so a shared cache can never replay a refused file fetch.
 function deny(res, status, body) {
+  countFileAccess(res, status >= 500 ? 'error' : 'denied');
   res.status(status);
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Cache-Control', 'no-store');
@@ -263,10 +278,14 @@ router.get('/:name', async (req, res) => {
     log.info({ mod: 'files' }, 'file access allowed', { name, visibility, userId });
   }
 
-  // 6) Stream the bytes.
+  // 6) Stream the bytes. The single `allowed` sample is recorded when the
+  //    response actually finishes; a stream failure records `error` first and
+  //    the flag keeps it from being counted twice.
+  res.on('finish', () => countFileAccess(res, 'allowed'));
   const stream = fs.createReadStream(filePath);
   stream.on('error', (err) => {
     log.error({ mod: 'files' }, 'file read failed', err);
+    countFileAccess(res, 'error');
     if (!res.headersSent) {
       deny(res, 404, NOT_FOUND);
     } else {

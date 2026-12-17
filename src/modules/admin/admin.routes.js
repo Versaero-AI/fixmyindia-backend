@@ -5,6 +5,7 @@ const prisma = require('../../config/prisma');
 const { authRequired, requireRole } = require('../../middleware/auth');
 const { parsePagination } = require('../../lib/pagination');
 const { isRecordMissing } = require('../../lib/prismaErrors');
+const { publishUserRevocation } = require('../../lib/redis');
 const log = require('../../lib/logger');
 
 // All routes here are admin-only
@@ -106,6 +107,17 @@ router.post('/users/:id/status', async (req, res) => {
         deletedAt: status === 'deleted' ? new Date() : null
       }
     });
+
+    // RES-01 (Phase 2 M3): tell every WS node to close this account's LIVE
+    // sockets (they only checked status at handshake). A pub/sub failure must
+    // never fail the admin action — HTTP requests re-check status per request
+    // and the next handshake re-checks too, so the worst case is the previous
+    // behaviour, not a broken status change.
+    try {
+      await publishUserRevocation(userId, status);
+    } catch (err) {
+      log.warn({ mod: 'admin', reqId: req.id }, 'revocation publish failed:', err && err.name);
+    }
 
     res.json(user);
   } catch (err) {

@@ -34,9 +34,9 @@ TEST_DATABASE_URL=postgresql://fixmy:fixmy@localhost:5432/fixmyindia_test npm te
 TEST_DATABASE_URL=postgresql://fixmy:fixmy@localhost:5432/fixmyindia_test npm run test:integration
 ```
 
-**Unit tests** (the files in the `test:unit` script: `test/authz.test.js`, `test/config.test.js`, `test/logger.test.js`, `test/metrics.test.js`, `test/otp.test.js`, `test/pagination.test.js`, `test/security.unit.test.js`, `test/m1.observability.unit.test.js`, `test/m1.integrity.unit.test.js`, `test/m2.abuse.unit.test.js`, `test/postman.lint.test.js`) need no database. `test/rateLimit.store.test.js` is not in that list because it needs a reachable **Redis** (it runs in the full suite).
+**Unit tests** (the files in the `test:unit` script: `test/authz.test.js`, `test/config.test.js`, `test/logger.test.js`, `test/metrics.test.js`, `test/otp.test.js`, `test/pagination.test.js`, `test/security.unit.test.js`, `test/m1.observability.unit.test.js`, `test/m1.integrity.unit.test.js`, `test/m2.abuse.unit.test.js`, `test/m3.metrics.unit.test.js`, `test/m3.otp.unit.test.js`, `test/postman.lint.test.js`) need no database. `test/rateLimit.store.test.js` is not in that list because it needs a reachable **Redis** (it runs in the full suite).
 
-**Integration tests** (`test/security.integration.test.js`, `test/fileAccess.integration.test.js`, `test/m1.traceability.integration.test.js`, `test/m2.abuse.integration.test.js`) spawn the real API server and exercise the security fixes over HTTP. They require an **explicitly configured, isolated test database**:
+**Integration tests** (`test/security.integration.test.js`, `test/fileAccess.integration.test.js`, `test/m1.traceability.integration.test.js`, `test/m2.abuse.integration.test.js`, `test/m3.realtime.integration.test.js`, `test/m3.shutdown.integration.test.js`) spawn the real API server and exercise the security fixes over HTTP. They require an **explicitly configured, isolated test database**:
 
 ```bash
 createdb fixmyindia_test
@@ -277,6 +277,9 @@ GET http://localhost:4000/
 }
 ```
 **Notes:** A second request for the **same phone number within 30 seconds** returns **429** with a `Retry-After` header and issues no new code (§6). If the OTP store is unavailable the endpoint fails closed with **503** — it never falls back to process-local storage.  
+
+**Delivery honesty (production):** the WhatsApp send is bounded by `OTP_SEND_TIMEOUT_MS` (default 10 s) so a stalled bridge can never stall the request. When the bridge is **known to be down**, the endpoint refuses **before issuing a code** with **503** `{"error":"OTP delivery failed. Please try again later."}` — identically for every phone number, so the answer never reveals whether an account exists (API-08). If the pre-check passed but the send itself fails or times out, the endpoint also answers **503** instead of claiming success. In development/test the fallback log line (`(FALLBACK) LOGIN OTP for ***NNNN: NNNNNN`, phone always masked) **is** the delivery channel and the endpoint keeps answering **200**.
+
 **Authorization:** None  
 
 #### 7.2.2 Verify OTP  
@@ -1946,12 +1949,28 @@ DATABASE_URL='postgresql://…' npx prisma migrate deploy
 | Endpoint | Semantics | Used by |
 |----------|-----------|---------|
 | `GET /healthz` | **Liveness** — process is up and serving (`{status:'ok', uptime, nodeId}`). No dependencies. | Docker `HEALTHCHECK`, restart decisions |
-| `GET /readyz` | **Readiness** — runs `SELECT 1` against Postgres **and** a bounded Redis ping; returns **200** only when both are `ok`, else **503** with per-check detail (`{"database":"ok","redis":"error"}`) | Load balancer / orchestrator traffic gating |
-| `GET /metrics` | Prometheus metrics (rate-limiter and app counters) | Scraping |
+| `GET /readyz` | **Readiness** — runs `SELECT 1` against Postgres **and** a bounded Redis ping, and reports the MQTT push-fallback state as `checks.mqtt` (`ok` / `degraded`). Returns **200** only when **database** and **redis** are `ok`, else **503** with per-check detail (`{"database":"ok","redis":"error"}`). MQTT is a *fallback*, so a dead broker is reported as `degraded` and deliberately does **not** gate readiness — a degraded notification path must not become a full outage. | Load balancer / orchestrator traffic gating |
+| `GET /metrics` | Prometheus metrics. Served by **both** processes: the API on its own port, and the WebSocket node on its WS port (it owns a small HTTP server that also accepts the WebSocket upgrade; every other path on that port answers **404**). | Scraping |
+
+Metrics relevant to Phase 2 M3 (all label values are bounded at the call site, so no label can grow an unbounded number of series):
+
+| Series | Labels | Meaning |
+|--------|--------|---------|
+| `auth_otp_total` | `kind` (`login`,`enable`), `result` (`issued`,`throttled`,`store_unavailable`,`sent`,`fallback`,`failed`) | OTP issue + delivery outcomes; `failed` is the honest-delivery signal |
+| `auth_login_total` | `result` (`success`,`invalid`,`expired`,`locked`,`blocked`,`store_unavailable`,`error`) | `POST /auth/verify-otp` outcomes |
+| `rate_limit_decisions_total` | `limiter` (the 17 documented names), `verdict` (`allowed`,`throttled`,`fail_closed`) | One sample per decision; `fail_closed` is a subset of `throttled` and is the Redis-outage alarm |
+| `file_access_total` | `result` (`allowed`,`denied`,`error`) | Exactly one sample per `GET /files/<name>` request |
+| `ws_handshake_total` | `outcome` (`accepted`,`refused`,`aborted`), `code` (close code or `none`) | Handshake verdicts, scraped from the WS port |
+| `notify_failures_total` | `stage` (`create`,`publish`,`registry`,`mqtt`) | Fan-out failures, pre-registered at `0` |
+| `redis_up` | `client` (`main`,`sub`,`fail-fast`) | `1` while that client's socket is ready |
+| `mqtt_up` | — | `1` while the push-fallback broker is connected |
+
+Import `docs/dashboards/phase2-observability.json` into Grafana (one panel per series family) and point it at both scrape targets.
 
 - Compose adds healthchecks for `postgres` (`pg_isready`) and `redis` (`redis-cli ping`); `api`/`ws` start only after they are healthy.
 - Wire your LB to remove an instance whose `/readyz` is 503 — in this design a 503 usually means **Redis is down**, and fail-closed behaviour (§9.9) makes the instance deny sensitive traffic until it recovers.
 - The WebSocket server logs `listening on ws://…` at boot; its connection/ticket refusals are logged as structured warnings **without** ever printing ticket or token values.
+- WebSocket shutdown is bounded: `close(1001)` → 2 s drain → `terminate()` stragglers → close the HTTP surface → Redis → Prisma → exit `0`, with an unref'd **10 s backstop** that exits `1`. Exit code `1` therefore means "the drain did not complete", never a normal shutdown.
 
 ### 9.6 MQTT Broker Security  
 

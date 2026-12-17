@@ -281,3 +281,157 @@ floors account for cross-budget spend (the report loop also spends the
 - **BLOCKED-ENV:** VPS verification (systemd units, ports 4100/4101 on
   Roxy, the VPS `.env`, public-port privacy, production category survey)
   cannot be performed from this workspace — recorded, not faked.
+
+## M3 — Observability & Realtime Integrity
+
+**Scope (report §7):** OBS-02, RES-01, RES-02, RES-03, RES-04, R-8,
+PRIV-07.
+**Exit criteria (verbatim):** *metrics dashboards series exist · ban→WS
+close ≤5 s · shutdown ≤10 s · no success on failed OTP delivery · no raw
+phone anywhere in logs · readyz mqtt · full suite green · health +
+API/WS operational · M3 log written.*
+
+### Requirements completed
+
+| Req | What was implemented |
+|---|---|
+| **OBS-02** | Eight new Prometheus series, every label value bounded at the call site by the new `metrics.bounded(value, allowed, fallback='other')` (C-19): `auth_otp_total{kind,result}`, `auth_login_total{result}`, `rate_limit_decisions_total{limiter,verdict}` (one sample per decision — `allowed` on pass-through, `throttled` from the instrumented 429 handler, `fail_closed` from the Redis store's catch; `fail_closed` ⊂ `throttled`), `file_access_total{result}` (exactly one sample per `GET /files/<name>` via a `finish` hook + `res.__fileAccessCounted` guard), `ws_handshake_total{outcome,code}` (a single `refuse(ws, code)` helper counts every refusal; `code='none'` on accept), `notify_failures_total{stage}` (pre-registered at `0` so an alert never waits for the first failure), and the gauges `redis_up{client}` / `mqtt_up`. All counters are in-memory `Map` increments — no I/O, no request-path latency. |
+| **RES-01** | New `publishUserRevocation(userId, status)` in `src/lib/redis.js` publishes a **control event** `__revoke` on channel `user:<id>` — never `XADD` (it is not a user event, so it must not enter the resume stream), never throws. `src/modules/admin/admin.routes.js` publishes it inside the same guarded block as the status write, **before** `res.json`. The WS node intercepts `__revoke` before fan-out and closes that user's sockets with **4005 / `forbidden`**, so a revoked account gets no further event. Scope = admin status route (moderation/user-level status routes are out of M3 scope, documented); the checklist's optional ≤30 s cached fan-out re-check was **not** added — the handshake check plus the immediate control event already cover revocation (documented). |
+| **RES-02** | `ws-server.js` now owns an `http.createServer` + `WebSocket.Server({server})` with **`GET /metrics`** (every other path on the WS port answers 404) and a bounded shutdown: `shuttingDown` guard → `close(1001,'server_shutdown')` → 2 s drain → `terminate()` stragglers → `wss.close` → `httpServer.close` (`closeIdleConnections` + 1 s bound) → `quitRedis` → Prisma → `exit 0`, with an **unref'd 10 s backstop that exits 1**. Measured before the thresholds were chosen: clean ≈30–460 ms, paused-socket stubborn client ≈2.0–2.5 s, dead Redis ≈10.0 s. |
+| **RES-03** | `withTimeout` extracted to `src/lib/withTimeout.js` (40 lines, zero deps; `redis.js` re-exports it). `OTP_SEND_TIMEOUT_MS` default **10 000 ms** (env-overridable) bounds every WhatsApp send. `deliverOtp()` now answers `'sent' | 'log' | 'failed'`. In **production** both auth flows pre-check `whatsappHealthy()` *before* `issueOtp` and refuse with a uniform **503** `{"error":"OTP delivery failed. Please try again later."}` — identically for every number, so no account-state oracle is reopened (API-08 preserved); a send that fails or times out *after* the pre-check also answers 503 instead of claiming success. Dev/test keep the fallback log line (which **is** the delivery channel) and the existing 200. Delivery errors log only `err.code`/`err.name` — never the payload. |
+| **RES-04** | `/readyz` reports `checks.mqtt` (`ok` / `degraded`) while readiness stays `database === 'ok' && checks.redis === 'ok'` — a dead push-fallback broker is reported, never an outage. Compose `api`/`ws` healthchecks are **deferred** (see risks — owner recorded). |
+| **R-8** | Disposition **ignore (no 400)**: the ack handler's `updateMany` is already scoped by `userId`, so a foreign `deviceId` matches zero rows and mutates nothing; adding a 400 would change the wire contract for no safety gain. Proven behaviourally (foreign ack → row untouched, own-device ack → applied) with the reasoning recorded in `ws-server.js`. |
+| **PRIV-07** | `issueToken()` signs `{id, roles}` only — the phone number is no longer in a 30-day credential. Grep-verified nothing read `payload.phone`. Log redaction (M1) + the new log-hygiene tests guarantee no raw phone/OTP in either server's logs. |
+
+### Files changed
+
+- **New:** `src/lib/withTimeout.js`,
+  `docs/dashboards/phase2-observability.json` (Grafana schemaVersion 39,
+  8 panels, uid `fixmyindia-phase2-observability`, one panel per series
+  family), `test/m3.metrics.unit.test.js`,
+  `test/m3.otp.unit.test.js`, `test/m3.realtime.integration.test.js`,
+  `test/m3.shutdown.integration.test.js`.
+- **Modified (source):** `src/lib/metrics.js` (`bounded`),
+  `src/lib/redis.js` (`redis_up`, `publishUserRevocation`, re-export
+  `withTimeout`), `src/lib/mqtt.js` (`mqtt_up`, `notify_failures_total`
+  mqtt stage), `src/middleware/rateLimit.js` (`countDecision`,
+  `throttledHandler`, `instrument`, `fail_closed` counting across all 17
+  limiters), `src/modules/auth/auth.routes.js` (RES-03 delivery honesty +
+  the two auth counters + phone-free token),
+  `src/modules/storage/fileRoutes.js` (`file_access_total`),
+  `src/modules/admin/admin.routes.js` (revocation publish),
+  `src/modules/notifications/service.js` (`countNotifyFailure` for
+  create/publish/registry/mqtt), `src/server.js` (`checks.mqtt` +
+  readiness gate), `ws-server.js` (HTTP `/metrics`, handshake counters +
+  `refuse()`, `__revoke` close, R-8 note, shutdown rewrite).
+- **Modified (docs/meta):** `README.md` (§2.1 test-file lists, §7.2.1
+  "Delivery honesty (production)", §9.5 readyz mqtt row + 8-series metrics
+  table + dashboard import + bounded-shutdown bullet),
+  `package.json` (`test:unit` now includes the two new unit files).
+- **Migrations:** none — no schema change (`prisma validate` +
+  `migrate status` both clean).
+- Diff size at log time: 12 tracked files, +601/−94, plus the 6 new
+  files above.
+
+### Tests added (31)
+
+| File | Count | Covers |
+|---|---|---|
+| `test/m3.metrics.unit.test.js` | 13 | `bounded()` collapse rules (C-19); `allowed`/`throttled` counted **exactly once each** over a real HTTP round trip; `instrument()` preserves `resetKey`/`getKey` and does not fake `length`/`name`; all 17 limiters leave the factory wrapped; a Redis store that cannot count **fails closed** and is counted (unit + production 429 with both verdicts); the dashboard parses and queries **only** series the code emits (name↔source map, unknown-series rejection); every documented label value has a real call site; RES-04 readiness gate (structural); RES-01 publish ordering + `catch` + `__revoke` intercept (structural); RES-02 10 s backstop / 2 s drain / `closeIdleConnections` / 404 metrics surface (structural); PRIV-07 `jwt.sign` payload has no `phone` |
+| `test/m3.otp.unit.test.js` | 9 | production RES-03: never-settling send → **bounded** 503 (`OTP_SEND_TIMEOUT_MS=250`, issue-then-deliver counting), dead bridge refuses **before** issuing with a byte-identical body for known/unknown numbers (API-08), enable flow stays constant-shape, post-pre-check failure → 503 for login and the documented 200+`failed` residual for enable; PRIV-07 decode + verify round trip; all seven `auth_login_total` outcomes incl. the re-thrown 500 counted as `error`; **log hygiene**: no raw phone and no OTP anywhere in the captured log lines |
+| `test/m3.realtime.integration.test.js` | 6 | real API (4370) + real WS (4371) vs the guarded test DB: PRIV-07 login→ticket→`connected` with a phone-free, still-verifying token; readyz `checks.mqtt` reported while db+redis gate readiness; **ban → 4005 in ≤5 s** with no further frame; R-8 foreign `deviceId` mutates nothing **and** the own device still acks (positive control); both ports serve the M3 series with labels inside their documented sets + WS 404 for other paths; no raw phone in either log + masked dev fallback line + exactly 3 `/auth` calls (budget proof) |
+| `test/m3.shutdown.integration.test.js` | 3 | real binary, three scenarios: clean SIGTERM → **exit 0 in ms** (`graceful shutdown complete`, backstop not needed); a client whose socket is paused (close handshake can never complete) → still **exit 0** in ≈2 s with `terminating 1 socket(s) that ignored the close`; dead Redis (`redis://127.0.0.1:6399`) → **exit 1 at ≈10 s** with `forced shutdown after timeout` |
+
+### Test results (actual output)
+
+- `npm run test:unit` → **tests 286, pass 286, fail 0** (M2's 264 + 22
+  new: 13 + 9).
+- Full suite `TEST_DATABASE_URL=postgresql://fixmy:fixmy@localhost:5432/fixmyindia_test npm test`
+  → **exit 0, tests 471, pass 471, fail 0, cancelled 0, skipped 0**
+  (M2's 440 + 31 new; every pre-existing test still green — the M1/M2
+  controls included), ≈133 s.
+- Individual new files: 13/13, 9/9, 6/6, 3/3 (verified by direct runs).
+- `node --check` on every changed/new JS file → OK.
+- `npx prisma validate` → *“The schema at prisma/schema.prisma is valid 🚀”*;
+  `npx prisma migrate status` → *“Database schema is up to date!”* (15/15,
+  no schema touched this milestone).
+- `node scripts/lint-postman.js` → `postman-lint: OK (66 requests,
+  baseUrl variable, all required endpoints present)` (contracts unchanged,
+  run as a regression guard).
+- `npm audit --audit-level=high` → **0 vulnerabilities**; no new
+  dependencies were added.
+- `git diff --check` → clean (exit 0).
+
+### Live behaviour verification (not just tests)
+
+Scripted smoke against the guarded test DB (API :4390, WS :4391), run
+twice, identical results:
+
+```
+healthz      -> {"status":"ok","uptime":1.225342038,"nodeId":818149}
+readyz       -> {"status":"ready","checks":{"database":"ok","redis":"ok","mqtt":"ok"}}
+ws-ticket    -> 200 ticket,expiresIn
+ws frame     -> {"type":"connected","userId":"…","socketId":"…","sessionId":"…","nodeId":"…"}
+api /metrics  rate_limit_decisions_total   : true
+api /metrics  redis_up / mqtt_up          : true / true
+ws  /metrics  ws_handshake_total accepted : true
+ws  other path status                     : 404
+admin status (unprivileged) -> 403
+api SIGTERM  -> {"code":0,"ms":25} | graceful: true
+ws  SIGTERM  -> {"code":0,"ms":16} | graceful: true
+```
+
+(One smoke-script artefact worth recording: the script's own `db()` helper
+blocks for ≈10 s — Prisma child start-up — which is longer than Node's
+5 s HTTP keep-alive, so the *client's* pooled socket was already closed by
+the server on the next request (`UND_ERR_SOCKET`). Retrying on a fresh
+connection succeeded immediately; the server was healthy throughout, as
+the `graceful: true` lines and the rest of the smoke show. This is a
+harness artefact, not a product defect.)
+
+### Exit criteria
+
+| Criterion | Status |
+|---|---|
+| Metrics dashboards series exist | ✅ 8 series emitted + `docs/dashboards/phase2-observability.json` (8 panels) + unit test asserting dashboard↔source parity |
+| Ban → WS close ≤5 s | ✅ integration measured ≈0.54 s (asserted ≤5000 ms), close 4005, no further frame |
+| Shutdown ≤10 s | ✅ clean ≈0.03–0.46 s exit 0; stubborn client ≈2.0–2.5 s exit 0; dead Redis ≈10.0 s exit 1 (backstop) |
+| No success on failed OTP delivery | ✅ production: bounded never-settling send → 503, dead bridge → 503 before issuing, post-check failure → 503 (login); enable keeps the documented constant-shape 200 **with** `result="failed"` counted |
+| No raw phone anywhere in logs | ✅ unit log-hygiene test + integration scan of both servers' full logs (phones used in the run never appear; dev fallback line masked) |
+| readyz mqtt | ✅ `checks.mqtt` reported (`ok`/`degraded`), db+redis still gate readiness |
+| Full suite green | ✅ **471/471**, unit 286/286, `git diff --check` clean |
+| Health + API/WS operational | ✅ smoke above — healthz/readyz/metrics/ticket/WS frame/SIGTERM ×2 |
+| M3 log written | ✅ this section |
+
+### Known risks & blockers (M3)
+
+- **RES-04 compose healthchecks — DEFERRED with owner:** adding
+  `healthcheck:` blocks to `api`/`ws` in `docker-compose.yml` changes
+  deployment config, which is gated on approval in this phase. **Owner:
+  the release/deployment owner for Roxy** (same approver as the
+  deployment-config changes); the requirement is otherwise satisfied
+  (readyz reports mqtt). Not faked, not silently dropped.
+- **RES-03 ↔ API-08 residual (Low):** the enable flow answers the
+  documented constant `200 {success:true}` when the send fails *after* a
+  healthy pre-check, because only disabled numbers ever reach that send —
+  a 503 there would be an account-state oracle. The failure is invisible
+  in the response but **visible on the dashboard**
+  (`auth_otp_total{kind="enable",result="failed"}`). Login is fully honest
+  (503). Documented in README §7.2.1 and asserted by
+  `m3.otp.unit.test.js`.
+- **RES-01 scope:** only the admin status route publishes the revocation
+  event; other status mutation paths (moderation/user self-service) do not
+  change status and are out of M3 scope. The optional ≤30 s cached
+  fan-out re-check was skipped (documented) — handshake check + immediate
+  control event cover the requirement, and the ≤5 s test proves it.
+- **R-3 (MQTT queue-depth gauge) → M6**, per milestone ordering — not
+  added here.
+- **R-8 disposition is "ignore":** correctness rests on the `updateMany`
+  `userId` scope staying intact. If a future change lifts that scope, the
+  `m3.realtime` R-8 test will fail — that is the regression guard.
+- **Grafana import / VPS verification — BLOCKED-ENV:** importing
+  `docs/dashboards/phase2-observability.json` into Grafana, systemd unit
+  behaviour, ports 4100/4101 on Roxy, the VPS `.env`, and public-port
+  privacy cannot be verified from this workspace — recorded, not faked.
+  The dashboard file itself is validated by the unit test (parses, every
+  queried series is emitted by the code).

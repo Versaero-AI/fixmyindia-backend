@@ -134,11 +134,11 @@ Legend for **Migration dep.**: DB-M1..DB-M5 from §1, or "none".
 | **API-01** vote on missing post → 500 | `vote.routes.js:18` upsert FK violation P2003 → 500 | post existence check before upsert → 404 (mirrors `comment.routes.js:22-29`) | `src/modules/votes/vote.routes.js` | none | NEW integration: random uuid → 404; valid post → score response unchanged | 404 for unknown post; upsert idempotency (C-14) intact |
 | **API-05** P2025 → 500 | admin role/status/jurisdiction (`admin.routes.js:72-81,95-108,156-166`), support assign/status/internal-note (`support.routes.js:257,296,333`) | catch `P2025` (and `P2003` for FK-create) → 404, mirroring `moderation.routes.js:172-176` | `admin.routes.js`, `support.routes.js` | none | NEW integration: random-uuid requests → 404 for each of the 6 endpoints | documented status codes under missing-id; valid flows unchanged |
 
-**M1 exit-criteria checklist:** [ ] all seven reqs above implemented · [ ] one access log + reqId per request
-[ ] documented status codes under simulated failure · [ ] 300+ tests green (`npm test`) ·
-[ ] `npx prisma validate` + `npx prisma migrate status` clean (no new migrations in M1) · [ ] `git diff --check` ·
-[ ] `/healthz` + `/readyz` OK on a local run · [ ] API + WS processes start and serve ·
-[ ] M1 log written (see §6).
+**M1 exit-criteria checklist:** [x] all seven reqs above implemented · [x] one access log + reqId per request
+[x] documented status codes under simulated failure · [x] 300+ tests green (`npm test`) ·
+[x] `npx prisma validate` + `npx prisma migrate status` clean (no new migrations in M1) · [x] `git diff --check` ·
+[x] `/healthz` + `/readyz` OK on a local run · [x] API + WS processes start and serve ·
+[x] M1 log written (see §6).
 
 ### M2 — Abuse Surface
 
@@ -154,9 +154,9 @@ Legend for **Migration dep.**: DB-M1..DB-M5 from §1, or "none".
 | **DB-04** report unique | no unique (`schema.prisma:173-187`) | `@@unique([reporterId, targetType, targetId])` + P2002→idempotent response; dedupe existing rows first | `prisma/schema.prisma`, `moderation.routes.js` | **DB-M1** | NEW: double report → one row; distinct users OK | migration validated + applied to dev DB; tests green |
 | **API-10** Postman drift | "Whatsapp Status" has no URL; missing devices/ws-ticket/jurisdiction/health endpoints; mixed bases | fix URL, add missing requests, `{{baseUrl}}` variable; CI-able lint script | `postman/collections/*.json`, new `scripts/lint-postman.js` | none | NEW: lint script exit 0 in test/CI | Postman lint green (M2 exit line) |
 
-**M2 exit checklist:** [ ] write budgets everywhere · [ ] report validate+dedupe · [ ] device ownership tests ·
-[ ] Postman lint green · [ ] DB-M1 applied to dev DB only · [ ] full suite green · [ ] `git diff --check` ·
-[ ] health/readiness + API/WS operational · [ ] M2 log written.
+**M2 exit checklist:** [x] write budgets everywhere · [x] report validate+dedupe · [x] device ownership tests ·
+[x] Postman lint green · [x] DB-M1 applied to dev DB only · [x] full suite green · [x] `git diff --check` ·
+[x] health/readiness + API/WS operational · [x] M2 log written.
 
 ### M3 — Observability & Realtime Integrity
 
@@ -170,9 +170,14 @@ Legend for **Migration dep.**: DB-M1..DB-M5 from §1, or "none".
 | **R-8** ack deviceId scope | `ws-server.js:398-407` deviceId unvalidated | test first; then 400 or ignore (choose based on test) | `ws-server.js` | none | NEW ack-scope test | disposition recorded |
 | **PRIV-07** log/token PII | phone in prod log (:19, fixed M1), phone in JWT payload (`auth.routes.js:44`) | drop `phone` from JWT payload (grep-verified: nothing reads it), logger redaction (M1) | `auth.routes.js` | none | NEW: token payload has no `phone`; login flows unchanged | no raw phone in logs (exit line) + token payload minimal |
 
-**M3 exit checklist:** [ ] metrics dashboards series exist · [ ] ban→WS close ≤5 s · [ ] shutdown ≤10 s ·
-[ ] no success on failed OTP delivery · [ ] no raw phone anywhere in logs · [ ] readyz mqtt ·
-[ ] full suite green · [ ] health + API/WS operational · [ ] M3 log written.
+**M3 exit checklist:** [x] metrics dashboards series exist · [x] ban→WS close ≤5 s · [x] shutdown ≤10 s ·
+[x] no success on failed OTP delivery · [x] no raw phone anywhere in logs · [x] readyz mqtt ·
+[x] full suite green · [x] health + API/WS operational · [x] M3 log written.
+
+*(Dashboard = `docs/dashboards/phase2-observability.json` — validated by
+`m3.metrics.unit.test.js`; importing it into the live Grafana is
+BLOCKED-ENV, recorded in the M3 log. RES-04 compose healthchecks:
+deferred with owner — release/deployment owner for Roxy.)*
 
 ### M4 — Scale
 
