@@ -173,6 +173,10 @@ jobs:
           docker run --detach --name smoke-api \
             --add-host host.docker.internal:host-gateway \
             --publish 4599:4599 \
+            --health-interval=3s \
+            --health-timeout=3s \
+            --health-start-period=10s \
+            --health-retries=5 \
             --env NODE_ENV=production \
             --env PORT=4599 \
             --env JWT_SECRET="$SMOKE_JWT_SECRET" \
@@ -210,6 +214,56 @@ jobs:
             docker logs smoke-api
             exit 1
           fi
+
+          # ---- 1b) The image's own HEALTHCHECK must reach healthy ----
+          # `--health-*` above overrides only the TIMING; the probe COMMAND
+          # still comes from the Dockerfile, so this proves the built image
+          # really liveness-checks the API's GET /healthz (finding 1). A
+          # container with no healthcheck at all reports `none` and fails here.
+          api_health=""
+          for i in $(seq 1 20); do
+            status=$(docker inspect -f '{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}' smoke-api)
+            if [ "$status" = "healthy" ]; then api_health=1; break; fi
+            if [ "$status" = "unhealthy" ]; then
+              echo "::error::API image healthcheck reported unhealthy"
+              docker inspect smoke-api
+              docker logs smoke-api
+              exit 1
+            fi
+            sleep 2
+          done
+          if [ -z "$api_health" ]; then
+            echo "::error::API image healthcheck never reached healthy (last status: $status)"
+            docker inspect smoke-api
+            docker logs smoke-api
+            exit 1
+          fi
+          echo "api image healthcheck: healthy"
+
+          # ---- 1c) Prometheus exposition + cardinality, live ----
+          # finding 3: # HELP and # TYPE appear exactly once per family.
+          metrics=$(curl -fsS http://127.0.0.1:4599/metrics)
+          dup_type=$(printf '%s\n' "$metrics" | awk '/^# TYPE /{print $3}' | sort | uniq -d)
+          dup_help=$(printf '%s\n' "$metrics" | awk '/^# HELP /{print $3}' | sort | uniq -d)
+          if [ -n "$dup_type" ] || [ -n "$dup_help" ]; then
+            echo "::error::duplicate exposition metadata (TYPE: $dup_type / HELP: $dup_help)"
+            exit 1
+          fi
+          printf '%s\n' "$metrics" | grep -q '^# TYPE http_requests_total counter'
+          printf '%s\n' "$metrics" | grep -q '^# HELP http_requests_total '
+          # finding 2: an unmatched request path must never become a label.
+          curl -sS -o /dev/null "http://127.0.0.1:4599/ci-cardinality-probe-$RANDOM" || true
+          metrics=$(curl -fsS http://127.0.0.1:4599/metrics)
+          if printf '%s\n' "$metrics" | grep -q 'path="/ci-cardinality-probe'; then
+            echo "::error::an unmatched request path became a metric label value"
+            exit 1
+          fi
+          if ! printf '%s\n' "$metrics" | grep -q 'path="unmatched"'; then
+            echo "::error::unmatched traffic is not collapsed into path=\"unmatched\""
+            exit 1
+          fi
+          echo "exposition: one HELP/TYPE per family; unknown paths stay in unmatched."
+
           docker rm --force smoke-api > /dev/null
 
           # ---- 2) Missing production secret fails fast (exit 1 + FATAL) ----
@@ -258,6 +312,12 @@ jobs:
           # ---- 4) The WebSocket entrypoint boots under production config ----
           docker run --detach --name smoke-ws \
             --add-host host.docker.internal:host-gateway \
+            --health-interval=3s \
+            --health-timeout=3s \
+            --health-start-period=10s \
+            --health-retries=5 \
+            --env HEALTHCHECK_PATH=/metrics \
+            --env HEALTHCHECK_PORT=4601 \
             --env NODE_ENV=production \
             --env WS_PORT=4601 \
             --env JWT_SECRET="$SMOKE_JWT_SECRET" \
@@ -285,6 +345,39 @@ jobs:
             docker logs smoke-ws
             exit 1
           fi
+
+          # ---- 4b) The ws container's own healthcheck must reach healthy ----
+          # This is the finding-1 regression guard: the container runs the
+          # ws-server entrypoint, so the probe must be the Dockerfile's
+          # overridable healthcheck pointed at /metrics — a container whose
+          # probe still targeted :4000/healthz would stay `unhealthy` forever
+          # and fail here.
+          ws_health=""
+          for i in $(seq 1 20); do
+            status=$(docker inspect -f '{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}' smoke-ws)
+            if [ "$status" = "healthy" ]; then ws_health=1; break; fi
+            if [ "$status" = "unhealthy" ]; then
+              echo "::error::ws image healthcheck reported unhealthy (wrong port or wrong path?)"
+              docker inspect smoke-ws
+              docker logs smoke-ws
+              exit 1
+            fi
+            sleep 2
+          done
+          if [ -z "$ws_health" ]; then
+            echo "::error::ws image healthcheck never reached healthy (last status: $status)"
+            docker inspect smoke-ws
+            docker logs smoke-ws
+            exit 1
+          fi
+          echo "ws image healthcheck: healthy"
+
+          # …and /healthz really is a 404 on the ws port: it must never be
+          # readable as success, and /metrics (the probe target) must be 200.
+          docker exec smoke-ws node -e "fetch('http://127.0.0.1:4601/healthz').then(r=>process.exit(r.status===404?0:1)).catch(()=>process.exit(1))"
+          docker exec smoke-ws node -e "fetch('http://127.0.0.1:4601/metrics').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
+          echo "ws-server: /healthz -> 404, /metrics -> 2xx (probe target verified)."
+
           docker rm --force smoke-ws > /dev/null
           echo "Production smoke tests passed."
 
@@ -313,3 +406,35 @@ jobs:
           export CORS_ORIGINS=https://ci.example.com
           docker compose --env-file /dev/null -f docker-compose.yml config > /dev/null
           echo "compose renders with the full variable set."
+
+          # ---- …and the rendered config carries SERVICE-SPECIFIC healthchecks ----
+          # Structural only (no container is started here): the live behaviour
+          # of these exact commands is covered by
+          # test/compose.healthcheck.unit.test.js, which executes them.
+          docker compose --env-file /dev/null -f docker-compose.yml config --format json > /tmp/compose.rendered.json
+          node -e '
+            const fs = require("fs");
+            const c = JSON.parse(fs.readFileSync("/tmp/compose.rendered.json", "utf8"));
+            const want = { api: "/healthz", ws: "/metrics", postgres: "pg_isready", redis: "redis-cli", mosquitto: "mosquitto_pub" };
+            for (const [svc, needle] of Object.entries(want)) {
+              const h = c.services[svc] && c.services[svc].healthcheck;
+              if (!h || !h.test) { console.error("missing healthcheck: " + svc); process.exit(1); }
+              const cmd = JSON.stringify(h.test);
+              if (!cmd.includes(needle)) { console.error(svc + " healthcheck does not probe " + needle + ": " + cmd); process.exit(1); }
+            }
+            const apiCmd = JSON.stringify(c.services.api.healthcheck.test);
+            const wsCmd = JSON.stringify(c.services.ws.healthcheck.test);
+            if (!apiCmd.includes("/healthz") || apiCmd.includes("/metrics")) { console.error("api probe must target /healthz only: " + apiCmd); process.exit(1); }
+            if (!wsCmd.includes("/metrics") || wsCmd.includes("/healthz")) { console.error("ws probe must target /metrics only — ws-server has no /healthz: " + wsCmd); process.exit(1); }
+            if (apiCmd === wsCmd) { console.error("api and ws must not share one probe"); process.exit(1); }
+            for (const svc of ["api", "ws"]) {
+              const dep = c.services[svc].depends_on || {};
+              if (!dep.mosquitto || dep.mosquitto.condition !== "service_started") { console.error(svc + " must not gate on a healthy broker"); process.exit(1); }
+              if (!dep.postgres || dep.postgres.condition !== "service_healthy") { console.error(svc + " must wait for postgres"); process.exit(1); }
+              if (!dep.redis || dep.redis.condition !== "service_healthy") { console.error(svc + " must wait for redis"); process.exit(1); }
+            }
+            for (const svc of ["postgres", "redis", "mosquitto"]) {
+              if (c.services[svc].ports && c.services[svc].ports.length) { console.error(svc + " must not publish a host port"); process.exit(1); }
+            }
+            console.log("compose healthchecks are service-specific; MQTT stays optional; no internal ports published.");
+          '

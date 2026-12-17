@@ -51,6 +51,16 @@ services:
       - ./deploy/mosquitto.dev.conf:/mosquitto/config/mosquitto.conf:ro
     ports:
       - "1883:1883" # anonymous broker for local development only
+    # Liveness: a QoS-1 publish through the local listener (anonymous access
+    # is allowed in this dev config, so no credentials are needed here).
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - mosquitto_pub -h 127.0.0.1 -p 1883 -t healthcheck/liveness -n -q 1 > /dev/null 2>&1
+      interval: 30s
+      timeout: 10s
+      start_period: 15s
+      retries: 3
 
   api:
     build: .
@@ -78,6 +88,18 @@ services:
     volumes:
       - uploads:/app/uploads
       - wa-auth:/app/wa-auth
+    # Same service-specific liveness as the production file: the API's real
+    # `GET /healthz`. See docker-compose.yml for the full rationale.
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - "fetch('http://127.0.0.1:'+(process.env.PORT||4000)+'/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
+      interval: 30s
+      timeout: 5s
+      start_period: 30s
+      retries: 3
 
   ws:
     build: .
@@ -99,6 +121,18 @@ services:
       LOG_LEVEL: ${LOG_LEVEL:-debug}
     ports:
       - "4001:4001"
+    # ws-server has no /healthz (404) — probe its own GET /metrics on WS_PORT,
+    # exactly like the production file.
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - "fetch('http://127.0.0.1:'+(process.env.WS_PORT||4001)+'/metrics').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
+      interval: 30s
+      timeout: 5s
+      start_period: 30s
+      retries: 3
 
 volumes:
   pgdata:

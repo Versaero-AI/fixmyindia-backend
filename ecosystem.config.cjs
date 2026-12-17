@@ -32,8 +32,13 @@ module.exports = {
       restart_delay: 2000,
       max_memory_restart: '256M',
       time: true,
-      env: { WS_PORT: 4001 },
-      env_production: { WS_PORT: 4001 },
+      // Both environments must be explicit for BOTH apps: PM2 merges `env`
+      // and only overlays `env_production` when `--env production` is given,
+      // and it never sets NODE_ENV itself. Without `NODE_ENV: 'production'`
+      // here the ws node would start through the documented production
+      // command while still running in development mode.
+      env: { NODE_ENV: 'development', WS_PORT: 4001 },
+      env_production: { NODE_ENV: 'production', WS_PORT: 4001 },
       kill_timeout: 11000
     }
   ]

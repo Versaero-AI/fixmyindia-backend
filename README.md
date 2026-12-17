@@ -1875,7 +1875,8 @@ docker build -t fixmyindia-backend:latest .
 ```
 
 - **Multi-stage build:** the `deps` stage runs `npm ci --omit=dev` straight from `package-lock.json`, the `prisma` stage runs `prisma generate` **at build time** (no database needed — the generated client is copied into the final image), and the `runner` stage contains only production dependencies plus `src/`, `ws-server.js`, `prisma/` and `prisma.config.ts`.
-- The final image runs as a **non-root** `app` user, declares `NODE_ENV=production`, exposes `4000` (API) and `4001` (WebSocket), and ships a `HEALTHCHECK` against `GET /healthz`.
+- The final image runs as a **non-root** `app` user, declares `NODE_ENV=production`, exposes `4000` (API) and `4001` (WebSocket), and ships a `HEALTHCHECK` that probes **the API's liveness endpoint**, `GET /healthz` on `$PORT` (default `4000`), by default — a 404/500 or a refused connection fails the probe, it is never treated as healthy.
+- That default matches the image's `CMD ["node","src/server.js"]`. The **WebSocket entrypoint has no `/healthz`** (it answers 404 on every path except `GET /metrics`), so a container running `node ws-server.js` selects its own probe with `HEALTHCHECK_PATH` / `HEALTHCHECK_PORT`. `docker-compose.yml` goes further and declares an explicit, **service-specific `healthcheck:` for `api`, `ws`, `postgres`, `redis` and `mosquitto`**, which overrides the image default entirely (§9.5).
 - `.dockerignore` keeps `.env`, secrets, `uploads/`, `node_modules/`, tests and git metadata out of the build context; CI additionally asserts that no `/app/.env` exists inside the built image.
 - CI builds this image on every push and runs the production config smoke tests described in §9.5 — a change that breaks production boot fails the pipeline before it can reach a server.
 
@@ -1901,9 +1902,23 @@ docker compose up -d --build
 # 5. Verify:
 docker compose ps                 # all services healthy / running
 curl -fsS http://localhost:4000/readyz   # {"status":"ready",...}
+docker inspect -f '{{.State.Health.Status}}' "$(docker compose ps -q api)"   # healthy
+docker inspect -f '{{.State.Health.Status}}' "$(docker compose ps -q ws)"     # healthy
 ```
 
 **Stack:** `postgres` (16-alpine, `pgdata` volume), `redis` (7-alpine, `redisdata`, `requirepass` + AOF), `mosquitto` (password file, anonymous access refused), `api` (HTTP API), `ws` (WebSocket server, same image, `node ws-server.js`). `api` and `ws` wait for healthy Postgres/Redis before starting.
+
+**Health checks are service-specific** (they override the image's default `HEALTHCHECK`):
+
+| Service | Probe | Why |
+|---------|-------|-----|
+| `api` | `GET http://127.0.0.1:$PORT/healthz` | The API's real liveness endpoint; never touches a dependency |
+| `ws` | `GET http://127.0.0.1:$WS_PORT/metrics` | ws-server has **no** `/healthz` (404) — probing it would report a healthy node as unhealthy forever. `/metrics` is served by the WS process's own HTTP server, so it is a genuine process-health signal and adds **no** new public endpoint |
+| `postgres` | `pg_isready` | readiness of the server itself |
+| `redis` | `redis-cli … ping` | authenticated round trip |
+| `mosquitto` | authenticated `mosquitto_pub` (QoS 1) through the local listener | fails when the broker is down **or** rejects credentials |
+
+`mosquitto` is intentionally **not** a startup condition for `api`/`ws` (`depends_on: service_started`, never `service_healthy`): MQTT is an optional push fallback, so a broker outage must not block startup or take the API out of rotation — `/readyz` reports it as `checks.mqtt: "degraded"` instead (§9.5). There is no dependency cycle: `postgres`/`redis`/`mosquitto` depend on nothing.
 
 **What is deliberately NOT exposed:** Postgres, Redis and MQTT publish **no host ports** — they are reachable only on the compose network. Only `${PORT:-4000}` (API) and `${WS_PORT:-4001}` (WebSocket) are published. Every secret is required via `${VAR:?}`: compose refuses to render with a missing value (CI verifies both the refusal and a clean render), and the application itself `FATAL`s at boot on missing/weak secrets — there is no path that starts with defaults.
 
@@ -1967,7 +1982,9 @@ Metrics relevant to Phase 2 M3 (all label values are bounded at the call site, s
 
 Import `docs/dashboards/phase2-observability.json` into Grafana (one panel per series family) and point it at both scrape targets.
 
-- Compose adds healthchecks for `postgres` (`pg_isready`) and `redis` (`redis-cli ping`); `api`/`ws` start only after they are healthy.
+- **`http_requests_total` / `http_request_duration_seconds` are labelled by the registered route template** — `path="/auth/request-otp"`, `path="/auth/:id"` — never by the URL the client sent. Anything the router did not match (404s, unknown paths, query strings, traversal attempts) collapses into the single `path="unmatched"` series, and `method` / `status` are bounded to known values (`other` otherwise). Endpoint-level observability is preserved; attacker-controlled input can no longer create time series.
+- The exposition itself is validated by `test/metrics.exposition.unit.test.js`: `# HELP` and `# TYPE` exactly once per metric family, all samples after their metadata, and label values/help text escaped per the Prometheus text format (no parser dependency is required — the repository has none, and none was added).
+- Compose declares a **service-specific healthcheck for every service**: `api` → `GET /healthz`, `ws` → `GET /metrics` on its own port (ws-server has no `/healthz` and must never be judged healthy from a 404), `postgres` → `pg_isready`, `redis` → `redis-cli ping`, `mosquitto` → an authenticated QoS-1 publish through the local listener. `api`/`ws` start only after Postgres and Redis are healthy; `mosquitto` deliberately uses `service_started` so a broker outage never blocks them (§9.2).
 - Wire your LB to remove an instance whose `/readyz` is 503 — in this design a 503 usually means **Redis is down**, and fail-closed behaviour (§9.9) makes the instance deny sensitive traffic until it recovers.
 - The WebSocket server logs `listening on ws://…` at boot; its connection/ticket refusals are logged as structured warnings **without** ever printing ticket or token values.
 - WebSocket shutdown is bounded: `close(1001)` → 2 s drain → `terminate()` stragglers → close the HTTP surface → Redis → Prisma → exit `0`, with an unref'd **10 s backstop** that exits `1`. Exit code `1` therefore means "the drain did not complete", never a normal shutdown.
@@ -2156,6 +2173,109 @@ docker compose up -d
 - Rows that already exist are skipped; a legacy file whose bytes still sit in the root is moved into place on re-run.
 
 **Until the backfill runs, legacy files are deliberately not served** (fail-safe 404 — an unclassified file has no proven visibility). This is why step 4 is part of the upgrade, not optional. **Rolling back to the previous image** restores the old `express.static` behaviour — the entire `uploads/` directory becomes world-readable again; prefer rolling forward, and remove any `Upload` rows you no longer want the new code to enforce only if you also accept that exposure.
+
+### 9.13 Running the Processes with PM2 (bare metal, without Docker)
+
+PM2 is the supported process manager for hosts that run the two services
+directly instead of through Docker: it gives a supervised restart policy,
+clustered workers, `pm2 save` / `pm2 startup` across reboots and a single log
+stream. **It is deliberately not a dependency of this repository:**
+
+- the Docker image starts `node src/server.js` / `node ws-server.js` itself
+  (the container's `CMD`, with `restart: unless-stopped` providing the
+  supervision) and must not carry a process manager it never uses — putting
+  `pm2` in `dependencies` would install it into every production image through
+  `npm ci --omit=dev`;
+- PM2 belongs to the **host's** runtime, not the application's, so the
+  lockfile stays free of it. `ecosystem.config.cjs` *is* copied into the image
+  (harmless — it is never executed there).
+
+**Supported version: PM2 7.x** (`7.1.4` at the time of writing). Install it
+globally on the host — this is the whole installation step:
+
+```bash
+# Clean environment: Node.js 22 LTS, then
+npm install -g pm2@7
+pm2 --version        # 7.1.4 — any 7.x is supported
+```
+
+Full procedure from a clean machine:
+
+```bash
+# 1. Code + production dependencies (lockfile-exact)
+git clone <repository-url> fixmyindia-backend && cd fixmyindia-backend
+npm ci
+
+# 2. Configuration — copy the template and fill in EVERY required value (§2),
+#    then export it into the shell that starts PM2 (the app reads process.env):
+cp .env.example .env && ${EDITOR:-nano} .env
+set -a && . ./.env && set +a
+
+# 3. Schema
+npx prisma migrate deploy
+
+# 4. Start BOTH services — note --env production (see below)
+npm run start:pm2            # == pm2 start ecosystem.config.cjs --env production
+
+# 5. Verify
+pm2 list                     # fixmyindia-api and fixmyindia-ws: online
+curl -fsS http://127.0.0.1:4000/healthz
+curl -fsS http://127.0.0.1:4000/readyz     # {"status":"ready",...}
+curl -fsS http://127.0.0.1:4001/metrics | head -5   # ws node serves /metrics
+
+# 6. Survive reboots
+pm2 save
+sudo pm2 startup             # run the systemd unit it prints, once
+
+# 7. Day-2 operations
+pm2 logs                     # both services
+pm2 reload fixmyindia-api    # zero-downtime restart (kill_timeout/listen_timeout)
+npm run stop:pm2             # pm2 stop ecosystem.config.cjs
+```
+
+**`--env production` is not optional.** `ecosystem.config.cjs` defines two
+environments per app — `env` (`NODE_ENV=development`) and `env_production`
+(`NODE_ENV=production`) — and PM2 merges `env` unless the flag is given. A bare
+`pm2 start ecosystem.config.cjs` therefore boots the API in **development**
+mode: looser config validation and a debug log level on a production host.
+`npm run start:pm2` passes the flag explicitly so the script and the file's own
+documented usage (`pm2 start ecosystem.config.cjs --env production`) cannot
+drift apart; the pairing is asserted by `test/pm2.config.unit.test.js`.
+
+**Configuration syntax** is checked three ways: `node --check
+ecosystem.config.cjs` (every CI run), the structural assertions in
+`test/pm2.config.unit.test.js` (two apps, `exec_mode: cluster`,
+`env_production.NODE_ENV === 'production'`, bounded restarts, and the
+documented command matching the script), and `npx pm2@7.1.4 --version`
+verifying the supported major on a clean machine. An actual supervised
+`pm2 start … --env production` run plus `pm2 startup` needs a host with
+systemd — recorded as a limitation in `PHASE_2_IMPLEMENTATION_LOG.md`,
+not claimed as executed.
+
+### 9.14 M3 Review Remediation — Record of the Five Findings
+
+Independent review of milestone M3 raised five findings. Every one was
+**reproduced against the actual implementation first**, then fixed and
+regression-tested. Full problem/root-cause/files/fix/test/result/
+limitation detail lives in `PHASE_2_IMPLEMENTATION_LOG.md` ("M3 review
+remediation") and `PHASE_2_IMPLEMENTATION_CHECKLIST.md`; the short form:
+
+| # | Problem (reproduced) | Fix | Regression test | Result |
+|---|---|---|---|---|
+| 1 | Shared image `HEALTHCHECK` probed `GET /healthz` on `$PORT` — the `ws` container serves only `GET /metrics` (404 elsewhere), so it could never be healthy | Parameterised image probe (`HEALTHCHECK_PATH`/`HEALTHCHECK_PORT`, 2xx-only) + **service-specific** `healthcheck:` per service in both compose files: api → `/healthz`, ws → `/metrics` on `$WS_PORT` (existing endpoint, no new public surface) | `test/compose.healthcheck.unit.test.js` — each probe executed for real (200→0, 404→1, refused→1); CI waits for both containers `healthy` | 5/5 compose services `healthy` in a local stack |
+| 2 | Raw request path used as the `path` label — **500 unknown paths produced 504 distinct label values** | Label by **registered route template**, else the fixed `unmatched`; `method`/`status` bounded | `test/metrics.exposition.unit.test.js` — 500 distinct unknown paths over real HTTP add exactly one label | 504 → **2** labels (`/ping`, `unmatched`); no raw path ever appears |
+| 3 | `# TYPE` emitted per label combination with **0 `# HELP`**; unescaped `\`/newline split sample lines | Family-grouped `render()` (one `# HELP` + one `# TYPE`, then samples), spec escaping, documented `HELP_TEXT` for all 18 families, empty registry → empty string | same file, with a strict in-test structural parser (**no new dependency** — the repository has none) | `# TYPE` 504→**1**, `# HELP` 0→**1**, 0 unparseable lines |
+| 4 | Compose declared healthchecks only for postgres/redis (RES-04 had been deferred) | Service-specific healthcheck for **every** service; mosquitto = authenticated QoS-1 `mosquitto_pub` via `$$VAR` (no literal secret); MQTT stays `service_started` so an outage never gates api/ws; no cycles, no internal ports published | `test/compose.healthcheck.unit.test.js` + CI rendered-config assertions | broker stopped → api/ws stay `healthy`, `/readyz` reports `mqtt:"degraded"` |
+| 5 | `start:pm2` ran PM2 that was declared nowhere, and without `--env production` (would boot dev mode) | Documented global install `npm install -g pm2@7` (supported major 7.x) in §9.13 with a clean-environment procedure; **not** a package dependency; `--env production` in the script; explicit `NODE_ENV` for both apps | `test/pm2.config.unit.test.js` | 5/5 pass; `npx pm2@7.1.4 --version` → 7.1.4 |
+
+**Verification for this remediation:** unit **315/315**, full suite
+**500/500** (no test skipped), Postman lint OK, `prisma validate` +
+`migrate status` clean, `npm audit --audit-level=high` → 0
+vulnerabilities, `git diff --check` clean, production image built, local
+Compose stack 5/5 `healthy`, `docker compose config` renders with the
+full variable set and refuses without it. **Remaining limitation:**
+applying the healthchecks/PM2 procedure to the Roxy deployment itself is
+deployment-owner scope — no server was accessed or modified.
 
 ---
 

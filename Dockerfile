@@ -53,8 +53,22 @@ USER app
 
 EXPOSE 4000 4001
 
-# Liveness: the API exposes GET /healthz.
+# Liveness probe (image default).
+#
+# The image's default CMD is the API, whose liveness endpoint is
+# `GET /healthz` on $PORT (default 4000) — that is what this probe targets out
+# of the box. It never touches a dependency, so a database or Redis outage
+# does not make the process look dead; readiness is `GET /readyz`.
+#
+# The ws-server entrypoint exposes NO /healthz — it answers 404 there, so this
+# default probe would (correctly) report that container unhealthy. Containers
+# running ws-server therefore select their own probe with HEALTHCHECK_PATH /
+# HEALTHCHECK_PORT; docker-compose.yml goes further and declares an explicit,
+# service-specific `healthcheck:` block for BOTH services, which overrides
+# this default entirely.
+#
+# Only a 2xx answer passes: 404/500 and "connection refused" all fail.
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
-  CMD node -e "fetch('http://127.0.0.1:'+(process.env.PORT||4000)+'/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
+  CMD node -e "const p=process.env.HEALTHCHECK_PATH||'/healthz';const t=process.env.HEALTHCHECK_PORT||process.env.PORT||4000;fetch('http://127.0.0.1:'+t+p).then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
 
 CMD ["node", "src/server.js"]

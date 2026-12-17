@@ -55,12 +55,37 @@ services:
     restart: unless-stopped
     # allow_anonymous false + password_file (see deploy/mosquitto.conf).
     # Create deploy/mosquitto/passwd first (step 2 above) — it is git-ignored.
+    # The credentials below are the SAME runtime secret the api/ws services
+    # already require; they are injected by compose, never baked into an image.
+    environment:
+      MQTT_USERNAME: ${MQTT_USERNAME:-app}
+      MQTT_PASSWORD: ${MQTT_PASSWORD:?MQTT_PASSWORD is required}
     volumes:
       - ./deploy/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro
       - ./deploy/mosquitto/passwd:/mosquitto/config/passwd:ro
       - mosquitto-data:/mosquitto/data
     # Deliberately NO `ports:` — MQTT is reached at mosquitto:1883 inside
     # the compose network only.
+    #
+    # Broker liveness: a real CONNECT + QoS-1 publish through the local
+    # listener. mosquitto_pub exits non-zero when the broker is down (1) or
+    # rejects the credentials (5), so this is a genuine health signal rather
+    # than a process check. The probe topic is dedicated, non-retained and
+    # empty-payload — nothing subscribes to it. `allow_anonymous false` means
+    # the probe MUST authenticate; an unauthenticated probe would report a
+    # healthy broker as unhealthy.
+    #
+    # NOTE: api/ws deliberately depend on this service with `service_started`
+    # (NOT `service_healthy`) — MQTT is an optional push fallback, so a broker
+    # outage must never block or take down the API (RES-04 / readyz `degraded`).
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - mosquitto_pub -h 127.0.0.1 -p 1883 -u "$$MQTT_USERNAME" -P "$$MQTT_PASSWORD" -t healthcheck/liveness -n -q 1 > /dev/null 2>&1
+      interval: 30s
+      timeout: 10s
+      start_period: 15s
+      retries: 3
 
   api:
     build: .
@@ -71,6 +96,8 @@ services:
       redis:
         condition: service_healthy
       mosquitto:
+        # Optional dependency: never `service_healthy`, or a broker outage
+        # would take the API out of rotation (see the mosquitto note above).
         condition: service_started
     environment:
       NODE_ENV: production
@@ -101,6 +128,20 @@ services:
       # owned by the app user (see Dockerfile).
       - uploads:/app/uploads
       - wa-auth:/app/wa-auth
+    # Liveness — SERVICE-SPECIFIC. This overrides the image's default
+    # HEALTHCHECK so each service owns an explicit probe: the API is checked
+    # on its real endpoint (`GET /healthz`, which never touches a dependency),
+    # and a non-2xx answer fails the probe. No extra endpoint is exposed.
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - "fetch('http://127.0.0.1:'+(process.env.PORT||4000)+'/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
+      interval: 30s
+      timeout: 5s
+      start_period: 30s
+      retries: 3
 
   ws:
     build: .
@@ -131,6 +172,29 @@ services:
       LOG_LEVEL: ${LOG_LEVEL:-info}
     ports:
       - "${WS_PORT:-4001}:4001"
+    # Liveness — SERVICE-SPECIFIC, and deliberately NOT `/healthz`.
+    #
+    # ws-server.js serves exactly one HTTP route: `GET /metrics`. Every other
+    # path — `/healthz` included — answers 404, so probing `/healthz` here
+    # would report a perfectly healthy node as unhealthy forever (the exact
+    # bug this block replaces), and treating that 404 as success would be the
+    # opposite failure: a dead process answering nothing must never be healthy.
+    #
+    # The probe therefore hits the process's OWN local HTTP server on WS_PORT:
+    # `GET /metrics` returns 200 only while this node is accepting connections
+    # and serving requests, and the fetch fails outright if nothing is
+    # listening. It is an existing endpoint on an already-published port — no
+    # new public surface is added.
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - "fetch('http://127.0.0.1:'+(process.env.WS_PORT||4001)+'/metrics').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
+      interval: 30s
+      timeout: 5s
+      start_period: 30s
+      retries: 3
 
 volumes:
   pgdata:

@@ -435,3 +435,220 @@ harness artefact, not a product defect.)
   privacy cannot be verified from this workspace — recorded, not faked.
   The dashboard file itself is validated by the unit test (parses, every
   queried series is emitted by the code).
+
+---
+
+## M3 review remediation — five findings closed (same branch, no new milestone)
+
+Independent review of M3 raised five findings. **Each one was reproduced
+against the actual implementation before any code was changed** (evidence in
+"Reproduction" below), then fixed, regression-tested, and verified in Docker.
+No new milestone was started; M1/M2/M3 behaviour is unchanged apart from the
+defects themselves.
+
+### Finding 1 — healthcheck mismatch (API + WS)
+
+- **Problem (reproduced):** the shared image `HEALTHCHECK` probed
+  `GET /healthz` on `$PORT||4000`. That is correct for the API entrypoint,
+  but the `ws` container runs `ws-server.js`, whose HTTP server serves
+  exactly **one** route (`GET /metrics`) and answers `404` to everything
+  else — so the WS container was probed on a port it does not own *and* on a
+  path that cannot exist there: permanently `unhealthy` for a healthy
+  process. The opposite failure (treating that 404 as success) had to be
+  avoided too.
+- **Root cause:** one image-level probe for two entrypoints, written before
+  the ws-server owned an HTTP surface.
+- **Files:** `Dockerfile`, `docker-compose.yml`, `docker-compose.dev.yml`,
+  `.github/workflows/ci.yml`.
+- **Fix:** the image probe is now parameterised
+  (`HEALTHCHECK_PATH` default `/healthz`, `HEALTHCHECK_PORT` default
+  `PORT||4000`, **only `r.ok` passes**) so a bare
+  `docker run … node ws-server.js` can select its own target. Both compose
+  files declare explicit, **service-specific** `healthcheck:` blocks that
+  override the image default: `api` → `GET /healthz` on `$PORT`; `ws` →
+  `GET /metrics` on `$WS_PORT` — an endpoint the ws process already serves
+  on an already-published port, so **no new public endpoint** was added.
+- **Regression tests:** `test/compose.healthcheck.unit.test.js` (probe
+  expressions are service-specific and never swapped; each probe executed
+  for real against local stubs: 200 → exit 0, 404 → exit 1, connection
+  refused → exit 1, for both services and both Dockerfile modes; probe
+  targets asserted to exist in `src/server.js` / `ws-server.js`).
+  CI additionally waits for both image healthchecks to reach `healthy` and
+  asserts ws `/healthz` → 404 while `/metrics` → 2xx.
+- **Actual result:** all five compose services report `healthy` in a local
+  `docker compose up` run (below); the 11 compose-healthcheck tests pass; CI smoke
+  asserts the same on the built image.
+- **Limitations:** none identified.
+
+### Finding 2 — Prometheus label cardinality
+
+- **Problem (reproduced):** `httpRequestMiddleware()` labelled
+  `http_requests_total` / `http_request_duration_seconds` with the raw
+  request path. **500 distinct unknown paths produced 504 distinct `path`
+  label values** (`/nope/0-4cbud0phmfr`, `/etc/passwd`, `/a%20b/c`, …) —
+  attacker-controlled, unbounded series growth in the process and for the
+  scraper.
+- **Root cause:** the label value was taken from the request instead of
+  from a bounded set; the UUID/digit scrubbing that was meant to bound it
+  never applies to arbitrary strings.
+- **Files:** `src/lib/metrics.js`.
+- **Fix:** `routeLabel(req)` uses the **registered route template**
+  (`req.baseUrl + req.route.path`, array paths joined) so endpoint
+  observability is preserved (`/auth/request-otp`, `/auth/:id`); anything
+  the router did not match — 404s, unknown paths, query strings, traversal
+  attempts — collapses into the fixed `unmatched` series. `method` is
+  bounded to the seven verbs we route (`other` otherwise) and `status` is
+  clamped to 100–599 (`other` otherwise). Node rejects unknown HTTP
+  methods with 400 before the app sees them, so the method bound is
+  defence in depth.
+- **Regression tests:** `test/metrics.exposition.unit.test.js` — a real
+  HTTP round trip over **500 distinct unknown paths** plus query strings,
+  fragments and `../../etc/passwd` adds exactly one label value
+  (`unmatched`) and no raw path ever appears in the output; mounted-router
+  templates keep their placeholders (no UUID/digit leaks); method/status
+  bounding; requests that never reach a route are all `unmatched`.
+  CI probes an unknown path on the live container and asserts the raw path
+  never becomes a label.
+- **Actual result (before → after, same probe):** 504 path label values →
+  **2** (`/ping`, `unmatched`); live container exposition shows
+  `["/healthz","/readyz","unmatched"]` with the probe path absent.
+- **Limitations:** a route path that is a `RegExp` is grouped under
+  `unmatched` (none exist in `src/` today — asserted by inspection).
+
+### Finding 3 — Prometheus exposition format
+
+- **Problem (reproduced):** `render()` emitted `# TYPE <family>` once per
+  **label combination** and never emitted `# HELP` at all — the same probe
+  produced **504 `# TYPE http_requests_total` lines and 0 `# HELP`** — and
+  label values were only quote-escaped, so `back\slash` / `new\nline`
+  produced a raw newline that **split the sample line** (unparseable output).
+- **Root cause:** metadata was rendered per series instead of per family,
+  and no format-spec escaping existed.
+- **Files:** `src/lib/metrics.js`.
+- **Fix:** `render()` groups samples by metric family in first-seen order
+  and emits exactly one `# HELP` + one `# TYPE` followed by that family's
+  samples (first type wins if a call site ever conflicts); `escapeLabelValue`
+  escapes `\`, `"` and `\n` and strips remaining control characters;
+  `escapeHelp` does the same for help text; a frozen `HELP_TEXT` table
+  documents all 18 production families with a generated fallback so no
+  family is ever emitted bare; an empty registry renders `''` (verified in
+  a child process so earlier tests cannot pollute it).
+- **Regression tests:** `test/metrics.exposition.unit.test.js` uses a
+  strict structural parser written **inside the test file** — this
+  repository has no exposition-parser dependency (checked:
+  `package-lock.json` contains no prom-client/prometheus parser) and none
+  was added, per the "no new dependencies" rule. It rejects anything it
+  does not understand and asserts: one HELP/TYPE per family, samples after
+  their metadata with no interleaving, escaping round-trip (backslash,
+  quote, newline, control chars), counter/gauge/histogram semantics
+  (monotone buckets, `+Inf` = count, sum), empty-registry correctness,
+  HELP-table parity with the 18 families.
+- **Actual result:** before → after on the same probe: `# TYPE` 504 →
+  **1**, `# HELP` 0 → **1**; escaping probe round-trips with
+  **0 unparseable lines**; live container exposition: 6 families, 0
+  duplicate `# HELP`/`# TYPE`, 0 unparseable lines.
+- **Limitations:** the parser is a focused structural subset (0.0.4 text
+  format: HELP/TYPE/samples), not a full OpenMetrics implementation —
+  chosen deliberately to avoid a new dependency.
+
+### Finding 4 — compose healthchecks / service-specific probes
+
+- **Problem:** `docker-compose.yml` and `docker-compose.dev.yml` declared
+  healthchecks only for `postgres` and `redis`; `api`, `ws` and `mosquitto`
+  had none, so `docker compose ps` could not distinguish a live API from a
+  wedged one (and the M3 log had recorded this as RES-04, *deferred with
+  owner*).
+- **Root cause:** deployment-config change was deferred in M3; the review
+  asked for it to be implemented in-repo where safe.
+- **Files:** `docker-compose.yml`, `docker-compose.dev.yml`,
+  `.github/workflows/ci.yml`, `README.md`.
+- **Fix:** service-specific `healthcheck:` for **every** service —
+  `api`/`ws` as in finding 1; `postgres` → `pg_isready`; `redis` →
+  authenticated `redis-cli ping`; `mosquitto` → an **authenticated QoS-1
+  `mosquitto_pub`** through the local listener (exit 0 healthy, 5 on bad
+  credentials, 1 when the broker is down — verified empirically), with
+  `MQTT_USERNAME`/`MQTT_PASSWORD` added to the broker service's
+  `environment` and referenced as `$$VAR` in the CMD-SHELL (never
+  interpolated into the command, never a literal in the file).
+  `api`/`ws` keep `depends_on: mosquitto: service_started` — **never**
+  `service_healthy` — so an MQTT outage can never block or un-serve the API
+  (`/readyz` reports `checks.mqtt: "degraded"` instead); `postgres`/
+  `redis`/`mosquitto` depend on nothing, so no cycle is constructible; no
+  internal port is published (only `4000`/`4001`).
+- **Regression tests:** `test/compose.healthcheck.unit.test.js` (11
+  tests: every service declares a probe; MQTT stays `service_started`;
+  no dependency cycle; authenticated probe with no literal secret; no
+  internal port published; probes executed for real). CI renders the
+  compose file to JSON and asserts the same structurally.
+- **Actual result (local `docker compose up`, throwaway env file, no real
+  secrets):** all five services `healthy`; `docker inspect` of the
+  mosquitto container shows `$$` correctly expanded to `$` in its
+  `Cmd`; with the broker **stopped**, `api` and `ws` stay `healthy`,
+  `/healthz` → 200 and `/readyz` →
+  `{"status":"ready","checks":{"database":"ok","redis":"ok","mqtt":"degraded"}}`
+  while the broker itself reports `unhealthy`. Stack torn down with
+  `docker compose down -v` (all volumes were created by this run).
+- **Limitations:** genuinely deployment-owner-dependent work remains
+  **outside this repository**: applying these healthchecks to the Roxy
+  deployment (and any external uptime checks/systemd units on the VPS) —
+  no server access exists from this workspace, and no server config was
+  touched. That item stays with the release/deployment owner for Roxy.
+
+### Finding 5 — PM2 dependency and documentation
+
+- **Problem:** `npm run start:pm2` invoked `pm2` while PM2 was declared
+  nowhere (not in `dependencies`, not in `devDependencies`, not in the
+  README), so a clean machine failed with `pm2: command not found`; the
+  script also omitted `--env production`, which would have booted the API
+  in **development** mode (PM2 merges `env`, and never sets `NODE_ENV`
+  itself — the ws app's `env_production` also had no `NODE_ENV`).
+- **Root cause:** PM2 was assumed to be pre-installed globally and the
+  documented flag had drifted from the script.
+- **Files:** `package.json`, `ecosystem.config.cjs`, `README.md`.
+- **Fix (strategy decided and documented):** PM2 is a **host-level tool,
+  installed globally as `npm install -g pm2@7` (7.1.4, supported major
+  7.x)** and documented in the new **README §9.13**, which also carries the
+  clean-environment procedure (`npm ci` → env → `prisma migrate deploy` →
+  `npm run start:pm2` → verification → `pm2 save`/`pm2 startup`). It is
+  deliberately **not** a package dependency: the Docker image starts
+  `node` directly and `npm ci --omit=dev` must not ship a process manager
+  the container never uses. `start:pm2` now passes `--env production`, and
+  both `env` and `env_production` set `NODE_ENV` explicitly for both apps.
+- **Regression tests:** `test/pm2.config.unit.test.js` (5 tests:
+  `node --check` on the ecosystem file; two apps / cluster / bounded
+  restarts / explicit `NODE_ENV` in both env blocks; `--env production`
+  present in the script **and** in the file's own documented usage; no
+  `pm2` entry anywhere in `package.json`; README documents install,
+  supported version, clean-environment procedure and why PM2 is not a
+  dependency). `npx pm2@7.1.4 --version` → `7.1.4` (clean-environment
+  install path verified with `npx`, no global change made to this machine);
+  `pm2 kill` run afterwards so no daemon is left behind.
+- **Actual result:** 5/5 PM2 tests pass; `start:pm2` is
+  `pm2 start ecosystem.config.cjs --env production`.
+- **Limitations:** an actual `pm2 start … --env production` acceptance run
+  was not executed here (it would spawn supervised processes against this
+  machine's services); syntax, shape and documented command are covered by
+  the tests above. A real reboot/`pm2 startup` test needs a host with
+  systemd — deployment-owner scope.
+
+### Remediation test results (actual output)
+
+| Check | Result |
+|---|---|
+| `npm run test:unit` | **315/315 pass** (was 286; +29 new tests across the three new files) |
+| New: `metrics.exposition.unit.test.js` | 13/13 pass |
+| New: `compose.healthcheck.unit.test.js` | 11/11 pass |
+| New: `pm2.config.unit.test.js` | 5/5 pass |
+| Full `npm test` (test DB) | **500/500 pass, 0 fail** (`--test-concurrency=1`, 145.2 s, exit 0) — no test skipped |
+| `node scripts/lint-postman.js` | OK (66 requests) |
+| `npx prisma validate` | schema valid |
+| `prisma migrate status` (test DB) | 15 migrations, up to date |
+| `npm audit --audit-level=high` | 0 vulnerabilities |
+| `git diff --check` / `node --check` | clean / all files parse |
+| `docker compose config` (full var set) | renders; service-specific probes asserted in JSON |
+| `docker compose config` (missing secrets) | **refuses** with per-variable messages (exit 1) |
+| Docker image build | `fixmyindia-backend:local` built from this working tree |
+| Local `docker compose up` | api, ws, postgres, redis, mosquitto all `healthy`; MQTT-outage behaviour verified; `down -v` clean |
+
+**Phase 2 is NOT complete:** M4, M5 and M6 remain pending — this section
+records the closure of the five M3 review findings only.

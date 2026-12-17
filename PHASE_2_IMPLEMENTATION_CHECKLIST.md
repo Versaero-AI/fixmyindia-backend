@@ -166,7 +166,7 @@ Legend for **Migration dep.**: DB-M1..DB-M5 from §1, or "none".
 | **RES-01** WS revocation | status checked only at handshake (`ws-server.js:300-325`); fan-out never re-checks | on admin status change publish revocation event; nodes `close(4005)` that user's sockets; optional ≤30 s cached re-check in fan-out | `ws-server.js`, `admin.routes.js` (publish), maybe `src/lib/redis.js` (helper) | none | NEW integration: connect → ban → socket closed ≤5 s, no further events (exit line) | banned user's WS closes ≤5 s |
 | **RES-02** WS shutdown | no force-exit (`ws-server.js:442-456`) | 10 s forced-exit timer mirroring `server.js:191-194`; terminate stragglers after grace | `ws-server.js` | none | NEW: client ignoring close → exit ≤10 s; normal path exit 0; C-20 stays green | shutdown bounded ≤10 s (exit line) |
 | **RES-03** OTP timeout + honest failure | no timeout on send (`auth.routes.js:85-95`); prod failure returns `{success:true}` | `withTimeout` around send; explicit failure response/flag; never claim success when delivery failed (prompt §3B) | `auth.routes.js` | none | NEW: never-resolving send → bounded response; failure path response asserted | no success response on failed delivery (exit line) |
-| **RES-04** readyz MQTT | `server.js:78-93` db+redis only | add `checks.mqtt` (degraded≠unready); compose healthchecks for api/ws → **gated: needs approval (deployment config)** | `server.js`; `docker-compose.yml` (if approved) | none | NEW: readyz checks map test | readyz reports mqtt; compose item explicitly approved or deferred with owner |
+| **RES-04** readyz MQTT | `server.js:78-93` db+redis only | add `checks.mqtt` (degraded≠unready); compose healthchecks for api/ws → **implemented in-repo** (M3 review remediation, below); Roxy deployment-side application stays with the release/deployment owner | `server.js`; `docker-compose.yml`, `docker-compose.dev.yml` | none | NEW: readyz checks map test + `compose.healthcheck.unit.test.js` (11) | readyz reports mqtt ✅; every compose service has a service-specific healthcheck ✅ |
 | **R-8** ack deviceId scope | `ws-server.js:398-407` deviceId unvalidated | test first; then 400 or ignore (choose based on test) | `ws-server.js` | none | NEW ack-scope test | disposition recorded |
 | **PRIV-07** log/token PII | phone in prod log (:19, fixed M1), phone in JWT payload (`auth.routes.js:44`) | drop `phone` from JWT payload (grep-verified: nothing reads it), logger redaction (M1) | `auth.routes.js` | none | NEW: token payload has no `phone`; login flows unchanged | no raw phone in logs (exit line) + token payload minimal |
 
@@ -176,8 +176,27 @@ Legend for **Migration dep.**: DB-M1..DB-M5 from §1, or "none".
 
 *(Dashboard = `docs/dashboards/phase2-observability.json` — validated by
 `m3.metrics.unit.test.js`; importing it into the live Grafana is
-BLOCKED-ENV, recorded in the M3 log. RES-04 compose healthchecks:
-deferred with owner — release/deployment owner for Roxy.)*
+BLOCKED-ENV, recorded in the M3 log. RES-04 compose healthchecks: now
+**implemented in-repo** — see the remediation record below; applying them
+to the Roxy deployment itself stays with the release/deployment owner.)*
+
+#### M3 review remediation — five findings closed (record: `PHASE_2_IMPLEMENTATION_LOG.md`)
+
+| # | Finding | Reproduced before fixing | Fix | Regression test | Actual result |
+|---|---|---|---|---|---|
+| 1 | Healthcheck mismatch — shared image probe targeted `GET /healthz` on `$PORT`, but `ws` serves only `GET /metrics` (404 elsewhere) | yes — ws probe could never pass | parameterised image `HEALTHCHECK` (`HEALTHCHECK_PATH`/`HEALTHCHECK_PORT`, 2xx-only) + explicit **service-specific** `healthcheck:` for api/ws in both compose files (probe `GET /metrics` on `$WS_PORT`; no new endpoint) | `compose.healthcheck.unit.test.js` (11) — probes executed for real: 200→0, 404→1, refused→1; CI waits for both containers `healthy` and asserts ws `/healthz`→404 | all 5 compose services `healthy` locally; tests pass |
+| 2 | Cardinality — raw request path used as `path` label | **yes — 500 unknown paths → 504 distinct label values** | `routeLabel()` = registered route template, else fixed `unmatched`; `method`/`status` bounded | `metrics.exposition.unit.test.js` — 500 distinct unknown paths over real HTTP add exactly one label; no raw path/UUID/digit leaks | 504 → **2** (`/ping`, `unmatched`); live container: `["/healthz","/readyz","unmatched"]` |
+| 3 | Exposition — `# TYPE` per label combination, no `# HELP`, unescaped newlines | **yes — 504 `# TYPE`, 0 `# HELP`; `back\slash`/`new\nline` split the sample** | family-grouped `render()` (one HELP+TYPE then samples), `escapeLabelValue`/`escapeHelp`, frozen 18-family `HELP_TEXT` + fallback, empty registry → `''` | `metrics.exposition.unit.test.js` (13) with a strict in-test structural parser (**no new dependency** — repo has no parser) | `# TYPE` 504→**1**, `# HELP` 0→**1**, 0 unparseable lines |
+| 4 | Compose healthchecks only for postgres/redis; RES-04 deferred | yes — api/ws/mosquitto had none | service-specific healthcheck for **every** service; mosquitto = authenticated QoS-1 `mosquitto_pub` (`$$VAR`, no literal secret); MQTT stays `service_started`; no cycle; no internal ports | `compose.healthcheck.unit.test.js` + CI rendered-JSON assertions | local `docker compose up`: 5/5 healthy; `$$`→`$` confirmed in the container Cmd; broker stopped → api/ws stay healthy, `/readyz` `mqtt:"degraded"` |
+| 5 | PM2 invoked but declared nowhere; `start:pm2` omitted `--env production` | yes — clean machine → `pm2: command not found`; bare start boots **dev** mode | documented global install `npm install -g pm2@7` (7.x) in new **README §9.13** (clean-environment procedure), deliberately **not** a package dependency; `--env production` in script; explicit `NODE_ENV` for both apps in both env blocks | `pm2.config.unit.test.js` (5) — `node --check`, ecosystem shape, script↔file↔README parity, no `pm2` in `package.json` | 5/5 pass; `npx pm2@7.1.4 --version` → 7.1.4; daemon killed afterwards |
+
+**Remediation exit line:** unit **315/315** (was 286) · full suite
+**500/500** (was 471) · Postman lint OK · `prisma validate` + `migrate
+status` clean · `npm audit --audit-level=high` 0 vulnerabilities ·
+`git diff --check` clean · Docker image built · local Compose stack 5/5
+`healthy` with the MQTT-outage behaviour verified · `docker compose
+config` renders with the full variable set and **refuses** without it.
+**Phase 2 is not complete — M4–M6 remain pending.**
 
 ### M4 — Scale
 
