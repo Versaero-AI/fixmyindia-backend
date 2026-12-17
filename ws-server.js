@@ -101,10 +101,31 @@ function clientIp(req) {
 }
 
 // In-process registry of sockets owned by THIS node only.
-const socketMap = new Map(); // socketId -> { ws, userId, sessionId }
+const socketMap = new Map(); // socketId -> { ws, userId, sessionId, connectedAt }
+// PERF-05 (Phase 2 M4): userId -> Set<socketId> index for O(target sockets) fan-out
+// instead of O(all sockets) scan.
+const userSockets = new Map(); // userId -> Set<socketId>
 
 function makeSocketId(userId) {
   return `${userId}:${Date.now()}:${crypto.randomInt(1e6)}`;
+}
+
+function addUserSocket(userId, socketId) {
+  const set = userSockets.get(userId);
+  if (set) set.add(socketId);
+  else userSockets.set(userId, new Set([socketId]));
+}
+
+function removeUserSocket(userId, socketId) {
+  const set = userSockets.get(userId);
+  if (set) {
+    set.delete(socketId);
+    if (set.size === 0) userSockets.delete(userId);
+  }
+}
+
+function getUserSockets(userId) {
+  return userSockets.get(userId);
 }
 
 // ---------------------------------------------------------------------------
@@ -219,16 +240,19 @@ redisSub.on('pmessage', async (pattern, channel, message) => {
         const disabled = payload.status === 'disabled';
         const code = disabled ? 4006 : 4005;
         const reason = disabled ? 'disabled' : 'forbidden';
-        for (const [socketId, ent] of socketMap) {
-          if (ent.userId !== userId) continue;
-          if (ent.ws.readyState !== WebSocket.OPEN) continue;
-          try {
-            ent.ws.close(code, reason);
-            log.info({ mod: 'ws' }, 'closed revoked account socket', {
-              userId, socketId, status: payload.status
-            });
-          } catch (e) {
-            log.warn({ mod: 'ws' }, 'revocation close failed', socketId, e && e.message);
+        const socketIds = getUserSockets(userId);
+        if (socketIds) {
+          for (const socketId of socketIds) {
+            const ent = socketMap.get(socketId);
+            if (!ent || ent.ws.readyState !== WebSocket.OPEN) continue;
+            try {
+              ent.ws.close(code, reason);
+              log.info({ mod: 'ws' }, 'closed revoked account socket', {
+                userId, socketId, status: payload.status
+              });
+            } catch (e) {
+              log.warn({ mod: 'ws' }, 'revocation close failed', socketId, e && e.message);
+            }
           }
         }
       }
@@ -237,14 +261,19 @@ redisSub.on('pmessage', async (pattern, channel, message) => {
 
     // Fan out only to sockets THIS node owns. Other nodes get the same
     // pmessage from Redis and deliver to their own sockets.
-    for (const [socketId, ent] of socketMap) {
-      if (ent.userId !== userId) continue;
-      if (ent.ws.readyState !== WebSocket.OPEN) continue;
-      try {
-        ent.ws.send(typeof payload === 'string' ? payload : JSON.stringify(payload));
-        metrics.inc('ws_events_sent_total', {}, 1);
-      } catch (e) {
-        log.warn({ mod: 'ws' }, 'send error for', socketId, e.message);
+    // PERF-05: use userSockets index for O(target sockets) instead of O(all sockets)
+    const socketIds = getUserSockets(userId);
+    if (socketIds) {
+      const payloadStr = typeof payload === 'string' ? payload : JSON.stringify(payload);
+      for (const socketId of socketIds) {
+        const ent = socketMap.get(socketId);
+        if (!ent || ent.ws.readyState !== WebSocket.OPEN) continue;
+        try {
+          ent.ws.send(payloadStr);
+          metrics.inc('ws_events_sent_total', {}, 1);
+        } catch (e) {
+          log.warn({ mod: 'ws' }, 'send error for', socketId, e.message);
+        }
       }
     }
 
@@ -259,6 +288,7 @@ redisSub.on('pmessage', async (pattern, channel, message) => {
 // ---------------------------------------------------------------------------
 // Sweeper: remove socket ids whose owning node is gone (crash / scale-in).
 // A socket id is stale when its `socket:<id>` heartbeat key has expired.
+// PERF-05: batch Redis operations using pipeline for efficiency.
 // ---------------------------------------------------------------------------
 const SWEEP_INTERVAL_MS = 60 * 1000;
 setInterval(async () => {
@@ -270,14 +300,30 @@ setInterval(async () => {
       cursor = next;
       for (const key of keys) {
         const socketIds = await redis.smembers(key);
+        if (!socketIds || socketIds.length === 0) {
+          await redis.del(key);
+          continue;
+        }
+        // Batch EXISTS checks via pipeline
+        const pipeline = redis.pipeline();
         for (const sid of socketIds) {
-          const alive = await redis.exists(`socket:${sid}`);
-          if (!alive) {
-            await redis.srem(key, sid);
+          pipeline.exists(`socket:${sid}`);
+        }
+        const results = await pipeline.exec().catch(() => []);
+        // Collect stale socket IDs
+        const stale = [];
+        for (let i = 0; i < socketIds.length; i++) {
+          const alive = results[i]?.[1];
+          if (!alive) stale.push(socketIds[i]);
+        }
+        // Batch SREM for stale sockets
+        if (stale.length > 0) {
+          await redis.srem(key, ...stale);
+          for (const sid of stale) {
             log.info({ mod: 'ws' }, 'swept stale socket', sid, 'from', key);
           }
         }
-        // drop empty sets
+        // Drop empty sets
         const left = await redis.scard(key);
         if (left === 0) await redis.del(key);
       }
@@ -313,6 +359,7 @@ wss.on('connection', async (ws, req) => {
       log.warn({ mod: 'ws' }, 'redis cleanup err', e.message);
     }
     socketMap.delete(socketId);
+    removeUserSocket(userId, socketId);
     metrics.setGauge('ws_active_connections', {}, socketMap.size);
   });
 
@@ -424,6 +471,7 @@ wss.on('connection', async (ws, req) => {
     const sessionId = crypto.randomUUID();
 
     socketMap.set(socketId, { ws, userId, sessionId, connectedAt: Date.now() });
+    addUserSocket(userId, socketId);
 
     // Registry + heartbeat (the sweeper relies on the `socket:` key expiring)
     await redis.sadd(`user:sockets:${userId}`, socketId);
@@ -434,6 +482,7 @@ wss.on('connection', async (ws, req) => {
     // set — clean up inline so no stale registry entry survives.
     if (ws.readyState !== WebSocket.OPEN) {
       socketMap.delete(socketId);
+      removeUserSocket(userId, socketId);
       countHandshake('aborted');
       try {
         await redis.srem(`user:sockets:${userId}`, socketId);
@@ -522,13 +571,17 @@ wss.on('connection', async (ws, req) => {
       if (accepted) ws.close(1011, 'server_error');
       else refuse(ws, 1011, 'server_error');
     } catch (e) { /* ignore */ }
-    if (socketId) socketMap.delete(socketId);
+    if (socketId) {
+      socketMap.delete(socketId);
+      removeUserSocket(userId, socketId);
+    }
   }
 });
 
 // ---------------------------------------------------------------------------
 // Heartbeat — also refreshes the Redis `socket:<id>` keys the sweeper relies
 // on (otherwise a node running >24h would have its live sockets swept).
+// PERF-05: batch Redis expire calls using pipeline for efficiency.
 // ---------------------------------------------------------------------------
 setInterval(() => {
   wss.clients.forEach((ws) => {
@@ -537,10 +590,13 @@ setInterval(() => {
     try { ws.ping(); } catch (e) { /* ignore */ }
   });
 
-  // Refresh heartbeat keys for sockets owned by this node
-  for (const [socketId, ent] of socketMap) {
-    redis.expire(`socket:${socketId}`, 60 * 60 * 24).catch(() => {});
-    void ent;
+  // Refresh heartbeat keys for sockets owned by this node (batched via pipeline)
+  if (socketMap.size > 0) {
+    const pipeline = redis.pipeline();
+    for (const [socketId] of socketMap) {
+      pipeline.expire(`socket:${socketId}`, 60 * 60 * 24);
+    }
+    pipeline.exec().catch(() => {});
   }
 }, 30 * 1000);
 

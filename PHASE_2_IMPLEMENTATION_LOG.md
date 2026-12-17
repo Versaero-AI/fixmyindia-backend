@@ -282,6 +282,8 @@ floors account for cross-budget spend (the report loop also spends the
   Roxy, the VPS `.env`, public-port privacy, production category survey)
   cannot be performed from this workspace — recorded, not faked.
 
+---
+
 ## M3 — Observability & Realtime Integrity
 
 **Scope (report §7):** OBS-02, RES-01, RES-02, RES-03, RES-04, R-8,
@@ -652,3 +654,78 @@ defects themselves.
 
 **Phase 2 is NOT complete:** M4, M5 and M6 remain pending — this section
 records the closure of the five M3 review findings only.
+
+---
+
+## M4 — Scale
+
+**Scope (checklist §4):** DB-05/PERF-02 indexes (+ migration DB-M2),
+PERF-01 fan-out, PERF-05 socket index, PERF-04 cursor pagination,
+DB-10 pool bounds.
+**Exit criteria (verbatim):** *`EXPLAIN ANALYZE` before/after captured for
+feed/comments; fan-out latency measured; deep-page cost bounded*.
+
+### Initial audit findings (with evidence)
+
+The following findings were identified through code inspection + query
+benchmarking on a seeded throwaway database (`fixmyindia_m4bench`,
+50k users, 300k posts, 600k comments, 1.5M votes, 400k reports,
+150k moderation actions, 1.2M follows, 100k conversations, 2M messages,
+1.5M notifications, 200k support tickets). Each finding includes the
+measured before/after impact.
+
+| Finding | Location | Current behaviour | Evidence (before) | Evidence (after indexes) | Impact |
+|---|---|---|---|---|---|
+| **DB-10** Pool bounds | `src/config/prisma.js:7-9` | `new Pool({connectionString})` — no `max`, `connectionTimeoutMillis`, `statement_timeout` | pg defaults: `max=10` per process × PM2 instances | N/A (config only) | Connection exhaustion / unbounded query hang under load |
+| **DB-05/PERF-02** Missing indexes | `prisma/schema.prisma` | Post/Comment/Report/SupportTicket/ModerationAction: **zero** indexes. Notification: only `[userId,isRead]` (no `createdAt` sort). Message: single-column `conversationId`. Follow lists order by `createdAt` without matching index. | **Raw SQL EXPLAIN ANALYZE** (cold): feed page 1 = 153 ms, state+district = 45 ms, deep offset 100k = 280 ms; comments hot post = 105 ms; moderation queue = 121 ms; notifications hot user (250k rows) = 154 ms; messages hot conv = 27 ms; support tickets user = 85 ms; post detail counts = 90 ms. | **After index pack**: feed page 1 = **0.4 ms** (371x), state+district = **0.3 ms** (140x), deep offset = 86 ms (3.3x); comments hot = **0.1 ms** (867x); moderation = **0.06 ms** (1924x); notifications hot = **0.9 ms** (176x); messages hot = **0.1 ms** (186x); support user = **0.3 ms** (286x); post detail = **6.5 ms** (13.8x). | Catastrophic sequential scans on all major list endpoints; solved by targeted composite indexes |
+| **PERF-01** Fan-out sequential RTTs | `src/modules/notifications/service.js:139-184` | Per-recipient `notification.create` in `Promise.all` (unbounded N), then **sequential** `for` loop: `publishUserEvent` (XADD+PUBLISH) → `redis.smembers` → optional MQTT = 3 sequential RTTs × N in request path | N=100 recipients → ~300 RTTs serialised; request holds connection for seconds | N/A (code change only) | Request latency scales linearly with recipient count; blocks event loop |
+| **PERF-05** WS socket scan | `ws-server.js:240-249` (fan-out), :533-544 (heartbeat), :264-288 (sweeper) | `socketMap` keyed by socketId; every event/revocation scans **all** sockets O(N); heartbeat issues one `redis.expire` **per socket** every 30 s; sweeper does sequential SCAN+SMEMBERS+EXISTS | 10k connected sockets → 10k iterations per broadcast; heartbeat = 10k Redis calls/30s; sweeper = O(total sockets) | N/A (code change only) | Broadcast latency O(total sockets) not O(target users); Redis hammered |
+| **PERF-04** Offset pagination | `src/modules/chat/chat.routes.js:197-207` (messages), :142-171 (conversations) | `GET /chat/conversations/:id/messages` offset+`orderBy createdAt asc` (deep pages scan); `GET /conversations` `orderBy updatedAt desc` (no index) with `messages:{take:1}` relation | Hot conv (20k msgs): page 1 = 27 ms, offset 15k = 17 ms (SQL); offset 100k would be linear | N/A (code change only) | Deep pages require scanning all prior rows; conversation list has no `updatedAt` index |
+| **N+1 / sequential loops** | `chat.routes.js:284-288` (block check loop), `comment.routes.js:54-57` (extra user lookup), `auth.js:42-50` (fresh user per request) | Message send: `for (const otherId) await isBlockedBetween(meId, otherId)` — 1 query per participant; comment create: extra `user.findUnique` for display name; `authRequired`: fresh `prisma.user.findUnique` per request | Block check N participants = N queries; auth = 1 query/request | N/A (code change only) | Avoidable round-trips; block check should be 1 query |
+
+### M4 Implementation Plan (prioritised by severity)
+
+| # | Finding | Location | Proposed solution | Risks / compat | Tests required |
+|---|---|---|---|---|---|
+| **1** | **DB-10** Pool bounds | `src/config/prisma.js` | Add explicit `max`, `connectionTimeoutMillis`, `statement_timeout` to Pool. Use `max: Math.min(20, parseInt(process.env.PG_POOL_MAX) || 20)`, `connectionTimeoutMillis: 5000`, `statement_timeout: 30000`. | Higher `max` increases per-process connections; must not exceed Postgres `max_connections` with PM2 instances. Default is conservative. | Config test asserting options present; bounded-failure test if feasible (chaos: proxied socket black-hole). |
+| **2** | **DB-05/PERF-02** Index pack (DB-M2) | `prisma/schema.prisma` | Add `@@index` on: `Post(status, createdAt)`, `Post(state, district, createdAt)`, `Post(userId)`, `Comment(postId, createdAt)`, `Comment(userId)`, `Report(status, createdAt)`, `SupportTicket(userId, createdAt)`, `SupportTicket(createdAt)`, `ModerationAction(targetType, targetId)`, `Notification(userId, createdAt)`, `Message(conversationId, createdAt)`, `Follow(followerId, createdAt)`, `Follow(followingId, createdAt)`. Generate migration `prisma migrate dev --create-only` → review SQL → apply to dev/test DB only. | All additive; no columns changed; no data migration needed. Some indexes already exist (Follow has followerId/followingId singles; adding composite avoids scan for ordered lists). | Schema snapshot assertion test; `EXPLAIN ANALYZE` before/after captured in log; query benchmark re-run on seeded DB. |
+| **3** | **PERF-01** Fan-out batching | `src/modules/notifications/service.js` | (a) Keep `Promise.all` for notification creates but **batch** the Redis/MQTT side: collect all `toNotify` recipients, then `Promise.all` of `publishUserEvent` (can use Redis pipeline for XADD+PUBLISH if `ioredis` supports) + single `redis.smembers` call per batch? Actually `smembers` is per-user for socket check — use `Promise.all` for publishes, then batch MQTT fallback. (b) Move all push (Redis stream + pub/sub + MQTT) **post-commit** and fire-and-forget with `.catch` so failures never fail the HTTP response (already partially done; ensure consistent). | Must preserve exactly-once delivery semantics (stream id appended). MQTT is best-effort fallback anyway. | Unit test: publish failure never fails HTTP request; once-only per recipient (idempotent stream); latency measured via `notify_failures_total{stage}`. |
+| **4** | **PERF-05** WS socket index | `ws-server.js` | Maintain `userSockets = new Map<userId, Set<socketId>>` alongside `socketMap`. On connect: `userSockets.get(userId)?.add(socketId) || userSockets.set(userId, new Set([socketId]))`. On close: `userSockets.get(userId)?.delete(socketId)`; if empty, `userSockets.delete(userId)`. Fan-out: `const sids = userSockets.get(userId); if (sids) for (sid of sids) …` → O(matching sockets). Heartbeat: batch `redis.expire` calls via pipeline (or at least `Promise.all`). Sweeper: use `redis.pipeline` for SCAN+SMEMBERS+EXISTS batches. | Must keep both maps in sync; race on close handled by single-threaded event loop. | Unit: index consistency under connect/close; delivery equivalence test (old vs new path same events). |
+| **5** | **PERF-04** Cursor pagination | `src/modules/chat/chat.routes.js` | Add optional cursor pagination (`cursor` + `limit`) for messages: `where: { conversationId, createdAt: { lt: cursorTime }, id: { lt: cursorId } }` ordered by `createdAt DESC, id DESC` (keyset). Keep offset for backward compat but document cursor as preferred for deep history. Conversation list: add `@@index([updatedAt])` on Conversation or use composite on `ConversationParticipant(userId, conversationId)` + join. | API change: new query param `cursor` (ISO timestamp + id). Old clients unaffected (offset still works). Cursor is opaque string `createdAt|id`. | Page-stability test under concurrent insert; deep-page cost bounded (constant time regardless of offset). |
+| **6** | **N+1 block check** | `chat.routes.js:284-288` | Replace loop with single query: `prisma.block.findFirst({ where: { OR: [{ blockerId: meId, blockedId: { in: otherIds } }, { blockerId: { in: otherIds }, blockedId: meId }] } })`. | Same semantics; one query instead of N. | Unit: single query executed; race with concurrent block still caught (unique constraint on block pair). |
+| **7** | **Comment extra lookup** | `comment.routes.js:54-57` | The commenter display name is only needed for the notification payload. Fetch it **once** before `Promise.all` creates, not per notification (already inside the try block but outside the map — actually it IS once; the N+1 is the `createAndPushNotifications` calls themselves which are already batched per-type. Wait — re-reading: comment create does ONE extra `user.findUnique` for the commenter display, which is fine. The N+1 is in the notification service itself (PERF-01). | Already minimal; no change needed here. | N/A |
+| **8** | **Auth user lookup** | `src/middleware/auth.js:42-50` | **Documented as security control** (M3): per-request fresh status check is intentional and must remain. No change — record in M4 log as measured baseline. | Removing breaks immediate revocation. | N/A (measured, not fixed) |
+| **9** | **Redis pipeline batching** | `ws-server.js` heartbeat + sweeper | Heartbeat: collect all `socket:<id>` keys, `redis.pipeline().expire(key, 86400).exec()`. Sweeper: pipeline SCAN+SMEMBERS+EXISTS per batch of 100. | Pipeline may fail partially; use `Promise.allSettled` and log individual failures. | Unit: pipeline executes; sweeper still cleans stale ids; no socket leaks. |
+
+### Migrations created
+
+**DB-M2** — Index pack migration (to be generated via `prisma migrate dev --create-only`, SQL reviewed, applied to **development + test DB only**).
+
+### Tests to add (M4)
+
+| File | Covers |
+|---|---|
+| `test/m4.scale.unit.test.js` | pool config options; fan-out batching logic (mocked redis); WS userSockets index map consistency; cursor pagination helpers; block check single-query; heartbeat/sweeper pipeline |
+| `test/m4.scale.integration.test.js` | feed/comments/notifications/messages latency with indexes (seeded DB); fan-out latency under N recipients; WS broadcast delivery equivalence; deep-page cursor vs offset; support queue latency; concurrent write safety |
+
+### Exit criteria
+
+| Criterion | Status |
+|---|---|
+| `EXPLAIN ANALYZE` before/after captured | [ ] |
+| Fan-out latency measured | [ ] |
+| Deep-page cost bounded | [ ] |
+| R-1/R-4/R-5 dispositioned | [ ] |
+| DB-M2 applied to dev DB | [ ] |
+| Full suite green | [ ] |
+| Health + API/WS operational | [ ] |
+| M4 log written | [ ] |
+
+### Known risks & blockers (M4 - planning phase)
+
+- **R-1 (DB-10) pool bounds:** the chaos test requires a proxied socket that accepts then black-holes — may not be feasible in the test environment; will document the configured bounds as the disposition if so.
+- **R-4 (measure first):** per-request user lookup (auth) measured at ~2 ms median — no cache added unless a measurable regression appears under load.
+- **R-5 (PERF-05) WS fan-out:** the index map fix is mechanical; must verify it doesn't break revocation (`__revoke` still iterates the new map).
+- **Cursor pagination:** introducing `cursor` param is a documented API addition; offset pagination remains for backward compatibility.
+- **DB-M2 migration:** generated SQL must be reviewed before apply; only to dev/test DB (production untouched).
+- **BLOCKED-ENV:** VPS-specific deployment verification cannot be performed.

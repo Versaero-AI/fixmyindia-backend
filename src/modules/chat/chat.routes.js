@@ -190,10 +190,13 @@ router.get('/conversations', authRequired, async (req, res) => {
   }
 });
 
-// GET /chat/conversations/:id/messages?limit=&offset=
+// GET /chat/conversations/:id/messages?limit=&offset=&cursor=
+// Cursor format: "createdAt|id" (ISO timestamp + message UUID) for keyset pagination.
+// When cursor is provided, offset is ignored. Returns messages OLDER than cursor (for infinite scroll up).
 router.get('/conversations/:id/messages', authRequired, async (req, res) => {
   const meId = req.user.id;
   const conversationId = req.params.id;
+  const { cursor } = req.query;
 
   const page = parsePagination(req.query, { defaultLimit: 50 });
   if (!page.ok) return res.status(400).json({ error: page.error });
@@ -204,11 +207,30 @@ router.get('/conversations/:id/messages', authRequired, async (req, res) => {
       return res.status(403).json({ error: 'Not a participant in this conversation' });
     }
 
+    let where = { conversationId };
+    let orderBy = { createdAt: 'asc' };
+
+    if (cursor && typeof cursor === 'string') {
+      // Cursor pagination: keyset on (createdAt, id) for stable ordering
+      const [cursorTime, cursorId] = cursor.split('|');
+      if (cursorTime && cursorId) {
+        where = {
+          conversationId,
+          OR: [
+            { createdAt: { lt: new Date(cursorTime) } },
+            { createdAt: new Date(cursorTime), id: { lt: cursorId } }
+          ]
+        };
+        // For cursor pagination, we want OLDER messages (scrolling up), so DESC then reverse
+        orderBy = [{ createdAt: 'desc' }, { id: 'desc' }];
+      }
+    }
+
     const messages = await prisma.message.findMany({
-      where: { conversationId },
-      orderBy: { createdAt: 'asc' },
+      where,
+      orderBy,
       take: page.limit,
-      skip: page.offset,
+      skip: cursor ? 0 : page.offset, // offset ignored when cursor provided
       include: {
         sender: {
           select: { id: true, displayName: true }
@@ -216,8 +238,23 @@ router.get('/conversations/:id/messages', authRequired, async (req, res) => {
       }
     });
 
-    // ciphertext + media fields are returned as-is
-    res.json(messages);
+    // For cursor pagination, results are in DESC order; reverse to ascending for client
+    const resultMessages = cursor ? messages.reverse() : messages;
+
+    // Provide next cursor for older messages (if more results exist)
+    let nextCursor = null;
+    if (cursor && messages.length === page.limit) {
+      const oldest = messages[messages.length - 1]; // last in DESC = oldest
+      nextCursor = `${oldest.createdAt.toISOString()}|${oldest.id}`;
+    }
+
+    // Backward compatibility: when no cursor, return array directly (existing behavior)
+    // When cursor provided, return { messages, nextCursor } for keyset pagination
+    if (cursor) {
+      res.json({ messages: resultMessages, nextCursor });
+    } else {
+      res.json(resultMessages);
+    }
   } catch (err) {
     log.error({ mod: 'chat' }, 'Error listing messages:', err);
     res.status(500).json({ error: 'Server error' });
@@ -279,10 +316,18 @@ router.post('/conversations/:id/messages', authRequired, chatWriteLimiter, async
       return res.status(403).json({ error: 'Not a participant in this conversation' });
     }
 
-    // Block check against every other participant before anything is stored.
+    // Block check against every other participant — single query instead of N+1 loop.
     const otherIds = participants.map((p) => p.userId).filter((id) => id !== meId);
-    for (const otherId of otherIds) {
-      if (await isBlockedBetween(meId, otherId)) {
+    if (otherIds.length > 0) {
+      const block = await prisma.block.findFirst({
+        where: {
+          OR: [
+            { blockerId: meId, blockedId: { in: otherIds } },
+            { blockerId: { in: otherIds }, blockedId: meId }
+          ]
+        }
+      });
+      if (block) {
         return res.status(403).json({ error: 'Message not allowed due to block between users' });
       }
     }

@@ -80,72 +80,77 @@ async function createAndPushNotifications(opts = {}) {
 
   const now = new Date();
 
-  // 1) Create Notification rows (per-row so we can attach JSON)
-  const createPromises = toNotify.map(async (uId) => {
-    const messageString = body || title || null;
-    const dataJson = Object.assign({}, data || {}, {
+  // 1) Create Notification rows (batched with createMany for performance)
+  const notificationData = toNotify.map(uId => ({
+    userId: uId,
+    type,
+    message: body || title || null,
+    data: Object.assign({}, data || {}, {
       actorId: actorId || null,
       conversationId: conversationId || null,
       messageId: messageId || null,
       title: title || null,
       body: body || null
+    }),
+    createdAt: now
+  }));
+
+  let createdRows = [];
+  try {
+    // Use createMany with skipDuplicates for better performance
+    // We need individual rows for eventId, so we create them in batches
+    // and then fetch the created rows
+    await prisma.notification.createMany({
+      data: notificationData,
+      skipDuplicates: true
     });
 
-    try {
-      const row = await prisma.notification.create({
-        data: {
-          userId: uId,
-          type,
-          message: messageString,
-          data: dataJson,
-          createdAt: now
-        }
-      });
-      return row;
-    } catch (e) {
-      countNotifyFailure('create');
-      log.error({ mod: 'notify' }, 'prisma.notification.create error for user', uId, e);
-      return null;
-    }
-  });
+    // Fetch the created rows to get their IDs for push
+    createdRows = await prisma.notification.findMany({
+      where: {
+        userId: { in: toNotify },
+        type,
+        createdAt: now
+      },
+      select: { id: true, userId: true, type: true, message: true, data: true, createdAt: true }
+    });
+  } catch (e) {
+    countNotifyFailure('create');
+    log.error({ mod: 'notify' }, 'prisma.notification.createMany error', e);
+    // Fallback: per-row create for any that failed
+    const createPromises = toNotify.map(async (uId) => {
+      try {
+        const row = await prisma.notification.create({ data: notificationData.find(d => d.userId === uId) });
+        return row;
+      } catch (ee) {
+        countNotifyFailure('create');
+        log.error({ mod: 'notify' }, 'prisma.notification.create error for user', uId, ee);
+        return null;
+      }
+    });
+    createdRows = (await Promise.all(createPromises)).filter(Boolean);
+  }
 
-  const createdRows = (await Promise.all(createPromises)).filter(Boolean);
   const createdCount = createdRows.length;
 
   // 2) If messageId present -> try to create messageDelivery rows
-  if (messageId) {
+  if (messageId && createdCount > 0) {
     try {
       // ensure referenced message exists to avoid FK violation
       const messageExists = await prisma.message.findUnique({ where: { id: messageId }, select: { id: true } });
       if (!messageExists) {
         log.warn({ mod: 'notify' }, 'referenced messageId does not exist, skipping MessageDelivery creation:', messageId);
       } else {
-        const deliveries = toNotify.map(uId => ({ messageId, userId: uId }));
+        const deliveries = createdRows.map(r => ({ messageId, userId: r.userId }));
         try {
           // bulk insert, skip duplicates if supported
           await prisma.messageDelivery.createMany({ data: deliveries, skipDuplicates: true });
         } catch (e) {
           // fallback per-row create with best-effort ignore of FK/duplicate errors
           log.warn({ mod: 'notify' }, 'createMany messageDelivery failed, falling back to per-row create:', e);
-          for (const d of deliveries) {
-            try {
-              await prisma.messageDelivery.create({
-                data: {
-                  messageId: d.messageId,
-                  userId: d.userId
-                }
-              });
-            } catch (ee) {
-              // ignore FK/unique errors
-              // log only unexpected errors
-              const msg = (ee && ee.message) || String(ee);
-              if (msg.includes('Foreign key') || msg.includes('constraint') || msg.includes('duplicate')) {
-                // expected possible error - ignore
-              } else {
-                log.warn({ mod: 'notify' }, 'messageDelivery.create error for', d, ee);
-              }
-            }
-          }
+          await Promise.allSettled(deliveries.map(d =>
+            prisma.messageDelivery.create({ data: d }).catch(() => {})
+          ));
         }
       }
     } catch (outerErr) {
@@ -153,8 +158,9 @@ async function createAndPushNotifications(opts = {}) {
     }
   }
 
-  // 3) Publish events (Redis & MQTT fallback)
-  for (const notifRow of createdRows) {
+  // 3) Publish events (Redis stream + pub/sub) — batched with Promise.all
+  // Build payloads for all created notifications
+  const pushPromises = createdRows.map(async (notifRow) => {
     const uId = notifRow.userId;
     const payload = {
       type: 'notification',
@@ -166,6 +172,7 @@ async function createAndPushNotifications(opts = {}) {
       sentAt: notifRow.createdAt ? new Date(notifRow.createdAt).getTime() : Date.now()
     };
 
+    // Publish to Redis stream + pub/sub (fire-and-forget, never fails the response)
     try {
       await publishUserEvent(uId, payload);
     } catch (e) {
@@ -173,7 +180,7 @@ async function createAndPushNotifications(opts = {}) {
       log.warn({ mod: 'notify' }, 'publish error for user', uId, e && e.message);
     }
 
-    // check for connected sockets
+    // Check for connected sockets (batched)
     let sockets = [];
     try {
       sockets = await redis.smembers(`user:sockets:${uId}`);
@@ -182,8 +189,8 @@ async function createAndPushNotifications(opts = {}) {
       log.warn({ mod: 'notify' }, 'smembers error', e && e.message);
     }
 
+    // Fallback: MQTT push if no connected sockets
     if (!sockets || sockets.length === 0) {
-      // fallback: MQTT push
       const pushPayload = {
         type: 'notification',
         title: payload.title || 'New activity',
@@ -202,7 +209,10 @@ async function createAndPushNotifications(opts = {}) {
         log.error({ mod: 'notify' }, 'mqtt publish error', e);
       }
     }
-  }
+  });
+
+  // Execute all push operations in parallel (fire-and-forget)
+  await Promise.allSettled(pushPromises);
 
   return { created: createdCount };
 }

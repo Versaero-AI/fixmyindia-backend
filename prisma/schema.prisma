@@ -143,6 +143,10 @@ model Post {
 
   votes         PostVote[]
   comments      Comment[]
+
+  @@index([status, createdAt])
+  @@index([state, district, createdAt])
+  @@index([userId])
 }
 
 
@@ -168,6 +172,9 @@ model Comment {
   text      String
   status    String   @default("active") // active, removed
   createdAt DateTime @default(now())
+
+  @@index([postId, createdAt])
+  @@index([userId])
 }
 
 model Report {
@@ -191,6 +198,7 @@ model Report {
   // Historical duplicates were deduped by the migration that introduced
   // this constraint (keep the earliest report per key).
   @@unique([reporterId, targetType, targetId])
+  @@index([status, createdAt])
 }
 
 model ModerationAction {
@@ -202,6 +210,8 @@ model ModerationAction {
   action      String   // 'remove_post', 'ban_user', etc.
   reason      String
   createdAt   DateTime @default(now())
+
+  @@index([targetType, targetId])
 }
 
 model Follow {
@@ -215,6 +225,8 @@ model Follow {
   @@unique([followerId, followingId])
   @@index([followingId])
   @@index([followerId])
+  @@index([followerId, createdAt])
+  @@index([followingId, createdAt])
 }
 
 
@@ -272,6 +284,7 @@ model Message {
 
   @@index([conversationId])
   @@index([senderId])
+  @@index([conversationId, createdAt])
 }
 
 
@@ -325,6 +338,8 @@ model Notification {
   readAt    DateTime?
 
   @@index([userId, isRead])
+  @@index([userId, createdAt])
+  @@index([userId, isRead, createdAt])
 }
 
 
@@ -344,6 +359,9 @@ model SupportTicket {
   updatedAt    DateTime         @updatedAt
 
   messages     SupportMessage[]
+
+  @@index([userId, createdAt])
+  @@index([createdAt])
 }
 
 model SupportMessage {
