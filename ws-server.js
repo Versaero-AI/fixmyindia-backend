@@ -37,6 +37,7 @@ const NODE_ID = `${process.env.HOSTNAME || 'node'}:${process.pid}:${crypto.rando
 const __wsPortRaw = process.env.WS_PORT || process.env.PORT_WS || process.env.PORT || '4001';
 const parsed = parseInt(String(__wsPortRaw).replace(/[^0-9]/g, ''), 10);
 const WS_PORT = Number.isFinite(parsed) && parsed > 0 ? parsed : 4001;
+const BIND_HOST = process.env.BIND_HOST || '127.0.0.1';
 
 // ---------------------------------------------------------------------------
 // Connection policy (findings 3B / 3C)
@@ -206,8 +207,8 @@ try {
     log.error({ mod: 'ws' }, 'failed to start WebSocket server:', err && err.message);
     process.exit(1);
   });
-  httpServer.listen(WS_PORT, () => {
-    log.info({ mod: 'ws', nodeId: NODE_ID }, `listening on ws://0.0.0.0:${WS_PORT}`);
+  httpServer.listen(WS_PORT, BIND_HOST, () => {
+    log.info({ mod: 'ws', nodeId: NODE_ID }, `listening on ws://${BIND_HOST}:${WS_PORT}`);
     metrics.setGauge('ws_nodes_total', {}, 1);
   });
 } catch (e) {

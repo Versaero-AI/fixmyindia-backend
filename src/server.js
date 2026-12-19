@@ -187,13 +187,17 @@ app.use((err, req, res, next) => {
 // Boot
 // ---------------------------------------------------------------------------
 
-// init WhatsApp on startup (non-fatal if it fails)
-whatsapp.init().catch((err) => {
-  log.error({ mod: 'whatsapp' }, 'WhatsApp init error:', err);
-});
+// External WhatsApp pairing is opt-in; keep it disabled in local development.
+if (process.env.ENABLE_WHATSAPP === 'true') {
+  whatsapp.init().catch((err) => {
+    log.error({ mod: 'whatsapp' }, 'WhatsApp init error:', err);
+  });
+}
 
 const PORT = process.env.PORT || 4000;
-const server = app.listen(PORT, () => {
+// Bind to loopback by default; expose publicly only behind an explicitly configured proxy.
+const BIND_HOST = process.env.BIND_HOST || '127.0.0.1';
+const server = app.listen(PORT, BIND_HOST, () => {
   log.info({ mod: 'http' }, `FixMyIndia API running on port ${PORT} (env: ${process.env.NODE_ENV || 'development'})`);
 });
 
