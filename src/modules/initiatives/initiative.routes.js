@@ -10,6 +10,7 @@ const log = require('../../lib/logger');
 const { publicPostView } = require('../../lib/locationPrivacy');
 const { canTransitionInitiativeStatus } = require('../../lib/initiativeLifecycle');
 const { canTransitionVolunteerStatus } = require('../../lib/volunteerLifecycle');
+const { canTransitionMilestoneStatus } = require('../../lib/initiativeMilestoneLifecycle');
 
 const slug = (value) => `${String(value).toLowerCase().normalize('NFKD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 60) || 'initiative'}-${crypto.randomBytes(4).toString('hex')}`;
 const optional = (value) => value == null || value === '' ? null : String(value).trim();
@@ -158,6 +159,88 @@ router.patch('/:id/volunteer-applications/:applicationId/withdraw', authRequired
     const updated = await prisma.volunteerApplication.update({ where: { id: current.id }, data: { status: 'withdrawn' } });
     return res.json(updated);
   } catch (err) { log.error({ mod: 'initiatives', reqId: req.id }, 'Volunteer withdrawal failed:', err); return res.status(500).json({ error: 'Server error' }); }
+});
+
+
+// Public progress is limited to published initiatives and never exposes private evidence metadata.
+router.get('/:id/milestones', async (req, res) => {
+  const page = parsePagination(req.query, { defaultLimit: 20 });
+  if (!page.ok) return res.status(400).json({ error: page.error });
+  try {
+    const initiative = await prisma.initiative.findFirst({ where: { id: req.params.id, status: 'published', organization: { verificationStatus: 'verified' } }, select: { id: true } });
+    if (!initiative) return res.status(404).json({ error: 'Initiative not found' });
+    const rows = await prisma.initiativeMilestone.findMany({ where: { initiativeId: initiative.id }, orderBy: [{ createdAt: 'asc' }], take: page.limit, skip: page.offset, select: { id: true, title: true, description: true, status: true, targetDate: true, completedAt: true, createdAt: true, updatedAt: true, _count: { select: { evidence: true } } } });
+    return res.json(rows.map(({ _count, ...row }) => ({ ...row, evidenceCount: _count.evidence, completionType: row.status === 'completed' ? 'organisation_reported' : null })));
+  } catch (err) { log.error({ mod: 'initiatives', reqId: req.id }, 'Milestone listing failed:', err); return res.status(500).json({ error: 'Server error' }); }
+});
+
+router.post('/:id/milestones', authRequired, requireKycVerified, postWriteLimiter, async (req, res) => {
+  const b = req.body || {};
+  const errors = [boundedText(b.title, { min: 3, max: 160, name: 'title' }), boundedText(b.description, { max: 2000, name: 'description', required: false })].filter(Boolean);
+  if (errors.length) return res.status(400).json({ error: errors[0] });
+  const targetDate = b.targetDate ? new Date(b.targetDate) : null;
+  if (targetDate && Number.isNaN(targetDate.getTime())) return res.status(400).json({ error: 'targetDate must be a valid ISO date value' });
+  try {
+    const initiative = await prisma.initiative.findUnique({ where: { id: req.params.id }, select: { id: true, organizationId: true, status: true } });
+    if (!initiative) return res.status(404).json({ error: 'Initiative not found' });
+    if (!['draft', 'published', 'paused'].includes(initiative.status)) return res.status(409).json({ error: 'Milestones cannot be added to a completed or cancelled initiative' });
+    if (!await managedOrganization(req.user.id, initiative.organizationId)) return res.status(403).json({ error: 'Verified organisation owner or admin access required' });
+    const row = await prisma.initiativeMilestone.create({ data: { initiativeId: initiative.id, createdById: req.user.id, title: b.title.trim(), description: optional(b.description), targetDate } });
+    return res.status(201).json(row);
+  } catch (err) { log.error({ mod: 'initiatives', reqId: req.id }, 'Milestone creation failed:', err); return res.status(500).json({ error: 'Server error' }); }
+});
+
+router.patch('/:id/milestones/:milestoneId', authRequired, requireKycVerified, postWriteLimiter, async (req, res) => {
+  const b = req.body || {};
+  if (!Object.keys(b).some(k => ['title', 'description', 'targetDate', 'status'].includes(k))) return res.status(400).json({ error: 'At least one milestone field is required' });
+  if (b.title !== undefined) { const e = boundedText(b.title, { min: 3, max: 160, name: 'title' }); if (e) return res.status(400).json({ error: e }); }
+  if (b.description !== undefined) { const e = boundedText(b.description, { max: 2000, name: 'description', required: false }); if (e) return res.status(400).json({ error: e }); }
+  if (b.status !== undefined && !['planned', 'in_progress', 'completed'].includes(b.status)) return res.status(400).json({ error: 'Invalid milestone status' });
+  const targetDate = b.targetDate === null || b.targetDate === '' ? null : b.targetDate === undefined ? undefined : new Date(b.targetDate);
+  if (targetDate && Number.isNaN(targetDate.getTime())) return res.status(400).json({ error: 'targetDate must be a valid ISO date value' });
+  try {
+    const current = await prisma.initiativeMilestone.findFirst({ where: { id: req.params.milestoneId, initiativeId: req.params.id }, include: { initiative: { select: { organizationId: true, status: true } } } });
+    if (!current) return res.status(404).json({ error: 'Milestone not found' });
+    if (!await managedOrganization(req.user.id, current.initiative.organizationId)) return res.status(403).json({ error: 'Verified organisation owner or admin access required' });
+    if (['completed', 'cancelled'].includes(current.initiative.status)) return res.status(409).json({ error: 'Milestones on completed or cancelled initiatives are read-only' });
+    if (b.status !== undefined && !canTransitionMilestoneStatus(current.status, b.status)) return res.status(409).json({ error: `Cannot change milestone from ${current.status} to ${b.status}` });
+    const data = {};
+    if (b.title !== undefined) data.title = b.title.trim();
+    if (b.description !== undefined) data.description = optional(b.description);
+    if (targetDate !== undefined) data.targetDate = targetDate;
+    if (b.status !== undefined) { data.status = b.status; if (b.status === 'completed') data.completedAt = new Date(); }
+    const row = await prisma.initiativeMilestone.update({ where: { id: current.id }, data });
+    return res.json({ ...row, completionType: row.status === 'completed' ? 'organisation_reported' : null });
+  } catch (err) { log.error({ mod: 'initiatives', reqId: req.id }, 'Milestone update failed:', err); return res.status(500).json({ error: 'Server error' }); }
+});
+
+router.post('/:id/milestones/:milestoneId/evidence', authRequired, requireKycVerified, postWriteLimiter, async (req, res) => {
+  const uploadId = req.body && req.body.uploadId;
+  const error = boundedText(uploadId, { min: 1, max: 64, name: 'uploadId' });
+  if (error) return res.status(400).json({ error });
+  try {
+    const milestone = await prisma.initiativeMilestone.findFirst({ where: { id: req.params.milestoneId, initiativeId: req.params.id }, include: { initiative: { select: { organizationId: true, status: true } } } });
+    if (!milestone) return res.status(404).json({ error: 'Milestone not found' });
+    if (!await managedOrganization(req.user.id, milestone.initiative.organizationId)) return res.status(403).json({ error: 'Verified organisation owner or admin access required' });
+    if (['completed', 'cancelled'].includes(milestone.initiative.status)) return res.status(409).json({ error: 'Evidence cannot be added to a completed or cancelled initiative' });
+    const upload = await prisma.upload.findFirst({ where: { id: uploadId, ownerId: req.user.id, visibility: 'private' }, select: { id: true, mimeType: true, sizeBytes: true } });
+    if (!upload) return res.status(404).json({ error: 'Owned private upload not found' });
+    const row = await prisma.initiativeMilestoneEvidence.create({ data: { milestoneId: milestone.id, uploadId: upload.id, uploadedById: req.user.id }, select: { id: true, milestoneId: true, createdAt: true, upload: { select: { mimeType: true, sizeBytes: true } } } });
+    return res.status(201).json(row);
+  } catch (err) {
+    if (err.code === 'P2002') return res.status(409).json({ error: 'This upload is already attached to the milestone' });
+    log.error({ mod: 'initiatives', reqId: req.id }, 'Milestone evidence attachment failed:', err); return res.status(500).json({ error: 'Server error' });
+  }
+});
+
+router.get('/:id/milestones/:milestoneId/evidence', authRequired, requireKycVerified, async (req, res) => {
+  try {
+    const milestone = await prisma.initiativeMilestone.findFirst({ where: { id: req.params.milestoneId, initiativeId: req.params.id }, include: { initiative: { select: { organizationId: true } } } });
+    if (!milestone) return res.status(404).json({ error: 'Milestone not found' });
+    if (!await managedOrganization(req.user.id, milestone.initiative.organizationId)) return res.status(403).json({ error: 'Verified organisation owner or admin access required' });
+    const rows = await prisma.initiativeMilestoneEvidence.findMany({ where: { milestoneId: milestone.id }, orderBy: { createdAt: 'desc' }, select: { id: true, createdAt: true, upload: { select: { mimeType: true, sizeBytes: true } } } });
+    return res.json(rows);
+  } catch (err) { log.error({ mod: 'initiatives', reqId: req.id }, 'Milestone evidence listing failed:', err); return res.status(500).json({ error: 'Server error' }); }
 });
 
 router.get('/:id/issues', async (req, res) => {

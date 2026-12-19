@@ -2311,3 +2311,16 @@ An initiative marked `completed` is an organisation-reported initiative status o
 - `PATCH /initiatives/:id/volunteer-applications/:applicationId/withdraw` — applicant withdraws an applied or approved application.
 
 Volunteer application lifecycle: `applied → approved|rejected|withdrawn`; `approved → completed|withdrawn`. Rejected, withdrawn and completed applications are terminal. Applications do not grant organisation membership.
+
+
+### Initiative milestones and private progress evidence
+
+Verified organisation owners/admins can create and update milestones for draft, published or paused initiatives. Milestone status transitions are `planned` → `in_progress` → `completed` (a planned milestone may also be marked completed). A completed milestone is an organisation-reported completion only; it is not an independently verified outcome.
+
+- `GET /initiatives/:id/milestones` — public progress for a published initiative; includes evidence counts, never private file identifiers or URLs.
+- `POST /initiatives/:id/milestones` — create `{ title, description?, targetDate? }`.
+- `PATCH /initiatives/:id/milestones/:milestoneId` — update milestone fields/status.
+- `POST /initiatives/:id/milestones/:milestoneId/evidence` — attach `{ uploadId }` for an upload owned by the caller with `visibility=private`. Upload through `POST /storage/upload?visibility=private` first.
+- `GET /initiatives/:id/milestones/:milestoneId/evidence` — organisation managers only; returns evidence metadata, not storage paths.
+
+Evidence files remain private and are not published by attaching them to a milestone. Independent outcome verification will be implemented separately.

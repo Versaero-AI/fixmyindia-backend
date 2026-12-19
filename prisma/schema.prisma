@@ -48,6 +48,8 @@ model User {
 
   // Uploaded files (nullable owner: legacy/backfilled rows)
   uploads           Upload[]
+  createdInitiativeMilestones InitiativeMilestone[] @relation("InitiativeMilestoneCreator")
+  uploadedInitiativeEvidence InitiativeMilestoneEvidence[] @relation("InitiativeEvidenceUploader")
   ownedOrganizations Organization[] @relation("OrganizationOwner")
   verifiedOrganizations Organization[] @relation("OrganizationVerifier")
   organizationMemberships OrganizationMember[]
@@ -470,6 +472,7 @@ model Upload {
   sizeBytes   Int
   createdAt   DateTime @default(now())
 
+  initiativeEvidence InitiativeMilestoneEvidence[]
   @@index([ownerId])
 }
 
@@ -535,6 +538,7 @@ model Initiative {
   createdBy      User @relation("InitiativeCreator", fields: [createdById], references: [id], onDelete: Restrict)
   issues         InitiativeIssue[]
   volunteerApplications VolunteerApplication[]
+  milestones     InitiativeMilestone[]
   @@index([organizationId, status, createdAt])
   @@index([status, state, district])
 }
@@ -552,6 +556,40 @@ model InitiativeIssue {
   @@index([postId])
 }
 
+
+// Organisation-reported delivery milestones. Completion here is self-reported;
+// independent outcome verification is a separate workflow and model.
+model InitiativeMilestone {
+  id           String   @id @default(uuid())
+  initiativeId String
+  createdById  String
+  title        String
+  description  String?
+  status       String   @default("planned") // planned, in_progress, completed
+  targetDate   DateTime?
+  completedAt  DateTime?
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+  initiative   Initiative @relation(fields: [initiativeId], references: [id], onDelete: Cascade)
+  createdBy    User @relation("InitiativeMilestoneCreator", fields: [createdById], references: [id], onDelete: Restrict)
+  evidence     InitiativeMilestoneEvidence[]
+  @@index([initiativeId, status, createdAt])
+}
+
+// Evidence remains private. Public milestone responses expose only evidence
+// counts, never upload identifiers, storage names or private file URLs.
+model InitiativeMilestoneEvidence {
+  id           String   @id @default(uuid())
+  milestoneId  String
+  uploadId     String
+  uploadedById String
+  createdAt    DateTime @default(now())
+  milestone    InitiativeMilestone @relation(fields: [milestoneId], references: [id], onDelete: Cascade)
+  upload       Upload @relation(fields: [uploadId], references: [id], onDelete: Restrict)
+  uploadedBy   User @relation("InitiativeEvidenceUploader", fields: [uploadedById], references: [id], onDelete: Restrict)
+  @@unique([milestoneId, uploadId])
+  @@index([milestoneId, createdAt])
+}
 
 // Volunteer applications are distinct from organisation membership and from
 // initiative outcome verification. Approval records participation permission.
