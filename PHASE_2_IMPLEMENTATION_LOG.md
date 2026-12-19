@@ -897,3 +897,15 @@ Existing test suite covers all changes (no new test files needed — M4 is optim
 ## M6 — Verify & Document
 
 *Pending — not started.*
+
+
+## M7 — Final functional gap closure (2026-12-19)
+
+- Government case summary transitions now follow an explicit one-way lifecycle, including the previously missing pending-verification state. Acknowledgement, action, resolution evidence and independent verification are required before the corresponding summary status is accepted. Rejection requires a reason; resolved/rejected cases cannot be reopened.
+- Government status changes and independent verification serialize on the parent Post row. Verification requires a separate moderator/admin, a private resolution evidence upload, and a pending-verification case state. The verified event, resolved summary, privileged audit row and status mutation commit together. Reporter and voter notifications run after commit and are best-effort.
+- Government resolution evidence has a reviewer-only path; the file delivery layer separately checks that the requester is an active moderator/admin and that the private upload is attached to a delivery/resolution event.
+- Direct 1:1 conversation creation now uses a canonical pair key with a database unique index. The migration backfills the oldest existing 1:1 thread per pair, retains duplicate history without assigning duplicate keys, and leaves group conversations untouched. A P2002 race returns the winning canonical thread.
+- Issue reports now support up to eight public attachments in an ordered PostAttachment relation. Existing classified public primary images are backfilled. The API keeps imageUrl for compatibility and exposes only safe /files paths, MIME type, size and order.
+- Tests added: government lifecycle and route atomicity, private resolution evidence access, canonical conversation pair/migration behavior, and post attachment serialization/migration behavior. Guarded integration coverage for simultaneous conversation creation is included in M2.
+- Verification: Prisma validate/generate passed; selected unit suite 432/432; Postman lint 83 requests; git diff --check clean.
+- Deployment status: new migrations have not yet been applied to Roxy. Take a fresh development DB backup, run migrate deploy and smoke tests before considering this milestone deployed. Production remains untouched.

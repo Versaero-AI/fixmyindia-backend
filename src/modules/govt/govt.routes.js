@@ -9,10 +9,11 @@ const { parsePagination } = require('../../lib/pagination');
 const { boundedText, LIMITS } = require('../../lib/validators');
 const { govtWriteLimiter } = require('../../middleware/rateLimit');
 const { isRecordMissing } = require('../../lib/prismaErrors');
-const { canCreateGovernmentCaseEvent, canIndependentlyVerifyResolution } = require('../../lib/governmentCaseLifecycle');
+const { canCreateGovernmentCaseEvent, canIndependentlyVerifyResolution, canTransitionGovernmentStatus } = require('../../lib/governmentCaseLifecycle');
 const log = require('../../lib/logger');
 const { createPrivilegedAudit } = require('../../lib/privilegedAudit');
 const { publicGovernmentCaseEventView } = require('../../lib/governmentCaseView');
+const { createAndPushNotifications } = require('../notifications/service');
 
 // Middleware: only govt (or admin) users, and loads the requester's
 // authoritative jurisdiction assignment from the DB (never from the client).
@@ -98,6 +99,13 @@ router.get('/posts', authRequired, govtOnly, async (req, res) => {
       include: {
         _count: {
           select: { votes: true, comments: true }
+        },
+        attachments: {
+          orderBy: { position: 'asc' },
+          select: {
+            position: true,
+            upload: { select: { storageName: true, mimeType: true, sizeBytes: true } }
+          }
         }
       }
     });
@@ -125,7 +133,7 @@ router.get('/posts', authRequired, govtOnly, async (req, res) => {
 });
 
 // POST /govt/posts/:id/status
-// { govtStatus: "acknowledged"|"in_progress"|"resolved"|"rejected", govtNote? }
+// { govtStatus: "acknowledged"|"in_progress"|"pending_verification"|"resolved"|"rejected", govtNote? }
 // govtWriteLimiter: per-USER write budget (API-07) — 60/min, mounted BEFORE
 // govtOnly so a non-govt token-holder flooding the route is throttled too
 // (the role check itself must not be an unbounded response source).
@@ -133,7 +141,7 @@ router.post('/posts/:id/status', authRequired, govtWriteLimiter, govtOnly, async
   const postId = req.params.id;
   const { govtStatus, govtNote } = req.body;
 
-  const allowed = ['acknowledged', 'in_progress', 'resolved', 'rejected'];
+  const allowed = ['acknowledged', 'in_progress', 'pending_verification', 'resolved', 'rejected'];
   if (!govtStatus || !allowed.includes(govtStatus)) {
     return res.status(400).json({ error: 'Invalid govtStatus' });
   }
@@ -141,91 +149,83 @@ router.post('/posts/:id/status', authRequired, govtWriteLimiter, govtOnly, async
   const noteErr = boundedText(govtNote, { max: LIMITS.govtNote, name: 'govtNote', required: false });
   if (noteErr) return res.status(400).json({ error: noteErr });
 
+  const nextNote = govtNote ? govtNote.trim() : null;
   try {
-    // The target post must lie inside the requester's jurisdiction.
-    const target = await prisma.post.findUnique({
-      where: { id: postId },
-      select: { id: true, userId: true, state: true, district: true, govtStatus: true, govtNote: true }
-    });
-    if (!target) {
-      return res.status(404).json({ error: 'Post not found' });
-    }
-
-    const inJurisdiction = isPostInJurisdiction({
-      isAdmin: req.user.roles.includes('ADMIN'),
-      jurisdiction: req.govtJurisdiction,
-      post: target
-    });
-    if (!inJurisdiction) {
-      return res
-        .status(403)
-        .json({ error: 'Post is outside your assigned jurisdiction' });
-    }
-
-    // Status change + owner notification commit together (DB-01): a failure
-    // in the notification can no longer leave a half-recorded status update
-    // (nor turn a committed one into a 500).
-    const nextNote = govtNote || null;
-    const updatedAt = new Date();
-    const ops = [
-      prisma.post.update({
+    // Lock the parent issue so two officers cannot race status transitions.
+    // The lifecycle and jurisdiction are re-read under the same transaction.
+    const result = await prisma.$transaction(async tx => {
+      await tx.$queryRawUnsafe('SELECT "id" FROM "Post" WHERE "id" = $1 FOR UPDATE', postId);
+      const target = await tx.post.findUnique({
         where: { id: postId },
-        data: {
-          govtStatus,
-          govtNote: nextNote,
-          govtStatusUpdatedAt: updatedAt
+        select: {
+          id: true, userId: true, state: true, district: true, status: true,
+          govtStatus: true, govtNote: true
         }
-      }),
-      // Notify post owner
-      prisma.notification.create({
-        data: {
-          userId: target.userId,
-          type: 'govt_update',
-          message: `Government updated status of your issue to "${govtStatus}"`,
-          data: { postId, govtStatus, govtNote: nextNote }
-        }
-      })
-    ];
-    const previousStatus = target.govtStatus || 'none';
-    const noteChanged = Boolean(target.govtNote) !== Boolean(nextNote);
-    if (previousStatus !== govtStatus || noteChanged) {
-      ops.push(createPrivilegedAudit(prisma, req, {
+      });
+      if (!target) return { missing: true };
+      if (!isPostInJurisdiction({
+        isAdmin: req.user.roles.includes('ADMIN'),
+        jurisdiction: req.govtJurisdiction,
+        post: target
+      })) return { forbidden: true };
+
+      const events = await tx.governmentCaseEvent.findMany({
+        where: { postId },
+        orderBy: { createdAt: 'asc' },
+        select: { eventType: true, actorId: true, createdAt: true }
+      });
+      const previousStatus = target.govtStatus || 'none';
+      const transition = canTransitionGovernmentStatus(previousStatus, govtStatus, events, nextNote);
+      if (!transition.ok) return { conflict: transition.error };
+      if (transition.unchanged) return { conflict: 'Government status is already set to this value' };
+
+      const updatedAt = new Date();
+      const post = await tx.post.update({
+        where: { id: postId },
+        data: { govtStatus, govtNote: nextNote, govtStatusUpdatedAt: updatedAt },
+        include: { attachments: { orderBy: { position: 'asc' }, select: { position: true, upload: { select: { storageName: true, mimeType: true, sizeBytes: true } } } } }
+      });
+
+      await createPrivilegedAudit(tx, req, {
         sourceModule: 'govt',
         targetType: 'post',
         targetId: postId,
         action: 'govt_status_change',
-        reason: `Government status changed from ${previousStatus} to ${govtStatus}`,
+        reason: 'Government status changed from ' + previousStatus + ' to ' + govtStatus,
         before: { govtStatus: previousStatus, notePresent: Boolean(target.govtNote) },
         after: { govtStatus, notePresent: Boolean(nextNote) },
-      }));
-    }
-    const [post] = await prisma.$transaction(ops);
+      });
+      return { post };
+    });
 
-    // S-6 (Phase 1 follow-up): the status update re-reads the row through
-    // prisma.post.update, which returns the FULL raw Post — including the
-    // author's `userId`. A government user updating an anonymous issue would
-    // learn who filed it. Apply the same shared masking as the create
-    // response, the feed, the detail endpoint and the government listing.
-    // The transaction (status change + owner notification) is untouched: only
-    // the response is serialised, and non-anonymous posts are returned as-is.
-    //
-    // LOC-7 / correction 3 (location privacy): the status-update response is
-    // a BROWSING-shaped payload for EVERY audience — administrator, in-
-    // jurisdiction responder, anyone. exactLocation() was removed from this
-    // call site because "an update was acknowledged" is not a field-dispatch
-    // brief: the responder keeps the operational workflow (status, note,
-    // timestamp, owner notification) but reads the same 2-dp approximation as
-    // every other surface. ADMIN reaching this route through govtOnly therefore
-    // no longer inherits exact coordinates either (correction 1). If a future
-    // field-response workflow needs the precise point, it must be a separate,
-    // explicitly authorised and audited capability — see
-    // PHASE_1_LOCATION_PRIVACY_CORRECTIONS_REPORT.md §7.
-    res.json(publicPostView(post));
-  } catch (err) {
-    // Post deleted between the jurisdiction check and the update (P2025).
-    if (isRecordMissing(err)) {
-      return res.status(404).json({ error: 'Post not found' });
+    if (result.missing) return res.status(404).json({ error: 'Post not found' });
+    if (result.forbidden) return res.status(403).json({ error: 'Post is outside your assigned jurisdiction' });
+    if (result.conflict) return res.status(409).json({ error: result.conflict });
+
+    // Notify the reporter and everyone who voted on the issue. This is a
+    // post-commit side effect: delivery failure must never undo a valid case
+    // transition or turn a committed update into a 500 response.
+    try {
+      const voters = await prisma.postVote.findMany({
+        where: { postId },
+        select: { userId: true }
+      });
+      const recipients = [...new Set([result.post.userId, ...voters.map(row => row.userId)])];
+      await createAndPushNotifications({
+        type: 'govt_update',
+        actorId: req.user.id,
+        recipients,
+        title: 'Government updated your issue',
+        body: 'Government status changed to "' + govtStatus + '"' + (nextNote ? ': ' + nextNote : ''),
+        data: { postId, govtStatus },
+        skipIfMuted: false
+      });
+    } catch (notifyErr) {
+      log.error({ mod: 'govt', reqId: req.id }, 'government status committed but voter notification failed:', notifyErr);
     }
+    res.json(publicPostView(result.post));
+  } catch (err) {
+    if (isRecordMissing(err)) return res.status(404).json({ error: 'Post not found' });
     log.error({ mod: 'govt', reqId: req.id }, 'Error updating govt status:', err);
     res.status(500).json({ error: 'Server error' });
   }
@@ -255,7 +255,8 @@ router.post('/posts/:id/events', authRequired, govtWriteLimiter, govtOnly, async
   const channelError = boundedText(b.channel, { min: 2, max: 80, name: 'channel', required: b.eventType === 'delivery_recorded' });
   const referenceError = boundedText(b.reference, { min: 2, max: 160, name: 'reference', required: b.eventType === 'delivery_recorded' });
   const noteError = boundedText(b.note, { max: 1500, name: 'note', required: false });
-  const uploadError = b.uploadId === undefined && b.eventType !== 'delivery_recorded' ? null : boundedText(b.uploadId, { min: 1, max: 64, name: 'uploadId', required: b.eventType === 'delivery_recorded' });
+  const evidenceRequired = ['delivery_recorded', 'resolution_reported'].includes(b.eventType);
+  const uploadError = b.uploadId === undefined && !evidenceRequired ? null : boundedText(b.uploadId, { min: 1, max: 64, name: 'uploadId', required: evidenceRequired });
   if (authorityError || channelError || referenceError || noteError || uploadError) return res.status(400).json({ error: authorityError || channelError || referenceError || noteError || uploadError });
   try {
     const post = await prisma.post.findUnique({ where: { id: req.params.id }, select: { id: true, state: true, district: true, status: true } });
@@ -275,10 +276,10 @@ router.post('/posts/:id/events', authRequired, govtWriteLimiter, govtOnly, async
     }
     if (!canCreateGovernmentCaseEvent(b.eventType, events)) return res.status(409).json({ error: 'The required preceding government case event is missing or this event already exists' });
     let uploadId = null;
-    if (b.eventType === 'delivery_recorded') {
+    if (evidenceRequired) {
       const upload = await prisma.upload.findFirst({ where: { id: b.uploadId, ownerId: req.user.id, visibility: 'private' }, select: { id: true } });
-      if (!upload) return res.status(404).json({ error: 'Owned private delivery evidence upload not found' });
-      if (has('delivery_recorded')) return res.status(409).json({ error: 'Delivery has already been recorded; use a separate follow-up workflow for another attempt' });
+      if (!upload) return res.status(404).json({ error: 'Owned private government case evidence upload not found' });
+      if (b.eventType === 'delivery_recorded' && has('delivery_recorded')) return res.status(409).json({ error: 'Delivery has already been recorded; use a separate follow-up workflow for another attempt' });
       uploadId = upload.id;
     }
     // Serialize event creation on the parent post. The lifecycle is append-only,
@@ -288,7 +289,7 @@ router.post('/posts/:id/events', authRequired, govtWriteLimiter, govtOnly, async
       await tx.$queryRaw`SELECT "id" FROM "Post" WHERE "id" = ${post.id} FOR UPDATE`;
       const latestEvents = await tx.governmentCaseEvent.findMany({ where: { postId: post.id }, orderBy: { createdAt: 'asc' }, select: { eventType: true, createdAt: true } });
       if (!canCreateGovernmentCaseEvent(b.eventType, latestEvents)) return { conflict: true };
-      if (b.eventType === 'delivery_recorded') {
+      if (evidenceRequired) {
         const upload = await tx.upload.findFirst({ where: { id: b.uploadId, ownerId: req.user.id, visibility: 'private' }, select: { id: true } });
         if (!upload) return { missingUpload: true };
         uploadId = upload.id;
@@ -296,12 +297,30 @@ router.post('/posts/:id/events', authRequired, govtWriteLimiter, govtOnly, async
       const row = await tx.governmentCaseEvent.create({ data: { postId: post.id, actorId: req.user.id, eventType: b.eventType, authorityName: b.authorityName ? b.authorityName.trim() : null, channel: b.channel ? b.channel.trim() : null, reference: b.reference ? b.reference.trim() : null, note: b.note ? b.note.trim() : null, uploadId }, select: { id: true, eventType: true, authorityName: true, channel: true, reference: true, note: true, createdAt: true } });
       return { row };
     });
-    if (result.missingUpload) return res.status(404).json({ error: 'Owned private delivery evidence upload not found' });
+    if (result.missingUpload) return res.status(404).json({ error: 'Owned private government case evidence upload not found' });
     if (result.conflict) return res.status(409).json({ error: 'The required preceding government case event is missing or this event already exists' });
     return res.status(201).json(result.row);
   } catch (err) {
     if (err.code === 'P2002') return res.status(409).json({ error: 'This government case event has already been recorded' });
     log.error({ mod: 'govt', reqId: req.id }, 'Government event creation failed:', err); return res.status(500).json({ error: 'Server error' });
+  }
+});
+
+// Reviewers receive a private file path only for evidence attached to this
+// exact case event. fileRoutes performs the second, file-level reviewer check.
+router.get('/posts/:id/events/:eventId/evidence', authRequired, requireAnyRole(['moderator', 'admin']), async (req, res) => {
+  try {
+    const event = await prisma.governmentCaseEvent.findFirst({
+      where: { id: req.params.eventId, postId: req.params.id, eventType: 'resolution_reported' },
+      select: { upload: { select: { storageName: true, visibility: true } } }
+    });
+    if (!event || !event.upload || event.upload.visibility !== 'private') {
+      return res.status(404).json({ error: 'Resolution evidence not found' });
+    }
+    return res.json({ path: '/files/' + event.upload.storageName, visibility: 'private' });
+  } catch (err) {
+    log.error({ mod: 'govt', reqId: req.id }, 'Government resolution evidence lookup failed:', err);
+    return res.status(500).json({ error: 'Server error' });
   }
 });
 
@@ -312,17 +331,88 @@ router.post('/posts/:id/events/verify-resolution', authRequired, requireAnyRole(
   const error = boundedText(note, { min: 3, max: 1500, name: 'note' });
   if (error) return res.status(400).json({ error });
   try {
-    const post = await prisma.post.findUnique({ where: { id: req.params.id }, select: { id: true, state: true, district: true, status: true } });
-    if (!post || post.status !== 'active') return res.status(404).json({ error: 'Active post not found' });
-    const prior = await prisma.governmentCaseEvent.findFirst({ where: { postId: post.id, eventType: 'resolution_reported' }, orderBy: { createdAt: 'desc' } });
-    if (!prior) return res.status(409).json({ error: 'Government must report resolution before independent verification' });
-    const duplicate = await prisma.governmentCaseEvent.findFirst({ where: { postId: post.id, eventType: 'verified_resolved' } });
-    if (!canIndependentlyVerifyResolution(prior, req.user.id, Boolean(duplicate))) return res.status(403).json({ error: 'Resolution requires an independent reviewer and may only be verified once' });
-    const row = await prisma.governmentCaseEvent.create({ data: { postId: post.id, actorId: req.user.id, reviewerId: req.user.id, eventType: 'verified_resolved', note: note.trim(), reviewedAt: new Date() }, select: { id: true, eventType: true, note: true, createdAt: true, reviewedAt: true } });
-    return res.status(201).json(row);
+    // Verification, status summary, notification and audit are one atomic
+    // operation. Locking the issue serializes concurrent reviewers.
+    const result = await prisma.$transaction(async tx => {
+      await tx.$queryRawUnsafe('SELECT "id" FROM "Post" WHERE "id" = $1 FOR UPDATE', req.params.id);
+      const post = await tx.post.findUnique({
+        where: { id: req.params.id },
+        select: { id: true, userId: true, status: true, govtStatus: true, govtNote: true }
+      });
+      if (!post || post.status !== 'active') return { missing: true };
+
+      const events = await tx.governmentCaseEvent.findMany({
+        where: { postId: post.id },
+        orderBy: { createdAt: 'asc' },
+        select: { id: true, eventType: true, actorId: true, uploadId: true, createdAt: true }
+      });
+      const prior = [...events].reverse().find(event => event.eventType === 'resolution_reported');
+      if (post.govtStatus !== 'pending_verification') return { conflict: 'Move the case to pending_verification before independent review' };
+      const alreadyVerified = events.some(event => event.eventType === 'verified_resolved');
+      if (!prior) return { conflict: 'Government must report resolution before independent verification' };
+      if (!prior.uploadId) return { conflict: 'Private resolution evidence must be attached before independent verification' };
+      const evidence = await tx.upload.findUnique({ where: { id: prior.uploadId }, select: { visibility: true } });
+      if (!evidence || evidence.visibility !== 'private') return { conflict: 'Resolution evidence must remain private for independent review' };
+      if (!canIndependentlyVerifyResolution(prior, req.user.id, alreadyVerified)) {
+        return { forbidden: true };
+      }
+
+      const now = new Date();
+      const row = await tx.governmentCaseEvent.create({
+        data: {
+          postId: post.id,
+          actorId: req.user.id,
+          reviewerId: req.user.id,
+          eventType: 'verified_resolved',
+          note: note.trim(),
+          reviewedAt: now
+        },
+        select: { id: true, eventType: true, note: true, createdAt: true, reviewedAt: true }
+      });
+      await tx.post.update({
+        where: { id: post.id },
+        data: { govtStatus: 'resolved', govtNote: note.trim(), govtStatusUpdatedAt: now }
+      });
+      await createPrivilegedAudit(tx, req, {
+        sourceModule: 'govt',
+        targetType: 'post',
+        targetId: post.id,
+        action: 'govt_resolution_verified',
+        reason: 'Government-reported resolution independently verified',
+        before: { govtStatus: post.govtStatus || 'none' },
+        after: { govtStatus: 'resolved', eventId: row.id }
+      });
+      return { row };
+    });
+
+    if (result.missing) return res.status(404).json({ error: 'Active post not found' });
+    if (result.conflict) return res.status(409).json({ error: result.conflict });
+    if (result.forbidden) return res.status(403).json({ error: 'Resolution requires an independent reviewer and may only be verified once' });
+    try {
+      const voters = await prisma.postVote.findMany({
+        where: { postId: req.params.id },
+        select: { userId: true }
+      });
+      const post = await prisma.post.findUnique({ where: { id: req.params.id }, select: { userId: true } });
+      const recipients = [...new Set([post && post.userId, ...voters.map(row => row.userId)].filter(Boolean))];
+      await createAndPushNotifications({
+        type: 'govt_update',
+        actorId: req.user.id,
+        recipients,
+        title: 'Resolution independently verified',
+        body: 'The resolution of your issue has been independently verified.',
+        data: { postId: req.params.id, govtStatus: 'resolved', eventId: result.row.id },
+        skipIfMuted: false
+      });
+    } catch (notifyErr) {
+      log.error({ mod: 'govt', reqId: req.id }, 'resolution verification committed but voter notification failed:', notifyErr);
+    }
+    return res.status(201).json(result.row);
   } catch (err) {
     if (err.code === 'P2002') return res.status(409).json({ error: 'Resolution has already been independently verified' });
-    log.error({ mod: 'govt', reqId: req.id }, 'Independent resolution verification failed:', err); return res.status(500).json({ error: 'Server error' });
+    if (isRecordMissing(err)) return res.status(404).json({ error: 'Active post not found' });
+    log.error({ mod: 'govt', reqId: req.id }, 'Independent resolution verification failed:', err);
+    return res.status(500).json({ error: 'Server error' });
   }
 });
 

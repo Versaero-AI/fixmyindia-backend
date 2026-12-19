@@ -21,3 +21,14 @@ test('conversation list selects only participant identity and last-message field
   assert.match(block, /messages:\s*\{[\s\S]*?select:\s*\{/);
   assert.doesNotMatch(block, /include:\s*\{|encryptedConversationKey/);
 });
+
+test('direct conversation creation uses a canonical unique pair key and recovers a concurrent winner', () => {
+  const start = source.indexOf("router.post('/conversations'");
+  const end = source.indexOf("// GET /chat/conversations", start);
+  const block = source.slice(start, end);
+  assert.match(block, /canonicalConversationPair\(meId, userId\)/);
+  assert.match(block, /findUnique\(\{\s*where:\s*\{ pairKey \}/);
+  assert.match(block, /data:\s*\{\s*pairKey,/);
+  assert.match(block, /createErr\.code === 'P2002'/);
+  assert.match(block, /const winner = await prisma\.conversation\.findUnique/);
+});

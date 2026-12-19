@@ -9,6 +9,7 @@ const { chatWriteLimiter } = require('../../middleware/rateLimit');
 const log = require('../../lib/logger');
 const { hasBlockBetween } = require('../../lib/blocks');
 const { matchesIfPresent, intInRange, LIMITS } = require('../../lib/validators');
+const { canonicalConversationPair } = require('../../lib/conversationPair');
 
 // Message types a client may send (schema: text, image, file, etc.).
 const MESSAGE_TYPES = ['text', 'image', 'file', 'audio', 'video'];
@@ -70,55 +71,53 @@ router.post('/conversations', authRequired, requireKycVerified, chatWriteLimiter
       return res.status(404).json({ error: 'User not found' });
     }
 
-    // find existing 1-1 conversation (both participants present)
-    const existing = await prisma.conversation.findFirst({
-      where: {
-        participants: {
-          some: { userId: meId }
+    // A canonical pair key makes 1:1 conversation creation race-safe.
+    // The unique database index is the final arbiter when both participants
+    // create the same conversation at the same time.
+    const pairKey = canonicalConversationPair(meId, userId);
+    if (!pairKey) return res.status(400).json({ error: 'Invalid conversation participants' });
+
+    const selectConversation = {
+      id: true, createdAt: true, updatedAt: true,
+      participants: {
+        select: {
+          id: true, userId: true,
+          user: { select: { id: true, displayName: true } },
         },
-        AND: {
+      },
+    };
+    const existing = await prisma.conversation.findUnique({
+      where: { pairKey },
+      select: selectConversation,
+    });
+    if (existing) return res.json(existing);
+
+    try {
+      const conversation = await prisma.conversation.create({
+        data: {
+          pairKey,
           participants: {
-            some: { userId: userId }
+            create: [
+              { userId: meId },
+              { userId }
+            ]
           }
-        }
-      },
-      select: {
-        id: true, createdAt: true, updatedAt: true,
-        participants: {
-          select: {
-            id: true, userId: true,
-            user: { select: { id: true, displayName: true } },
-          },
         },
-      },
-    });
-
-    if (existing) {
-      return res.json(existing);
+        select: selectConversation,
+      });
+      return res.status(201).json(conversation);
+    } catch (createErr) {
+      // Concurrent creator won the unique pairKey race. Return that canonical
+      // row rather than surfacing a 500 or creating a second thread.
+      if (createErr && createErr.code === 'P2002') {
+        const winner = await prisma.conversation.findUnique({
+          where: { pairKey },
+          select: selectConversation,
+        });
+        if (winner) return res.json(winner);
+      }
+      throw createErr;
     }
-
-    // Create new conversation with both participants
-    const conversation = await prisma.conversation.create({
-      data: {
-        participants: {
-          create: [
-            { userId: meId },
-            { userId: userId }
-          ]
-        }
-      },
-      select: {
-        id: true, createdAt: true, updatedAt: true,
-        participants: {
-          select: {
-            id: true, userId: true,
-            user: { select: { id: true, displayName: true } },
-          },
-        },
-      },
-    });
-
-    res.json(conversation);
   } catch (err) {
     log.error({ mod: 'chat' }, 'Error creating conversation:', err);
     res.status(500).json({ error: 'Server error' });

@@ -624,6 +624,9 @@ GET /users/check-username?username=shakti_01
 ```json
 {
   "imageUrl": "/files/1765127392869-899130489.jpg",
+  "attachments": [
+    "/files/1765127392870-899130490.jpg"
+  ],
   "description": "Massive pothole near main market, water filled and dangerous.",
   "category": "road",
   "lat": 20.2961,
@@ -634,7 +637,7 @@ GET /users/check-username?username=shakti_01
   "isAnonymous": false
 }
 ```
-**Notes:** `imageUrl` must be a path previously obtained from `POST /storage/upload?visibility=public` — the upload must exist and be classified **public** (private or unclassified files can never enter the world-readable feed; anything else returns **400**). Coordinates must be inside India. `isAnonymous` is optional — when omitted, the user's `defaultAnonymous` profile setting is used. **Input caps (§6):** `description` ≤ 2000 chars, `category` ≤ 40 chars (bounded free text — deliberately not an enum, see §6), `state`/`district` ≤ 80 chars, `pincode` must match `^\d{6}$`; violations return **400**. Rate-limited: **10 posts per minute per user** (§6).
+**Notes:** `imageUrl` is the primary image and must be a path previously obtained from `POST /storage/upload?visibility=public`. Optional `attachments` is an array of up to **7 additional** public `/files/<name>` paths (8 total including `imageUrl`); every path must resolve to an existing public Upload row, and duplicates/private/unclassified files are rejected with **400**. All attachment rows are created in the same transaction as the post. The response/feed expose `attachments: [{ position, path, mimeType, sizeBytes }]`; internal upload IDs are never exposed. Coordinates must be inside India. `isAnonymous` is optional — when omitted, the user's `defaultAnonymous` profile setting is used. **Input caps (§6):** `description` ≤ 2000 chars, `category` ≤ 40 chars (bounded free text — deliberately not an enum, see §6), `state`/`district` ≤ 80 chars, `pincode` must match `^\d{6}$`; violations return **400**. Rate-limited: **10 posts per minute per user** (§6).
 
 **Sample Success Response:** (the full created post)  
 ```json
@@ -642,6 +645,10 @@ GET /users/check-username?username=shakti_01
   "id": "d5e9f121-773d-40b9-8c70-5fef533d608d",
   "userId": "a0c27eec-8b4f-42ed-9369-22f21b99bc2b",
   "imageUrl": "/files/1765127392869-899130489.jpg",
+  "attachments": [
+    { "position": 0, "path": "/files/1765127392869-899130489.jpg", "mimeType": "image/jpeg", "sizeBytes": 234567 },
+    { "position": 1, "path": "/files/1765127392870-899130490.jpg", "mimeType": "image/jpeg", "sizeBytes": 198765 }
+  ],
   "description": "Massive pothole...",
   "category": "road",
   "lat": 20.2961,
@@ -1900,10 +1907,14 @@ All posts require:
 4. Repeated violations may escalate to admin review.  
 
 ### 8.7 Government Issue Resolution Workflow  
-1. Govt officials view posts in their jurisdiction via `/govt/posts`.  
-2. Update status (`acknowledged` → `in_progress` → `resolved` / `rejected`) via `/govt/posts/{id}/status`.  
-3. Add official notes for public transparency.  
-4. Status changes trigger notifications to post author and voters.  
+1. Govt officials view posts in their assigned jurisdiction via `/govt/posts`; administrators can manage across jurisdictions.
+2. Record evidence-backed delivery with `POST /govt/posts/{id}/events` using `eventType=delivery_recorded`, an owned private upload, authority name, delivery channel and reference.
+3. Record `acknowledged`, then `assigned`, then `action_reported` events in order. The API serializes event writes on the parent issue and refuses missing or duplicate prerequisites.
+4. Record `resolution_reported` only after an action is recorded, attaching an owned private evidence upload. A moderator/admin who did not report the resolution can retrieve that private evidence through `GET /govt/posts/{id}/events/{eventId}/evidence` and independently verify it through `POST /govt/posts/{id}/events/verify-resolution`.
+5. The public summary status follows a one-way state machine: `none → acknowledged → in_progress → pending_verification → resolved`. Rejection is permitted from non-terminal states only and requires a reason. Resolved and rejected cases cannot be reopened through the status endpoint.
+6. The status summary endpoint (`POST /govt/posts/{id}/status`) cannot bypass event evidence: acknowledgement requires an acknowledgement event, in-progress requires assignment and action events, pending_verification requires a resolution report, and resolved requires independent verification. The verification transaction updates the summary status and writes the privileged audit record atomically.
+7. A case with evidence-backed delivery but no acknowledgement may record `no_response_recorded` only after seven full days. Acknowledgement and no-response are mutually exclusive.
+8. Every case event is append-only. Status transitions are concurrency-safe and audited. After commit, the reporter and voters are notified; notification delivery failure never rolls back the case transition.
 
 ### 8.8 Support Ticket Escalation Workflow  
 1. User creates ticket via `/support/tickets`.  
@@ -2413,7 +2424,8 @@ Evidence files remain private. Active managers of either the initiative organisa
 The legacy `govtStatus` field remains a compatibility summary and is not proof of delivery or independently verified resolution. The append-only government event timeline records distinct actions. Government users may record delivery only with an owned private evidence upload, authority name, delivery channel, and reference. Acknowledgement requires delivery; assignment requires acknowledgement; action reporting requires assignment; resolution reporting requires an action. `no_response_recorded` requires delivery evidence, no acknowledgement, and at least seven elapsed days. This records the absence of an acknowledgement at that point in time, not a permanent claim that the authority never responded.
 
 - `GET /govt/posts/:id/events` — public, paginated timeline for an active issue; private evidence identifiers and files are never returned.
-- `POST /govt/posts/:id/events` — jurisdiction-scoped government event (`delivery_recorded`, `acknowledged`, `assigned`, `action_reported`, `resolution_reported`, or `no_response_recorded`). Delivery requires `{ eventType, authorityName, channel, reference, uploadId }`; other events accept `{ eventType, authorityName?, note? }`.
-- `POST /govt/posts/:id/events/verify-resolution` — moderator/admin independent verification after a government `resolution_reported` event, with `{ note }`. The same actor cannot verify their own resolution report and duplicate verification is blocked.
+- `POST /govt/posts/:id/events` — jurisdiction-scoped government event (`delivery_recorded`, `acknowledged`, `assigned`, `action_reported`, `resolution_reported`, or `no_response_recorded`). Both delivery and resolution reports require an owned private evidence upload (`uploadId`); delivery additionally requires `authorityName`, `channel`, and `reference`.
+- `GET /govt/posts/:id/events/:eventId/evidence` — moderator/admin-only private resolution evidence path; the subsequent `/files/:name` request re-checks reviewer permission.
+- `POST /govt/posts/:id/events/verify-resolution` — moderator/admin independent verification after a government `resolution_reported` event with attached private evidence, using `{ note }`. The same actor cannot verify their own resolution report and duplicate verification is blocked.
 
-Private delivery evidence is readable by its uploader and active moderators/admins reviewing the case. The platform records that an authorised government user reported delivery and attached evidence; it does not itself submit complaints to government agencies or certify external delivery independently.
+Private delivery and resolution evidence is readable by its uploader and active moderators/admins reviewing the case. The platform records that an authorised government user reported delivery and attached evidence; it does not itself submit complaints to government agencies or certify external delivery independently.

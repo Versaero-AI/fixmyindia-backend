@@ -24,9 +24,25 @@
  */
 function publicPost(post) {
   if (!post) return post;
-  if (!post.isAnonymous) return post;
 
-  const { userId, user, ...rest } = post;
+  // PostAttachment stores upload IDs for authorization and ordering. Public
+  // responses expose only a generated /files path plus verified media metadata.
+  const withAttachments = Array.isArray(post.attachments)
+    ? {
+        ...post,
+        attachments: post.attachments
+          .filter(item => item && item.upload && item.upload.storageName)
+          .map(item => ({
+            position: item.position,
+            path: '/files/' + item.upload.storageName,
+            mimeType: item.upload.mimeType,
+            sizeBytes: item.upload.sizeBytes
+          }))
+      }
+    : post;
+
+  if (!post.isAnonymous) return withAttachments;
+  const { userId, user, ...rest } = withAttachments;
   return { ...rest, user: null, userId: null };
 }
 

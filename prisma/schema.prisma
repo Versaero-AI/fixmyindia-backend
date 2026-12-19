@@ -148,7 +148,7 @@ model Post {
   isAnonymous   Boolean @default(false)
 
   // Govt response info
-  govtStatus          String?   @default("none") // none, acknowledged, in_progress, resolved, rejected
+  govtStatus          String?   @default("none") // none, acknowledged, in_progress, pending_verification, resolved, rejected
   govtNote            String?
   govtStatusUpdatedAt DateTime?
 
@@ -159,6 +159,7 @@ model Post {
   comments         Comment[]
   initiativeLinks  InitiativeIssue[]
   governmentEvents GovernmentCaseEvent[]
+  attachments      PostAttachment[]
 
   @@index([status, createdAt])
   @@index([state, district, createdAt])
@@ -253,6 +254,7 @@ model Follow {
 
 model Conversation {
   id        String   @id @default(uuid())
+  pairKey   String?  @unique
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
@@ -480,8 +482,25 @@ model Upload {
   initiativeEvidence             InitiativeMilestoneEvidence[]
   initiativeContributionEvidence InitiativeContributionEvidence[]
   governmentCaseEvidence         GovernmentCaseEvent[]
+  postAttachments                 PostAttachment[]
 
   @@index([ownerId])
+}
+
+// Public issue attachments. The first attachment mirrors Post.imageUrl for
+// backward compatibility; additional rows support a multi-photo issue report.
+model PostAttachment {
+  id        String   @id @default(uuid())
+  postId    String
+  uploadId  String
+  position  Int      @default(0)
+  createdAt DateTime @default(now())
+  post      Post     @relation(fields: [postId], references: [id], onDelete: Cascade)
+  upload    Upload   @relation(fields: [uploadId], references: [id], onDelete: Restrict)
+
+  @@unique([postId, uploadId])
+  @@unique([postId, position])
+  @@index([uploadId])
 }
 
 // Verified civil-society organisations and their initiative work.

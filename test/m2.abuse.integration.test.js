@@ -35,6 +35,7 @@ const { spawn, spawnSync } = require('child_process');
 const path = require('path');
 const crypto = require('crypto');
 const jwt = require('jsonwebtoken');
+const { canonicalConversationPair } = require('../src/lib/conversationPair');
 require('dotenv').config();
 
 const { assertSafeTestDatabase, prepareIntegrationDatabase } = require('./helpers/testDbGuard');
@@ -92,7 +93,7 @@ let apiOut = '';
 
 const created = {
   users: [], posts: [], kycs: [], comments: [], reports: [],
-  consents: [], keys: [], tickets: [], votes: [], devices: [], follows: []
+  consents: [], keys: [], tickets: [], votes: [], devices: [], follows: [], conversations: []
 };
 const U = {};
 
@@ -296,6 +297,8 @@ after(async () => {
     ['support messages', () => prisma.supportMessage.deleteMany({ where: { senderId: { in: created.users } } })],
     ['tickets', () => prisma.supportTicket.deleteMany({ where: { userId: { in: created.users } } })],
     ['follows', () => prisma.follow.deleteMany({ where: { followerId: { in: created.users } } })],
+    ['conversation participants', () => prisma.conversationParticipant.deleteMany({ where: { conversationId: { in: created.conversations } } })],
+    ['conversations', () => prisma.conversation.deleteMany({ where: { id: { in: created.conversations } } })],
     ['devices', () => prisma.device.deleteMany({ where: { userId: { in: created.users } } })],
     ['notifications', () => prisma.notification.deleteMany({ where: { userId: { in: created.users } } })],
     ['kycs', () => prisma.userKyc.deleteMany({ where: { userId: { in: created.users } } })],
@@ -310,6 +313,31 @@ after(async () => {
     }
   }
   await prisma.$disconnect();
+});
+
+// DB-M4/R-6 — direct conversations are unique for an unordered user pair.
+test('DB-M4: concurrent direct-conversation creation converges on one canonical row', { skip: SKIP }, async () => {
+  const [fromReporter, fromVoter] = await Promise.all([
+    api('/chat/conversations', {
+      method: 'POST',
+      token: mintToken(U.reporter),
+      body: { userId: U.voter.id }
+    }),
+    api('/chat/conversations', {
+      method: 'POST',
+      token: mintToken(U.voter),
+      body: { userId: U.reporter.id }
+    })
+  ]);
+
+  assert.ok([200, 201].includes(fromReporter.status), JSON.stringify(fromReporter.body));
+  assert.ok([200, 201].includes(fromVoter.status), JSON.stringify(fromVoter.body));
+  assert.equal(fromReporter.body.id, fromVoter.body.id);
+
+  const pairKey = canonicalConversationPair(U.reporter.id, U.voter.id);
+  const rows = await prisma.conversation.findMany({ where: { pairKey }, select: { id: true } });
+  assert.equal(rows.length, 1);
+  created.conversations.push(rows[0].id);
 });
 
 // ===========================================================================

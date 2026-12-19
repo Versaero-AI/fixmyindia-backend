@@ -126,7 +126,7 @@
         "header": [],
         "body": {
           "mode": "raw",
-          "raw": "{\n  \"imageUrl\": \"https://example.com/test_road.jpg\",\n  \"description\": \"Massive pothole near main market, water filled and dangerous.\",\n  \"category\": \"road\",\n  \"lat\": 20.2961,\n  \"lng\": 85.8245,\n  \"state\": \"Odisha\",\n  \"district\": \"Bhubaneswar\",\n  \"pincode\": \"751001\"\n}\n",
+          "raw": "{\n  \"imageUrl\": \"https://example.com/test_road.jpg\",\n  \"description\": \"Massive pothole near main market, water filled and dangerous.\",\n  \"category\": \"road\",\n  \"lat\": 20.2961,\n  \"lng\": 85.8245,\n  \"state\": \"Odisha\",\n  \"district\": \"Bhubaneswar\",\n  \"pincode\": \"751001\",\n  \"attachments\": [\n    \"/files/1765127392870-899130490.jpg\"\n  ]\n}",
           "options": {
             "raw": {
               "language": "json"
@@ -1264,6 +1264,324 @@
       "response": []
     },
     {
+      "name": "Govt Record Delivery Event",
+      "id": "8dc6a8b7-2cdf-4d62-bbcd-acb50c31c768",
+      "request": {
+        "auth": {
+          "type": "bearer",
+          "bearer": [
+            {
+              "key": "token",
+              "value": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpZCI6IjRlOTFiODFlLWEyODItNDZkYS1hNGU0LWU3ZWVhYjUwMzI0OCIsInBob25lIjoiODg4ODg4ODg4OCIsInJvbGVzIjpbIlVTRVIiLCJNT0RFUkFUT1IiLCJTVVBQT1JUIiwiR09WVCIsIkFETUlOIl0sImlhdCI6MTc2NTEzMTQxMiwiZXhwIjoxNzY3NzIzNDEyfQ.9Ahv1TIkrfVzLllokSI6Xg-Xs8UzasRmwI2S6Hxypng",
+              "type": "string"
+            }
+          ]
+        },
+        "method": "POST",
+        "header": [],
+        "url": {
+          "raw": "{{baseUrl}}/govt/posts/{{postId}}/events",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "govt",
+            "posts",
+            "{{postId}}",
+            "events"
+          ]
+        },
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"eventType\": \"delivery_recorded\",\n  \"authorityName\": \"Municipal Corporation\",\n  \"channel\": \"registered_post\",\n  \"reference\": \"OUTWARD-REF-001\",\n  \"uploadId\": \"{{deliveryUploadId}}\"\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        },
+        "description": "Upload the delivery receipt as a private file first. Use its uploadId here."
+      },
+      "response": []
+    },
+    {
+      "name": "Govt Record Acknowledgement Event",
+      "id": "73f26042-9c6c-4863-b9bd-8d04f3d52143",
+      "request": {
+        "auth": {
+          "type": "bearer",
+          "bearer": [
+            {
+              "key": "token",
+              "value": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpZCI6IjRlOTFiODFlLWEyODItNDZkYS1hNGU0LWU3ZWVhYjUwMzI0OCIsInBob25lIjoiODg4ODg4ODg4OCIsInJvbGVzIjpbIlVTRVIiLCJNT0RFUkFUT1IiLCJTVVBQT1JUIiwiR09WVCIsIkFETUlOIl0sImlhdCI6MTc2NTEzMTQxMiwiZXhwIjoxNzY3NzIzNDEyfQ.9Ahv1TIkrfVzLllokSI6Xg-Xs8UzasRmwI2S6Hxypng",
+              "type": "string"
+            }
+          ]
+        },
+        "method": "POST",
+        "header": [],
+        "url": {
+          "raw": "{{baseUrl}}/govt/posts/{{postId}}/events",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "govt",
+            "posts",
+            "{{postId}}",
+            "events"
+          ]
+        },
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"eventType\": \"acknowledged\",\n  \"authorityName\": \"Municipal Corporation\",\n  \"note\": \"Receipt acknowledged by the department.\"\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        }
+      },
+      "response": []
+    },
+    {
+      "name": "Govt Record Assignment Event",
+      "id": "a17534fb-d804-4d10-9d39-062d3d91b7cd",
+      "request": {
+        "auth": {
+          "type": "bearer",
+          "bearer": [
+            {
+              "key": "token",
+              "value": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpZCI6IjRlOTFiODFlLWEyODItNDZkYS1hNGU0LWU3ZWVhYjUwMzI0OCIsInBob25lIjoiODg4ODg4ODg4OCIsInJvbGVzIjpbIlVTRVIiLCJNT0RFUkFUT1IiLCJTVVBQT1JUIiwiR09WVCIsIkFETUlOIl0sImlhdCI6MTc2NTEzMTQxMiwiZXhwIjoxNzY3NzIzNDEyfQ.9Ahv1TIkrfVzLllokSI6Xg-Xs8UzasRmwI2S6Hxypng",
+              "type": "string"
+            }
+          ]
+        },
+        "method": "POST",
+        "header": [],
+        "url": {
+          "raw": "{{baseUrl}}/govt/posts/{{postId}}/events",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "govt",
+            "posts",
+            "{{postId}}",
+            "events"
+          ]
+        },
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"eventType\": \"assigned\",\n  \"authorityName\": \"Roads Department\",\n  \"note\": \"Assigned to the road maintenance team.\"\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        }
+      },
+      "response": []
+    },
+    {
+      "name": "Govt Record Action Event",
+      "id": "bbe955fa-05b2-44f2-a83a-ec86253a97ed",
+      "request": {
+        "auth": {
+          "type": "bearer",
+          "bearer": [
+            {
+              "key": "token",
+              "value": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpZCI6IjRlOTFiODFlLWEyODItNDZkYS1hNGU0LWU3ZWVhYjUwMzI0OCIsInBob25lIjoiODg4ODg4ODg4OCIsInJvbGVzIjpbIlVTRVIiLCJNT0RFUkFUT1IiLCJTVVBQT1JUIiwiR09WVCIsIkFETUlOIl0sImlhdCI6MTc2NTEzMTQxMiwiZXhwIjoxNzY3NzIzNDEyfQ.9Ahv1TIkrfVzLllokSI6Xg-Xs8UzasRmwI2S6Hxypng",
+              "type": "string"
+            }
+          ]
+        },
+        "method": "POST",
+        "header": [],
+        "url": {
+          "raw": "{{baseUrl}}/govt/posts/{{postId}}/events",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "govt",
+            "posts",
+            "{{postId}}",
+            "events"
+          ]
+        },
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"eventType\": \"action_reported\",\n  \"authorityName\": \"Roads Department\",\n  \"note\": \"Repair work was carried out.\"\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        }
+      },
+      "response": []
+    },
+    {
+      "name": "Govt Record Resolution Event",
+      "id": "c8af3b1c-3058-497b-acda-999878764fae",
+      "request": {
+        "auth": {
+          "type": "bearer",
+          "bearer": [
+            {
+              "key": "token",
+              "value": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpZCI6IjRlOTFiODFlLWEyODItNDZkYS1hNGU0LWU3ZWVhYjUwMzI0OCIsInBob25lIjoiODg4ODg4ODg4OCIsInJvbGVzIjpbIlVTRVIiLCJNT0RFUkFUT1IiLCJTVVBQT1JUIiwiR09WVCIsIkFETUlOIl0sImlhdCI6MTc2NTEzMTQxMiwiZXhwIjoxNzY3NzIzNDEyfQ.9Ahv1TIkrfVzLllokSI6Xg-Xs8UzasRmwI2S6Hxypng",
+              "type": "string"
+            }
+          ]
+        },
+        "method": "POST",
+        "header": [],
+        "url": {
+          "raw": "{{baseUrl}}/govt/posts/{{postId}}/events",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "govt",
+            "posts",
+            "{{postId}}",
+            "events"
+          ]
+        },
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"eventType\": \"resolution_reported\",\n  \"authorityName\": \"Roads Department\",\n  \"note\": \"The reported issue is believed to be resolved.\",\n  \"uploadId\": \"{{resolutionUploadId}}\"\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        },
+        "description": "Attach private before/after evidence. The uploadId must belong to the reporting government officer."
+      },
+      "response": []
+    },
+    {
+      "name": "Govt Set Pending Verification",
+      "id": "fa2abf91-4965-4d8c-96ea-358facf9355a",
+      "request": {
+        "auth": {
+          "type": "bearer",
+          "bearer": [
+            {
+              "key": "token",
+              "value": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpZCI6IjRlOTFiODFlLWEyODItNDZkYS1hNGU0LWU3ZWVhYjUwMzI0OCIsInBob25lIjoiODg4ODg4ODg4OCIsInJvbGVzIjpbIlVTRVIiLCJNT0RFUkFUT1IiLCJTVVBQT1JUIiwiR09WVCIsIkFETUlOIl0sImlhdCI6MTc2NTEzMTQxMiwiZXhwIjoxNzY3NzIzNDEyfQ.9Ahv1TIkrfVzLllokSI6Xg-Xs8UzasRmwI2S6Hxypng",
+              "type": "string"
+            }
+          ]
+        },
+        "method": "POST",
+        "header": [],
+        "url": {
+          "raw": "{{baseUrl}}/govt/posts/{{postId}}/status",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "govt",
+            "posts",
+            "{{postId}}",
+            "status"
+          ]
+        },
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"govtStatus\": \"pending_verification\",\n  \"govtNote\": \"Resolution evidence submitted for independent review.\"\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        }
+      },
+      "response": []
+    },
+    {
+      "name": "Govt Get Resolution Evidence",
+      "id": "efbc250a-f5d4-4e40-b045-293ee5ded0de",
+      "request": {
+        "auth": {
+          "type": "bearer",
+          "bearer": [
+            {
+              "key": "token",
+              "value": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpZCI6IjRlOTFiODFlLWEyODItNDZkYS1hNGU0LWU3ZWVhYjUwMzI0OCIsInBob25lIjoiODg4ODg4ODg4OCIsInJvbGVzIjpbIlVTRVIiLCJNT0RFUkFUT1IiLCJTVVBQT1JUIiwiR09WVCIsIkFETUlOIl0sImlhdCI6MTc2NTEzMTQxMiwiZXhwIjoxNzY3NzIzNDEyfQ.9Ahv1TIkrfVzLllokSI6Xg-Xs8UzasRmwI2S6Hxypng",
+              "type": "string"
+            }
+          ]
+        },
+        "method": "GET",
+        "header": [],
+        "url": {
+          "raw": "{{baseUrl}}/govt/posts/{{postId}}/events/{{resolutionEventId}}/evidence",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "govt",
+            "posts",
+            "{{postId}}",
+            "events",
+            "{{resolutionEventId}}",
+            "evidence"
+          ]
+        },
+        "description": "Moderator/admin only. Returns the private file path; GET /files/:name checks reviewer permission again."
+      },
+      "response": []
+    },
+    {
+      "name": "Govt Verify Resolution",
+      "id": "4f41be14-fa72-435b-af35-52e826c46bd0",
+      "request": {
+        "auth": {
+          "type": "bearer",
+          "bearer": [
+            {
+              "key": "token",
+              "value": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpZCI6IjRlOTFiODFlLWEyODItNDZkYS1hNGU0LWU3ZWVhYjUwMzI0OCIsInBob25lIjoiODg4ODg4ODg4OCIsInJvbGVzIjpbIlVTRVIiLCJNT0RFUkFUT1IiLCJTVVBQT1JUIiwiR09WVCIsIkFETUlOIl0sImlhdCI6MTc2NTEzMTQxMiwiZXhwIjoxNzY3NzIzNDEyfQ.9Ahv1TIkrfVzLllokSI6Xg-Xs8UzasRmwI2S6Hxypng",
+              "type": "string"
+            }
+          ]
+        },
+        "method": "POST",
+        "header": [],
+        "url": {
+          "raw": "{{baseUrl}}/govt/posts/{{postId}}/events/verify-resolution",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "govt",
+            "posts",
+            "{{postId}}",
+            "events",
+            "verify-resolution"
+          ]
+        },
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"note\": \"Independently reviewed the attached before/after evidence and confirmed resolution.\"\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        },
+        "description": "Only a moderator/admin who did not report the resolution can verify it. Verification sets the summary status to resolved."
+      },
+      "response": []
+    },
+    {
       "name": "Govt Update Post Status",
       "id": "a56f4070-aecc-47c4-a745-f3401a4ca50a",
       "request": {
@@ -1281,7 +1599,7 @@
         "header": [],
         "body": {
           "mode": "raw",
-          "raw": "{\n  \"govtStatus\": \"in_progress\",\n  \"govtNote\": \"Work order issued.\"\n}",
+          "raw": "{\n  \"govtStatus\": \"pending_verification\",\n  \"govtNote\": \"Resolution evidence submitted for independent review.\"\n}",
           "options": {
             "raw": {
               "language": "json"

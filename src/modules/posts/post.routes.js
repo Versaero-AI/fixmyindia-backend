@@ -27,6 +27,7 @@ router.post('/', authRequired, requireKycVerified, postWriteLimiter, async (req,
     const userId = req.user.id;
     const {
       imageUrl,
+      attachments,
       description,
       category,
       lat,
@@ -60,20 +61,31 @@ router.post('/', authRequired, requireKycVerified, postWriteLimiter, async (req,
     // whose Upload row is PUBLIC. Private or unclassified files can never be
     // attached to a post, and an arbitrary filename never enters the feed
     // (Phase 1 closure — README §7.6.1).
-    if (!/^\/files\/[A-Za-z0-9][A-Za-z0-9._-]*$/.test(imageUrl)) {
-      return res
-        .status(400)
-        .json({ error: 'imageUrl must be a /files/<name> upload path' });
+    const extraAttachments = attachments === undefined ? [] : attachments;
+    if (!Array.isArray(extraAttachments)) {
+      return res.status(400).json({ error: 'attachments must be an array of public /files paths' });
     }
-    const imageUpload = await prisma.upload.findUnique({
-      where: { storageName: imageUrl.slice(7) },
-      select: { visibility: true }
+    if (extraAttachments.length > 7) {
+      return res.status(400).json({ error: 'A post may contain at most 8 attachments including imageUrl' });
+    }
+    const attachmentPaths = [imageUrl, ...extraAttachments];
+    if (attachmentPaths.some(item => typeof item !== 'string' || !/^\/files\/[A-Za-z0-9][A-Za-z0-9._-]*$/.test(item))) {
+      return res.status(400).json({ error: 'Every attachment must be a /files/<name> upload path' });
+    }
+    const storageNames = attachmentPaths.map(item => item.slice(7));
+    if (new Set(storageNames).size !== storageNames.length) {
+      return res.status(400).json({ error: 'Duplicate attachments are not allowed' });
+    }
+    const uploads = await prisma.upload.findMany({
+      where: { storageName: { in: storageNames }, visibility: 'public' },
+      select: { id: true, storageName: true }
     });
-    if (!imageUpload || imageUpload.visibility !== 'public') {
+    if (uploads.length !== storageNames.length) {
       return res.status(400).json({
-        error: 'imageUrl must reference a PUBLIC upload (POST /storage/upload?visibility=public)'
+        error: 'Every attachment must reference an existing PUBLIC upload (POST /storage/upload?visibility=public)'
       });
     }
+    const uploadByName = new Map(uploads.map(upload => [upload.storageName, upload]));
 
     const latNum = Number(lat);
     const lngNum = Number(lng);
@@ -99,20 +111,42 @@ router.post('/', authRequired, requireKycVerified, postWriteLimiter, async (req,
       finalIsAnonymous = !!user?.defaultAnonymous;
     }
 
-    const post = await prisma.post.create({
-      data: {
-        userId,
-        imageUrl,
-        description,
-        category,
-        lat: latNum,
-        lng: lngNum,
-        state: state || 'Unknown',
-        district: district || 'Unknown',
-        pincode: pincode || null,
-        status: 'active', // for now we auto-approve
-        isAnonymous: finalIsAnonymous,
-      },
+    const post = await prisma.$transaction(async tx => {
+      const created = await tx.post.create({
+        data: {
+          userId,
+          imageUrl,
+          description,
+          category,
+          lat: latNum,
+          lng: lngNum,
+          state: state || 'Unknown',
+          district: district || 'Unknown',
+          pincode: pincode || null,
+          status: 'active', // for now we auto-approve
+          isAnonymous: finalIsAnonymous,
+        },
+        select: { id: true }
+      });
+      await tx.postAttachment.createMany({
+        data: storageNames.map((storageName, position) => ({
+          postId: created.id,
+          uploadId: uploadByName.get(storageName).id,
+          position
+        }))
+      });
+      return tx.post.findUnique({
+        where: { id: created.id },
+        include: {
+          attachments: {
+            orderBy: { position: 'asc' },
+            select: {
+              position: true,
+              upload: { select: { storageName: true, mimeType: true, sizeBytes: true } }
+            }
+          }
+        }
+      });
     });
 
     // S-1 (Phase 1 audit): the create response MUST apply the same anonymous
@@ -171,6 +205,13 @@ router.get('/', async (req, res) => {
         _count: {
           select: { votes: true, comments: true },
         },
+        attachments: {
+          orderBy: { position: 'asc' },
+          select: {
+            position: true,
+            upload: { select: { storageName: true, mimeType: true, sizeBytes: true } }
+          }
+        }
       },
     });
 
@@ -237,6 +278,13 @@ router.get('/:id', optionalAuth, async (req, res) => {
         _count: {
           select: { votes: true, comments: true },
         },
+        attachments: {
+          orderBy: { position: 'asc' },
+          select: {
+            position: true,
+            upload: { select: { storageName: true, mimeType: true, sizeBytes: true } }
+          }
+        }
       },
     });
 

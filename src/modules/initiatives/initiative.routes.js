@@ -504,7 +504,7 @@ router.get('/:id/issues', async (req, res) => {
     const links = await prisma.initiativeIssue.findMany({
       where: { initiativeId: initiative.id, post: { status: 'active' } },
       orderBy: { createdAt: 'desc' }, take: page.limit, skip: page.offset,
-      include: { post: { include: { user: { select: { id: true, displayName: true, username: true, avatarPath: true } }, _count: { select: { votes: true, comments: true } } } } }
+      include: { post: { include: { user: { select: { id: true, displayName: true, username: true, avatarPath: true } }, _count: { select: { votes: true, comments: true } }, attachments: { orderBy: { position: 'asc' }, select: { position: true, upload: { select: { storageName: true, mimeType: true, sizeBytes: true } } } } } } }
     });
     return res.json(links.map(link => ({ id: link.id, createdAt: link.createdAt, post: publicPostView(link.post) })));
   } catch (err) { log.error({ mod: 'initiatives', reqId: req.id }, 'Linked issue listing failed:', err); return res.status(500).json({ error: 'Server error' }); }

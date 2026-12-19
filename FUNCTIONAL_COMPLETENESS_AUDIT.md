@@ -650,3 +650,20 @@ This section records implementation work completed after the original audit snap
 | Owner-scoped post/comment deletion | **OPEN** | The audit found no owner delete endpoints; implement only with explicit soft-delete and visibility semantics. |
 
 **Next security priorities:** define the government status transition and resolution-basis rules; design owner-scoped post/comment soft deletion; agree the account-retention policy before any purge/anonymisation worker. The in-progress block/mute work should be committed and regression-tested separately before its status is changed to resolved.
+
+
+## 16. Remediation update — 2026-12-19 (continued backend gap closure)
+
+This update records the follow-on work completed after the original audit and its first remediation update.
+
+| Gap | Current status | Evidence |
+|---|---|---|
+| Government status transitions (S-8) | **RESOLVED** | Added a one-way summary state machine: none → acknowledged → in_progress → pending_verification → resolved. Rejection requires a reason; terminal states cannot be reopened. Status mutation locks the parent Post and rechecks events under the transaction. |
+| Government resolution basis (S-14) | **RESOLVED for the current workflow** | A resolution report now requires an owned private evidence upload. Moderators/admins have a narrowly scoped evidence path; the file endpoint independently verifies reviewer role and active account status. Independent verification locks the Post, rejects self-review, writes the immutable verified event, updates the summary status, writes the audit record, and then notifies the reporter/voters after commit. |
+| Direct-conversation duplicate race (R-6 / DB-M4) | **IMPLEMENTED; migration pending deployment** | Added a canonical order-independent pair key and unique database index. Existing two-person duplicates are retained for history; the oldest conversation becomes canonical. Concurrent create requests return the unique-index winner. Integration coverage was added to the guarded M2 test suite. |
+| Government voter notifications | **RESOLVED** | Government status changes and independent resolution verification notify the reporter and issue voters through the existing notification service after commit. Notification failure cannot roll back the case transition. |
+| Multi-attachment issue reports | **IMPLEMENTED; migration pending deployment** | Added ordered PostAttachment rows, backfilled classified public primary images, accepted up to seven additional public uploads (eight total), and return safe file paths/media metadata without exposing Upload IDs. Post.imageUrl remains the primary-image compatibility field. |
+
+**Verification:** Prisma schema validation passed. The selected backend unit suite passes **432/432** with zero failures/cancellations. Postman lint passes with **83 requests**. The guarded concurrent-conversation integration test is included for CI; it was not run locally because no dedicated TEST_DATABASE_URL is configured on Sylphy. No production database was modified.
+
+**Deployment note:** the two new migrations (post attachments and canonical conversation pair key) still need a fresh Roxy development-database backup, migration deployment, and smoke/integration verification. Production remains untouched.

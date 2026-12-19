@@ -179,12 +179,12 @@ async function contributionEvidenceAllowed(storageName, userId) {
   return Boolean(membership);
 }
 
-// Moderators/admins may inspect private delivery evidence attached to a
+// Moderators/admins may inspect private delivery or resolution evidence attached to a
 // government case event. The original uploader retains ordinary owner access.
-async function governmentDeliveryReviewerAllowed(storageName, userId) {
+async function governmentCaseReviewerAllowed(storageName, userId) {
   const reviewer = await prisma.user.findUnique({ where: { id: userId }, select: { role: true, status: true } });
   if (!reviewer || !['moderator', 'admin'].includes(reviewer.role) || reviewer.status !== 'active') return false;
-  const event = await prisma.governmentCaseEvent.findFirst({ where: { upload: { storageName }, eventType: 'delivery_recorded' }, select: { id: true } });
+  const event = await prisma.governmentCaseEvent.findFirst({ where: { upload: { storageName }, eventType: { in: ['delivery_recorded', 'resolution_reported'] } }, select: { id: true } });
   return Boolean(event);
 }
 
@@ -262,7 +262,7 @@ router.get('/:name', async (req, res) => {
         if (upload.ownerId && upload.ownerId === userId) {
           allowed = true;
         } else {
-          allowed = await participantAllowed(name, userId) || await outcomeReviewerAllowed(name, userId) || await contributionEvidenceAllowed(name, userId) || await governmentDeliveryReviewerAllowed(name, userId);
+          allowed = await participantAllowed(name, userId) || await outcomeReviewerAllowed(name, userId) || await contributionEvidenceAllowed(name, userId) || await governmentCaseReviewerAllowed(name, userId);
         }
       }
     }
