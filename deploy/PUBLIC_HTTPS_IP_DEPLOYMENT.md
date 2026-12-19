@@ -43,8 +43,14 @@ Do this on the intended public VPS, not on a developer workstation.
    sudo install -d -o www-data -g www-data -m 0755 /var/www/letsencrypt
    ```
 
-4. Install `deploy/nginx/fixmyindia-ip-http.conf.template` as the Nginx site
-   configuration, test it with `nginx -t`, and reload Nginx.
+4. Install the temporary HTTP-only Nginx site and enable it:
+
+   ```sh
+   sudo cp deploy/nginx/fixmyindia-ip-http.conf.template /etc/nginx/sites-available/fixmyindia
+   sudo ln -sfn /etc/nginx/sites-available/fixmyindia /etc/nginx/sites-enabled/fixmyindia
+   sudo nginx -t && sudo systemctl reload nginx
+   ```
+
 5. Issue the IP certificate. Replace the placeholders with the actual public
    IPv4 address and a monitored certificate-expiry contact email:
 
@@ -57,9 +63,14 @@ Do this on the intended public VPS, not on a developer workstation.
      --email YOUR_OPERATIONS_EMAIL
    ```
 
-6. Install `deploy/nginx/fixmyindia-ip-https.conf.template` as the active
-   site after replacing `FIXMYINDIA_PUBLIC_IP` with the exact issued IP.
-   Run `sudo nginx -t` and reload Nginx.
+6. Replace the temporary site with the TLS reverse-proxy configuration.
+   Substitute the exact certificate IP, then test and reload Nginx:
+
+   ```sh
+   sed "s/FIXMYINDIA_PUBLIC_IP/YOUR_PUBLIC_IPV4/g" deploy/nginx/fixmyindia-ip-https.conf.template | sudo tee /etc/nginx/sites-available/fixmyindia >/dev/null
+   sudo nginx -t && sudo systemctl reload nginx
+   ```
+
 7. Install the repository's renewal script and six-hour cron schedule.
    Certbot renews only when a certificate is due; Nginx reloads only after a
    successful renewal:
