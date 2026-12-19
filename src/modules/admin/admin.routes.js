@@ -286,7 +286,10 @@ router.post('/organizations/:id/verification', async (req, res) => {
     const updated = await prisma.$transaction(async (tx) => {
       const organization = await tx.organization.update({
         where: { id: req.params.id },
-        data: { verificationStatus: status, verificationNote: note ? note.trim() : null, verifiedById: req.user.id, verifiedAt: status === 'verified' ? new Date() : null }
+        data: { verificationStatus: status, verificationNote: note ? note.trim() : null, verifiedById: req.user.id, verifiedAt: status === 'verified' ? new Date() : null },
+        // Return the decision summary only. Internal verification notes and
+        // staff identity/timestamps remain available through staff workflows.
+        select: { id: true, name: true, slug: true, verificationStatus: true, ownerId: true }
       });
       if (existing.verificationStatus !== status) {
         await createPrivilegedAudit(tx, req, {
