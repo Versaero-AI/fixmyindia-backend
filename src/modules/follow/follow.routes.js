@@ -22,7 +22,7 @@ router.post('/:userId', authRequired, requireKycVerified, followWriteLimiter, as
 
   try {
     // ensure target user exists
-    const target = await prisma.user.findUnique({ where: { id: followingId } });
+    const target = await prisma.user.findUnique({ where: { id: followingId }, select: { id: true, status: true } });
     if (!target) {
       return res.status(404).json({ error: 'User not found' });
     }

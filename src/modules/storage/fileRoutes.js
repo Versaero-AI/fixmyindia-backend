@@ -232,7 +232,7 @@ router.get('/:name', async (req, res) => {
   // 3) Classification — the Upload row is the only source of truth.
   let upload = null;
   try {
-    upload = await prisma.upload.findUnique({ where: { storageName: name } });
+    upload = await prisma.upload.findUnique({ where: { storageName: name }, select: { visibility: true, ownerId: true, mimeType: true } });
   } catch (err) {
     log.error({ mod: 'files' }, 'upload lookup failed', err);
     return deny(res, 500, { error: 'Server error' });
