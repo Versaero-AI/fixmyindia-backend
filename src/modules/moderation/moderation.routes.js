@@ -113,7 +113,7 @@ router.get('/reports', authRequired, requireRole('MODERATOR'), async (req, res) 
       skip: page.offset,
       include: {
         reporter: {
-          select: { id: true, phone: true, displayName: true }
+          select: { id: true, displayName: true }
         },
         handledBy: {
           select: { id: true, displayName: true }

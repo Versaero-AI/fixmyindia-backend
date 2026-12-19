@@ -549,6 +549,18 @@ test('item1: support staff still sees internal messages (behavior preserved)', {
   assert.equal(r.body.messages.some((m) => m.internal === true), true);
 });
 
+test('item1: support staff ticket views do not expose requester phone numbers', { skip: SKIP }, async () => {
+  const list = await api('/support/staff/tickets', { token: mintToken(U.staff) });
+  assert.equal(list.status, 200);
+  const row = list.body.find((item) => item.id === U.ticket.id);
+  assert.ok(row, 'fixture ticket must be listed');
+  assert.equal(Object.hasOwn(row.user, 'phone'), false);
+
+  const detail = await api(`/support/tickets/${U.ticket.id}`, { token: mintToken(U.staff) });
+  assert.equal(detail.status, 200);
+  assert.equal(Object.hasOwn(detail.body.user, 'phone'), false);
+});
+
 // ===========================================================================
 // Item 2 — post detail matches feed visibility
 // ===========================================================================
@@ -1281,6 +1293,12 @@ test('group5: moderation resolve enforces the action allowlist and single-shot c
   created.reports.push(report.id);
 
   const mod = mintToken(U.mod);
+
+  const queue = await api('/moderation/reports', { token: mod });
+  assert.equal(queue.status, 200);
+  const queuedReport = queue.body.find((item) => item.id === report.id);
+  assert.ok(queuedReport, 'fixture report must be in the moderator queue');
+  assert.equal(Object.hasOwn(queuedReport.reporter, 'phone'), false, 'moderator queue must minimise reporter contact data');
 
   // An action that does not belong to a post report is refused…
   const wrongAction = await api(`/moderation/reports/${report.id}/resolve`, {

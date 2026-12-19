@@ -128,7 +128,7 @@ router.get('/tickets/:id', authRequired, async (req, res) => {
         where: { id: ticketId },
         include: {
             user: {
-                select: { id: true, displayName: true, username: true, phone: true }
+                select: { id: true, displayName: true, username: true }
             },
             assignedTo: {
                 select: { id: true, displayName: true, username: true }
@@ -273,7 +273,7 @@ router.get('/staff/tickets', authRequired, staffOnly, async (req, res) => {
             skip: page.offset,
             include: {
                 user: {
-                    select: { id: true, displayName: true, username: true, phone: true }
+                    select: { id: true, displayName: true, username: true }
                 },
                 assignedTo: {
                     select: { id: true, displayName: true, username: true }
