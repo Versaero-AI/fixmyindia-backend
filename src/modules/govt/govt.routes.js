@@ -12,6 +12,7 @@ const { isRecordMissing } = require('../../lib/prismaErrors');
 const { canCreateGovernmentCaseEvent, canIndependentlyVerifyResolution } = require('../../lib/governmentCaseLifecycle');
 const log = require('../../lib/logger');
 const { createPrivilegedAudit } = require('../../lib/privilegedAudit');
+const { publicGovernmentCaseEventView } = require('../../lib/governmentCaseView');
 
 // Middleware: only govt (or admin) users, and loads the requester's
 // authoritative jurisdiction assignment from the DB (never from the client).
@@ -240,9 +241,9 @@ router.get('/posts/:id/events', async (req, res) => {
     if (!post) return res.status(404).json({ error: 'Post not found' });
     const rows = await prisma.governmentCaseEvent.findMany({
       where: { postId: post.id }, orderBy: { createdAt: 'asc' }, take: page.limit, skip: page.offset,
-      select: { id: true, eventType: true, authorityName: true, channel: true, reference: true, note: true, createdAt: true, reviewedAt: true }
+      select: { id: true, eventType: true, createdAt: true, reviewedAt: true }
     });
-    return res.json(rows);
+    return res.json(rows.map(publicGovernmentCaseEventView));
   } catch (err) { log.error({ mod: 'govt', reqId: req.id }, 'Government event timeline failed:', err); return res.status(500).json({ error: 'Server error' }); }
 });
 
