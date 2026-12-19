@@ -53,3 +53,16 @@ test('milestone edits atomically guard the prior status and return a minimal pro
   assert.match(block, /select:\s*\{[^}]*id: true, initiativeId: true, title: true, description: true, status: true, targetDate: true, completedAt: true, createdAt: true, updatedAt: true/s);
   assert.doesNotMatch(block, /prisma\.initiativeMilestone\.update\(/);
 });
+
+
+test('contribution evidence attachment is transactional and cannot race a partner response', () => {
+  const start = source.indexOf("router.post('/:id/contributions/:contributionId/evidence'");
+  const end = source.indexOf("router.get('/:id/contributions/:contributionId/evidence'", start);
+  const block = source.slice(start, end);
+  assert.match(block, /prisma\.\$transaction\(async tx =>/);
+  assert.match(block, /tx\.initiativeContribution\.updateMany\(/);
+  assert.match(block, /status: 'claimed'/);
+  assert.match(block, /initiative: \{ is: \{ status: \{ notIn: \['completed', 'cancelled'\] \} \} \}/);
+  assert.match(block, /if \(claimed\.count !== 1\) return \{ conflict: true \}/);
+  assert.match(block, /tx\.initiativeContributionEvidence\.create\(/);
+});

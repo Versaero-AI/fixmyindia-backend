@@ -395,10 +395,26 @@ router.post('/:id/contributions/:contributionId/evidence', authRequired, require
     if (contribution.status !== 'claimed') return res.status(409).json({ error: 'Evidence cannot be changed after the contributor organisation responds' });
     if (!await managedOrganization(req.user.id, contribution.initiative.organizationId)) return res.status(403).json({ error: 'Initiative organisation owner or admin access required' });
     if (['completed', 'cancelled'].includes(contribution.initiative.status)) return res.status(409).json({ error: 'Evidence cannot be added to a completed or cancelled initiative' });
-    const upload = await prisma.upload.findFirst({ where: { id: req.body.uploadId, ownerId: req.user.id, visibility: 'private' }, select: { id: true, mimeType: true, sizeBytes: true } });
-    if (!upload) return res.status(404).json({ error: 'Owned private upload not found' });
-    const row = await prisma.initiativeContributionEvidence.create({ data: { contributionId: contribution.id, uploadId: upload.id, uploadedById: req.user.id }, select: { id: true, createdAt: true, upload: { select: { mimeType: true, sizeBytes: true } } } });
-    return res.status(201).json(row);
+    // Recheck and claim the still-open contribution inside the same
+    // transaction as evidence creation. A response racing this request must
+    // not leave evidence attached after the partner has confirmed/disputed.
+    const result = await prisma.$transaction(async tx => {
+      const upload = await tx.upload.findFirst({ where: { id: req.body.uploadId, ownerId: req.user.id, visibility: 'private' }, select: { id: true } });
+      if (!upload) return { missingUpload: true };
+      const claimed = await tx.initiativeContribution.updateMany({
+        where: { id: contribution.id, status: 'claimed', initiative: { is: { status: { notIn: ['completed', 'cancelled'] } } } },
+        data: { updatedAt: new Date() },
+      });
+      if (claimed.count !== 1) return { conflict: true };
+      const row = await tx.initiativeContributionEvidence.create({
+        data: { contributionId: contribution.id, uploadId: upload.id, uploadedById: req.user.id },
+        select: { id: true, createdAt: true, upload: { select: { mimeType: true, sizeBytes: true } } },
+      });
+      return { row };
+    });
+    if (result.missingUpload) return res.status(404).json({ error: 'Owned private upload not found' });
+    if (result.conflict) return res.status(409).json({ error: 'Contribution changed; evidence can only be added while the claim is open' });
+    return res.status(201).json(result.row);
   } catch (err) {
     if (err.code === 'P2002') return res.status(409).json({ error: 'This upload is already attached to the contribution' });
     log.error({ mod: 'initiatives', reqId: req.id }, 'Contribution evidence attachment failed:', err); return res.status(500).json({ error: 'Server error' });
