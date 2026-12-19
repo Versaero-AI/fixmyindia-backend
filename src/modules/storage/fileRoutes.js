@@ -179,6 +179,15 @@ async function contributionEvidenceAllowed(storageName, userId) {
   return Boolean(membership);
 }
 
+// Moderators/admins may inspect private delivery evidence attached to a
+// government case event. The original uploader retains ordinary owner access.
+async function governmentDeliveryReviewerAllowed(storageName, userId) {
+  const reviewer = await prisma.user.findUnique({ where: { id: userId }, select: { role: true, status: true } });
+  if (!reviewer || !['moderator', 'admin'].includes(reviewer.role) || reviewer.status !== 'active') return false;
+  const event = await prisma.governmentCaseEvent.findFirst({ where: { upload: { storageName }, eventType: 'delivery_recorded' }, select: { id: true } });
+  return Boolean(event);
+}
+
 // Verify credentials when they are PRESENT — before any file lookup, so the
 // 401 outcome depends only on the token and never on whether a file exists.
 // Returns { userId } or { error: 401 }.
@@ -253,7 +262,7 @@ router.get('/:name', async (req, res) => {
         if (upload.ownerId && upload.ownerId === userId) {
           allowed = true;
         } else {
-          allowed = await participantAllowed(name, userId) || await outcomeReviewerAllowed(name, userId) || await contributionEvidenceAllowed(name, userId);
+          allowed = await participantAllowed(name, userId) || await outcomeReviewerAllowed(name, userId) || await contributionEvidenceAllowed(name, userId) || await governmentDeliveryReviewerAllowed(name, userId);
         }
       }
     }

@@ -62,6 +62,8 @@ model User {
   createdInitiatives                     Initiative[]                     @relation("InitiativeCreator")
   volunteerApplications                  VolunteerApplication[]           @relation("VolunteerApplicant")
   reviewedVolunteerApplications          VolunteerApplication[]           @relation("VolunteerReviewer")
+  governmentCaseEvents                   GovernmentCaseEvent[]            @relation("GovernmentCaseEventActor")
+  reviewedGovernmentCaseEvents           GovernmentCaseEvent[]            @relation("GovernmentCaseEventReviewer")
 
   // E2EE keys
   keys UserKey[]
@@ -150,9 +152,10 @@ model Post {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
-  votes           PostVote[]
-  comments        Comment[]
-  initiativeLinks InitiativeIssue[]
+  votes            PostVote[]
+  comments         Comment[]
+  initiativeLinks  InitiativeIssue[]
+  governmentEvents GovernmentCaseEvent[]
 
   @@index([status, createdAt])
   @@index([state, district, createdAt])
@@ -465,6 +468,7 @@ model Upload {
 
   initiativeEvidence             InitiativeMilestoneEvidence[]
   initiativeContributionEvidence InitiativeContributionEvidence[]
+  governmentCaseEvidence         GovernmentCaseEvent[]
 
   @@index([ownerId])
 }
@@ -648,6 +652,30 @@ model InitiativeContributionEvidence {
 
   @@unique([contributionId, uploadId])
   @@index([contributionId, createdAt])
+}
+
+// Append-only government case history. A delivery event requires private
+// evidence; later events record authority actions without overwriting history.
+model GovernmentCaseEvent {
+  id            String    @id @default(uuid())
+  postId        String
+  actorId       String
+  reviewerId    String?
+  eventType     String // delivery_recorded, acknowledged, assigned, action_reported, resolution_reported, no_response_recorded, verified_resolved
+  authorityName String?
+  channel       String?
+  reference     String?
+  note          String?
+  uploadId      String?
+  createdAt     DateTime  @default(now())
+  reviewedAt    DateTime?
+  post          Post      @relation(fields: [postId], references: [id], onDelete: Cascade)
+  actor         User      @relation("GovernmentCaseEventActor", fields: [actorId], references: [id], onDelete: Restrict)
+  reviewer      User?     @relation("GovernmentCaseEventReviewer", fields: [reviewerId], references: [id], onDelete: SetNull)
+  upload        Upload?   @relation(fields: [uploadId], references: [id], onDelete: Restrict)
+
+  @@index([postId, createdAt])
+  @@index([eventType, createdAt])
 }
 
 // Volunteer applications are distinct from organisation membership and from

@@ -2349,3 +2349,14 @@ Initiative owners/admins may publish contribution claims using the roles `initia
 - `PATCH /initiatives/:id/contributions/:contributionId/response` — linked contributor organisation manager responds with `{ status: "confirmed" | "disputed", note? }`.
 
 Evidence files remain private. Active managers of either the initiative organisation or linked contributor organisation may access attached evidence through `/files/:name`. A claim is never presented as confirmed until the named linked organisation responds; business/government claims without a linked organisation remain labelled as claimed.
+
+
+### Government delivery and accountability timeline
+
+The legacy `govtStatus` field remains a compatibility summary and is not proof of delivery or independently verified resolution. The append-only government event timeline records distinct actions. Government users may record delivery only with an owned private evidence upload, authority name, delivery channel, and reference. Acknowledgement requires delivery; assignment requires acknowledgement; action reporting requires assignment; resolution reporting requires an action. `no_response_recorded` requires delivery evidence, no acknowledgement, and at least seven elapsed days. This records the absence of an acknowledgement at that point in time, not a permanent claim that the authority never responded.
+
+- `GET /govt/posts/:id/events` — public, paginated timeline for an active issue; private evidence identifiers and files are never returned.
+- `POST /govt/posts/:id/events` — jurisdiction-scoped government event (`delivery_recorded`, `acknowledged`, `assigned`, `action_reported`, `resolution_reported`, or `no_response_recorded`). Delivery requires `{ eventType, authorityName, channel, reference, uploadId }`; other events accept `{ eventType, authorityName?, note? }`.
+- `POST /govt/posts/:id/events/verify-resolution` — moderator/admin independent verification after a government `resolution_reported` event, with `{ note }`. The same actor cannot verify their own resolution report and duplicate verification is blocked.
+
+Private delivery evidence is readable by its uploader and active moderators/admins reviewing the case. The platform records that an authorised government user reported delivery and attached evidence; it does not itself submit complaints to government agencies or certify external delivery independently.
