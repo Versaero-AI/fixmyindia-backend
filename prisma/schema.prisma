@@ -53,6 +53,8 @@ model User {
   organizationMemberships OrganizationMember[]
   initiativeIssueLinks InitiativeIssue[]
   createdInitiatives Initiative[] @relation("InitiativeCreator")
+  volunteerApplications VolunteerApplication[] @relation("VolunteerApplicant")
+  reviewedVolunteerApplications VolunteerApplication[] @relation("VolunteerReviewer")
 
   // E2EE keys
   keys              UserKey[]
@@ -532,6 +534,7 @@ model Initiative {
   organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
   createdBy      User @relation("InitiativeCreator", fields: [createdById], references: [id], onDelete: Restrict)
   issues         InitiativeIssue[]
+  volunteerApplications VolunteerApplication[]
   @@index([organizationId, status, createdAt])
   @@index([status, state, district])
 }
@@ -547,4 +550,26 @@ model InitiativeIssue {
   linkedBy     User @relation(fields: [linkedById], references: [id], onDelete: Restrict)
   @@unique([initiativeId, postId])
   @@index([postId])
+}
+
+
+// Volunteer applications are distinct from organisation membership and from
+// initiative outcome verification. Approval records participation permission.
+model VolunteerApplication {
+  id            String   @id @default(uuid())
+  initiativeId  String
+  applicantId   String
+  status        String   @default("applied") // applied, approved, rejected, withdrawn, completed
+  message       String?
+  reviewNote    String?
+  reviewedById  String?
+  reviewedAt    DateTime?
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+  initiative    Initiative @relation(fields: [initiativeId], references: [id], onDelete: Cascade)
+  applicant     User @relation("VolunteerApplicant", fields: [applicantId], references: [id], onDelete: Restrict)
+  reviewedBy    User? @relation("VolunteerReviewer", fields: [reviewedById], references: [id], onDelete: SetNull)
+  @@unique([initiativeId, applicantId])
+  @@index([applicantId, status, createdAt])
+  @@index([initiativeId, status, createdAt])
 }

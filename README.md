@@ -2300,3 +2300,14 @@ The initiative module adds a first NGO action workflow. All endpoints use the ex
 - `GET /initiatives/:id/issues` — public active issues linked to a published initiative. Anonymous-post identity and location privacy rules are retained.
 
 An initiative marked `completed` is an organisation-reported initiative status only. It does **not** mean any linked civic issue has been independently verified as resolved. Independent outcome verification and evidence review are separate future milestones.
+
+
+### Volunteer participation API
+
+- `POST /initiatives/:id/volunteer-applications` — KYC-verified citizen applies to a published initiative with optional `{ "message": "..." }`. Duplicate applications return `409`.
+- `GET /initiatives/volunteer-applications/me` — list the caller's applications and initiative summaries.
+- `GET /initiatives/:id/volunteer-applications` — verified organisation owners/admins view applicants for their initiative.
+- `PATCH /initiatives/:id/volunteer-applications/:applicationId` — organisation owner/admin reviews an application using `{ "status": "approved"|"rejected"|"completed", "note": "..." }`. Completion is an organisation-recorded participation status, not independent verification of initiative outcomes.
+- `PATCH /initiatives/:id/volunteer-applications/:applicationId/withdraw` — applicant withdraws an applied or approved application.
+
+Volunteer application lifecycle: `applied → approved|rejected|withdrawn`; `approved → completed|withdrawn`. Rejected, withdrawn and completed applications are terminal. Applications do not grant organisation membership.

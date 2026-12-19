@@ -9,6 +9,7 @@ const { boundedText, LIMITS } = require('../../lib/validators');
 const log = require('../../lib/logger');
 const { publicPostView } = require('../../lib/locationPrivacy');
 const { canTransitionInitiativeStatus } = require('../../lib/initiativeLifecycle');
+const { canTransitionVolunteerStatus } = require('../../lib/volunteerLifecycle');
 
 const slug = (value) => `${String(value).toLowerCase().normalize('NFKD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 60) || 'initiative'}-${crypto.randomBytes(4).toString('hex')}`;
 const optional = (value) => value == null || value === '' ? null : String(value).trim();
@@ -94,6 +95,70 @@ router.get('/', async (req, res) => {
   } catch (err) { log.error({ mod: 'initiatives', reqId: req.id }, 'Initiative discovery failed:', err); return res.status(500).json({ error: 'Server error' }); }
 });
 
+
+
+// A citizen applies to participate. Application does not grant organisation
+// membership or imply that the initiative's outcomes have been verified.
+router.post('/:id/volunteer-applications', authRequired, requireKycVerified, postWriteLimiter, async (req, res) => {
+  const message = optional(req.body && req.body.message);
+  if (message && message.length > 1000) return res.status(400).json({ error: 'message must be at most 1000 characters' });
+  try {
+    const initiative = await prisma.initiative.findFirst({ where: { id: req.params.id, status: 'published', organization: { verificationStatus: 'verified' } }, select: { id: true } });
+    if (!initiative) return res.status(404).json({ error: 'Published initiative not found' });
+    const row = await prisma.volunteerApplication.create({ data: { initiativeId: initiative.id, applicantId: req.user.id, message } });
+    return res.status(201).json(row);
+  } catch (err) {
+    if (err.code === 'P2002') return res.status(409).json({ error: 'You have already applied to this initiative' });
+    log.error({ mod: 'initiatives', reqId: req.id }, 'Volunteer application failed:', err);
+    return res.status(500).json({ error: 'Server error' });
+  }
+});
+
+router.get('/volunteer-applications/me', authRequired, async (req, res) => {
+  const page = parsePagination(req.query, { defaultLimit: 20 });
+  if (!page.ok) return res.status(400).json({ error: page.error });
+  try {
+    const rows = await prisma.volunteerApplication.findMany({ where: { applicantId: req.user.id }, orderBy: { createdAt: 'desc' }, take: page.limit, skip: page.offset, include: { initiative: { select: { id: true, title: true, status: true, state: true, district: true, organization: { select: { id: true, name: true } } } } } });
+    return res.json(rows);
+  } catch (err) { log.error({ mod: 'initiatives', reqId: req.id }, 'Volunteer application lookup failed:', err); return res.status(500).json({ error: 'Server error' }); }
+});
+
+router.get('/:id/volunteer-applications', authRequired, requireKycVerified, async (req, res) => {
+  const page = parsePagination(req.query, { defaultLimit: 20 });
+  if (!page.ok) return res.status(400).json({ error: page.error });
+  try {
+    const initiative = await prisma.initiative.findUnique({ where: { id: req.params.id }, select: { id: true, organizationId: true } });
+    if (!initiative) return res.status(404).json({ error: 'Initiative not found' });
+    if (!await managedOrganization(req.user.id, initiative.organizationId)) return res.status(403).json({ error: 'Organisation owner or admin access required' });
+    const rows = await prisma.volunteerApplication.findMany({ where: { initiativeId: initiative.id }, orderBy: { createdAt: 'desc' }, take: page.limit, skip: page.offset, include: { applicant: { select: { id: true, displayName: true, username: true, avatarPath: true } } } });
+    return res.json(rows);
+  } catch (err) { log.error({ mod: 'initiatives', reqId: req.id }, 'Volunteer roster lookup failed:', err); return res.status(500).json({ error: 'Server error' }); }
+});
+
+router.patch('/:id/volunteer-applications/:applicationId', authRequired, requireKycVerified, postWriteLimiter, async (req, res) => {
+  const nextStatus = req.body && req.body.status;
+  if (!['approved', 'rejected', 'completed'].includes(nextStatus)) return res.status(400).json({ error: 'status must be approved, rejected or completed' });
+  const reviewNote = optional(req.body && req.body.note);
+  if (reviewNote && reviewNote.length > 1000) return res.status(400).json({ error: 'note must be at most 1000 characters' });
+  try {
+    const current = await prisma.volunteerApplication.findFirst({ where: { id: req.params.applicationId, initiativeId: req.params.id }, include: { initiative: { select: { organizationId: true } } } });
+    if (!current) return res.status(404).json({ error: 'Volunteer application not found' });
+    if (!await managedOrganization(req.user.id, current.initiative.organizationId)) return res.status(403).json({ error: 'Organisation owner or admin access required' });
+    if (!canTransitionVolunteerStatus(current.status, nextStatus)) return res.status(409).json({ error: `Cannot change application from ${current.status} to ${nextStatus}` });
+    const updated = await prisma.volunteerApplication.update({ where: { id: current.id }, data: { status: nextStatus, reviewNote, reviewedById: req.user.id, reviewedAt: new Date() } });
+    return res.json(updated);
+  } catch (err) { log.error({ mod: 'initiatives', reqId: req.id }, 'Volunteer application review failed:', err); return res.status(500).json({ error: 'Server error' }); }
+});
+
+router.patch('/:id/volunteer-applications/:applicationId/withdraw', authRequired, requireKycVerified, postWriteLimiter, async (req, res) => {
+  try {
+    const current = await prisma.volunteerApplication.findFirst({ where: { id: req.params.applicationId, initiativeId: req.params.id, applicantId: req.user.id }, select: { id: true, status: true } });
+    if (!current) return res.status(404).json({ error: 'Volunteer application not found' });
+    if (!canTransitionVolunteerStatus(current.status, 'withdrawn')) return res.status(409).json({ error: `Cannot withdraw an application in ${current.status} status` });
+    const updated = await prisma.volunteerApplication.update({ where: { id: current.id }, data: { status: 'withdrawn' } });
+    return res.json(updated);
+  } catch (err) { log.error({ mod: 'initiatives', reqId: req.id }, 'Volunteer withdrawal failed:', err); return res.status(500).json({ error: 'Server error' }); }
+});
 
 router.get('/:id/issues', async (req, res) => {
   try {
