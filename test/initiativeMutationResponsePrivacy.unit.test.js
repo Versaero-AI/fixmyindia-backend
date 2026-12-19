@@ -42,3 +42,14 @@ test('volunteer review and withdrawal atomically guard the prior application sta
   assert.match(withdrawal, /updateMany\(\{\s*where:\s*\{\s*id: current\.id, applicantId: req\.user\.id, status: current\.status\s*\}/);
   assert.match(withdrawal, /claimed\.count !== 1/);
 });
+
+
+test('milestone edits atomically guard the prior status and return a minimal projection', () => {
+  const start = source.indexOf("router.patch('/:id/milestones/:milestoneId'");
+  const end = source.indexOf("router.post('/:id/milestones/:milestoneId/evidence'", start);
+  const block = source.slice(start, end);
+  assert.match(block, /updateMany\(\{\s*where:\s*\{\s*id: current\.id, status: current\.status\s*\}/);
+  assert.match(block, /claimed\.count !== 1/);
+  assert.match(block, /select:\s*\{[^}]*id: true, initiativeId: true, title: true, description: true, status: true, targetDate: true, completedAt: true, createdAt: true, updatedAt: true/s);
+  assert.doesNotMatch(block, /prisma\.initiativeMilestone\.update\(/);
+});

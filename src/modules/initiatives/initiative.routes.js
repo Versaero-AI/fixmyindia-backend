@@ -228,7 +228,19 @@ router.patch('/:id/milestones/:milestoneId', authRequired, requireKycVerified, p
     if (b.description !== undefined) data.description = optional(b.description);
     if (targetDate !== undefined) data.targetDate = targetDate;
     if (b.status !== undefined) { data.status = b.status; if (b.status === 'completed') data.completedAt = new Date(); }
-    const row = await prisma.initiativeMilestone.update({ where: { id: current.id }, data });
+    // Guard against concurrent lifecycle changes using the status observed
+    // above. This prevents a stale edit from moving a completed milestone
+    // backwards or overwriting a competing transition.
+    const claimed = await prisma.initiativeMilestone.updateMany({
+      where: { id: current.id, status: current.status },
+      data,
+    });
+    if (claimed.count !== 1) return res.status(409).json({ error: 'Milestone changed; refresh and retry' });
+    const row = await prisma.initiativeMilestone.findUnique({
+      where: { id: current.id },
+      select: { id: true, initiativeId: true, title: true, description: true, status: true, targetDate: true, completedAt: true, createdAt: true, updatedAt: true },
+    });
+    if (!row) return res.status(404).json({ error: 'Milestone not found' });
     return res.json({ ...row, completionType: row.status === 'completed' ? 'organisation_reported' : null });
   } catch (err) { log.error({ mod: 'initiatives', reqId: req.id }, 'Milestone update failed:', err); return res.status(500).json({ error: 'Server error' }); }
 });
