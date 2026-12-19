@@ -226,9 +226,8 @@ router.post('/tickets/:id/messages', authRequired, async (req, res) => {
                     userId: ticket.userId,
                     type: 'support',
                     message: 'Support replied to your ticket',
-                    data: {
-                        ticketId: ticket.id
-                    }
+                    data: { ticketId: ticket.id },
+                    outbox: { create: {} },
                 }
             }));
             ops.push(createPrivilegedAudit(prisma, req, {
@@ -246,9 +245,8 @@ router.post('/tickets/:id/messages', authRequired, async (req, res) => {
                     userId: ticket.assignedToId,
                     type: 'support',
                     message: 'User replied to a ticket',
-                    data: {
-                        ticketId: ticket.id
-                    }
+                    data: { ticketId: ticket.id },
+                    outbox: { create: {} },
                 }
             }));
         }
@@ -341,7 +339,8 @@ router.post('/tickets/:id/assign', authRequired, staffOnly, async (req, res) => 
                     userId: existing.userId,
                     type: 'support',
                     message: 'Your support ticket is being handled',
-                    data: { ticketId }
+                    data: { ticketId },
+                    outbox: { create: {} },
                 }
             })
         ];
@@ -405,9 +404,8 @@ router.post('/tickets/:id/status', authRequired, staffOnly, async (req, res) => 
                     userId: existing.userId,
                     type: 'support',
                     message: `Your support ticket is now "${status}"`,
-                    data: {
-                        ticketId
-                    }
+                    data: { ticketId },
+                    outbox: { create: {} },
                 }
             }));
         }

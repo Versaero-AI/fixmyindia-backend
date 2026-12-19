@@ -36,6 +36,8 @@ const whatsapp = require('./services/whatsapp');
 const whatsappRoutes = require('./modules/whatsapp/whatsapp.routes');
 const deviceRoutes = require('./modules/devices/device.routes');
 const initiativeRoutes = require('./modules/initiatives/initiative.routes');
+const syncRoutes = require('./modules/sync/sync.routes');
+const notificationOutboxWorker = require('./workers/notificationOutboxWorker');
 
 const app = express();
 
@@ -126,6 +128,7 @@ app.use('/auth/request-otp', otpRequestLimiter);
 app.use('/auth', authLimiter, authRoutes);
 
 // Core app
+app.use('/sync', syncRoutes);
 app.use('/posts', postRoutes);
 app.use('/initiatives', initiativeRoutes);
 // `/users` is light-limit per IP (300/min — covers the unauthenticated
@@ -199,6 +202,7 @@ const PORT = process.env.PORT || 4000;
 const BIND_HOST = process.env.BIND_HOST || '127.0.0.1';
 const server = app.listen(PORT, BIND_HOST, () => {
   log.info({ mod: 'http' }, `FixMyIndia API running on port ${PORT} (env: ${process.env.NODE_ENV || 'development'})`);
+  notificationOutboxWorker.start();
 });
 
 // ---------------------------------------------------------------------------
@@ -211,6 +215,7 @@ async function shutdown(signal) {
   if (shuttingDown) return;
   shuttingDown = true;
   log.info({ mod: 'http' }, `received ${signal}, draining...`);
+  notificationOutboxWorker.stop();
 
   // Stop accepting new connections; give in-flight requests 10s to finish
   server.close(async () => {

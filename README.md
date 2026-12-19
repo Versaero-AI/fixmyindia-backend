@@ -1881,6 +1881,24 @@ Tickets expire after **30 seconds**, are **single-use** (redeemed atomically in 
 
 After a successful handshake the server checks the account status from the database, then forwards any Redis message published on channel `user:<userId>` to that user's open sockets. Clients may send `{ "type": "ping" }` and will receive `{ "type": "pong" }`.  
 
+### 7.22 Offline Delta Sync
+
+**Endpoint:** `GET /sync?cursor=<opaque-cursor>&limit=50`
+**Authorization:** Authenticated user. `limit` is capped at 100.
+
+The response returns independently paginated changes for `posts`, `comments`, `notifications`, and the caller's `profile`, plus a versioned opaque cursor. Each resource has its own timestamp/ID checkpoint so high-volume notifications cannot starve post or comment changes. The first request starts with a 30-day lookback; clients should perform a normal feed/profile bootstrap as needed, then persist the returned cursor.
+
+Clients must upsert returned records by ID. Removed posts and comments arrive as tombstones (`deleted: true`) so offline caches can remove them. The server is authoritative: this endpoint is pull-only and does not accept queued offline writes. Clients should submit mutations online and resolve conflicts using the latest server response. A malformed or unsupported cursor returns `400`.
+
+### 7.23 Durable Notification Delivery Outbox
+
+Notification rows and their outbox jobs are created in one PostgreSQL transaction. API workers claim jobs with `FOR UPDATE SKIP LOCKED`, publish Redis/WebSocket and configured FCM/MQTT fallbacks, and retry transient failures with bounded exponential backoff. Jobs stop after `NOTIFICATION_OUTBOX_MAX_ATTEMPTS` (default 8) and move to a dead-letter state for administrator review. Delivery is **at-least-once**, so clients must deduplicate notification events by notification ID.
+
+- `GET /admin/notification-outbox/dead?limit=50&offset=0` — inspect dead-letter metadata (no payloads or device tokens).
+- `POST /admin/notification-outbox/:id/retry` — explicitly requeue a dead job; the action is written to the privileged audit log.
+
+Worker tuning: `NOTIFICATION_OUTBOX_BATCH_SIZE` (default 20), `NOTIFICATION_OUTBOX_POLL_MS` (default 1000), and `NOTIFICATION_OUTBOX_MAX_ATTEMPTS` (default 8), and `NOTIFICATION_OUTBOX_DELIVERY_TIMEOUT_MS` (default 15000). The worker runs in each API process; PostgreSQL row locking prevents two replicas from owning the same job concurrently.
+
 ---
 
 ## 8. Key Workflow Explanations  

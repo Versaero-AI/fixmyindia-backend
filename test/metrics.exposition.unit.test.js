@@ -190,6 +190,7 @@ const PRODUCTION_FAMILIES = [
   'rate_limit_decisions_total',
   'file_access_total',
   'notify_failures_total',
+  'notification_outbox_jobs_total',
   'redis_up',
   'mqtt_up',
   'ws_handshake_total',

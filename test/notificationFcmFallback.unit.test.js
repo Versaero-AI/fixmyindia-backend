@@ -10,5 +10,7 @@ test('native FCM is attempted for offline users and MQTT remains the fallback', 
   assert.match(source, /const NOTIFY_STAGES = \[[^\]]*'fcm'/);
   assert.match(source, /fcmResult = await sendUserPush/);
   assert.match(source, /fcmResult\.disabled \|\| fcmResult\.sent === 0 \|\| fcmResult\.failed > 0/);
-  assert.match(source, /publishUserPush\(uId, pushPayload/);
+  assert.match(source, /publishUserPush\(uId, payload/);
+  assert.match(source, /notificationOutbox\.createMany/);
+  assert.match(source, /prisma\.\$transaction/);
 });

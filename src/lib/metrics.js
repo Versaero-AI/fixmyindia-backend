@@ -105,6 +105,7 @@ const HELP_TEXT = Object.freeze({
   rate_limit_decisions_total: 'Rate-limit decisions taken, by limiter and verdict.',
   file_access_total: 'File access attempts, by result.',
   notify_failures_total: 'Notification deliveries that failed, by stage.',
+  notification_outbox_jobs_total: 'Durable notification outbox jobs, by terminal or retry result.',
   redis_up: 'Redis connectivity per client (1 = reachable, 0 = not).',
   mqtt_up: 'MQTT broker connectivity (1 = connected, 0 = not).',
   ws_handshake_total: 'WebSocket handshake attempts, by outcome and HTTP status.',

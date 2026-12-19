@@ -5,7 +5,7 @@ const assert = require('node:assert/strict');
 const { createRequire } = require('node:module');
 
 function loadService({ mutedIds = [], blockedRows = [], sockets = ['socket-1'] } = {}) {
-  const calls = { creates: 0, publishes: 0, pushes: 0, socketLookups: 0 };
+  const calls = { creates: 0, outbox: 0, publishes: 0, pushes: 0, socketLookups: 0 };
   const now = new Date();
   const row = {
     id: 'notification-1',
@@ -18,11 +18,17 @@ function loadService({ mutedIds = [], blockedRows = [], sockets = ['socket-1'] }
   const fakePrisma = {
     block: { findMany: async () => blockedRows },
     conversationMute: { findMany: async () => mutedIds.map((userId) => ({ userId })) },
-    notification: {
-      createMany: async () => { calls.creates += 1; },
-      findMany: async () => [row],
-      create: async () => row,
-    },
+    $transaction: async (callback) => callback({
+      notification: {
+        createManyAndReturn: async ({ data }) => {
+          calls.creates += 1;
+          return data.map((item, index) => ({ ...row, id: `notification-${index + 1}`, userId: item.userId }));
+        },
+      },
+      notificationOutbox: {
+        createMany: async ({ data }) => { calls.outbox += data.length; },
+      },
+    }),
     message: { findUnique: async () => ({ id: 'message-1' }) },
     messageDelivery: { createMany: async () => {} },
   };
@@ -37,6 +43,7 @@ function loadService({ mutedIds = [], blockedRows = [], sockets = ['socket-1'] }
     '../../config/prisma': fakePrisma,
     '../../lib/redis': { redis: fakeRedis, publishUserEvent: async () => { calls.publishes += 1; } },
     '../../lib/mqtt': { publishUserPush: async () => { calls.pushes += 1; } },
+    '../../lib/fcmPush': { sendUserPush: async () => ({ disabled: true, sent: 0, failed: 0 }) },
     '../../lib/logger': { error: () => {}, warn: () => {}, info: () => {} },
     '../../lib/metrics': fakeMetrics,
   };
@@ -91,8 +98,9 @@ test('skipIfMuted=false bypasses a mute for explicitly requested notifications',
     });
     assert.equal(result.created, 1);
     assert.equal(ctx.calls.creates, 1);
-    assert.equal(ctx.calls.publishes, 1);
-    assert.equal(ctx.calls.socketLookups, 1);
+    assert.equal(ctx.calls.outbox, 1, 'the notification has a durable outbox job');
+    assert.equal(ctx.calls.publishes, 0, 'transport work is handled asynchronously by the outbox worker');
+    assert.equal(ctx.calls.socketLookups, 0);
   } finally {
     ctx.cleanup();
   }

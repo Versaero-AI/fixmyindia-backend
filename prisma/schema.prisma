@@ -188,6 +188,7 @@ model Comment {
   text      String
   status    String   @default("active") // active, removed
   createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
 
   @@index([postId, createdAt])
   @@index([userId])
@@ -356,10 +357,31 @@ model Notification {
   isRead    Boolean   @default(false)
   createdAt DateTime  @default(now())
   readAt    DateTime?
+  updatedAt DateTime  @updatedAt
 
   @@index([userId, isRead])
   @@index([userId, createdAt])
   @@index([userId, isRead, createdAt])
+  outbox NotificationOutbox?
+}
+
+model NotificationOutbox {
+  id             String       @id @default(uuid())
+  notificationId String       @unique
+  notification   Notification @relation(fields: [notificationId], references: [id], onDelete: Cascade)
+  status         String       @default("pending") // pending, processing, delivered, dead
+  attempts       Int          @default(0)
+  availableAt    DateTime     @default(now())
+  lockedAt       DateTime?
+  lockedBy       String?
+  lastError      String?
+  createdAt      DateTime     @default(now())
+  updatedAt      DateTime     @updatedAt
+  deliveredAt    DateTime?
+  deadAt         DateTime?
+
+  @@index([status, availableAt, createdAt])
+  @@index([status, lockedAt])
 }
 
 model SupportTicket {

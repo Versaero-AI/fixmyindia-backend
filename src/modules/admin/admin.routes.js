@@ -314,7 +314,8 @@ router.post('/organizations/:id/verification', async (req, res) => {
           userId: organization.ownerId,
           type: 'organization_verification',
           message: status === 'verified' ? `Your organisation "${organization.name}" has been verified.` : `Your organisation "${organization.name}" was not verified. Review the note and contact support if you need help.`,
-          data: { organizationId: organization.id, verificationStatus: status, note: note ? note.trim() : null }
+          data: { organizationId: organization.id, verificationStatus: status, note: note ? note.trim() : null },
+          outbox: { create: {} },
         }
       });
       return organization;
@@ -468,6 +469,7 @@ router.post('/kyc/appeals/:id/review', async (req, res) => {
             ? 'Your KYC appeal was approved. Your identity is now verified.'
             : 'Your KYC appeal was reviewed and not approved. Please review the decision note.',
           data: { appealId: current.id, decision, note: note ? note.trim() : null },
+          outbox: { create: {} },
         },
       });
       return { kind: 'updated', appealId: current.id, status: transition.appealStatus, kyc };
@@ -479,6 +481,65 @@ router.post('/kyc/appeals/:id/review', async (req, res) => {
   } catch (err) {
     if (isRecordMissing(err)) return res.status(404).json({ error: 'KYC appeal not found' });
     log.error({ mod: 'admin', reqId: req.id }, 'Error reviewing KYC appeal:', err);
+    return res.status(500).json({ error: 'Server error' });
+  }
+});
+
+
+// GET /admin/notification-outbox/dead — inspect terminal delivery failures.
+// Notification payloads and device tokens are deliberately not returned.
+router.get('/notification-outbox/dead', async (req, res) => {
+  const page = parsePagination(req.query, { defaultLimit: 50, maxLimit: 100 });
+  if (!page.ok) return res.status(400).json({ error: page.error });
+  try {
+    const jobs = await prisma.notificationOutbox.findMany({
+      where: { status: 'dead' },
+      orderBy: { deadAt: 'desc' },
+      take: page.limit,
+      skip: page.offset,
+      select: { id: true, notificationId: true, attempts: true, lastError: true, createdAt: true, deadAt: true },
+    });
+    return res.json(jobs);
+  } catch (err) {
+    log.error({ mod: 'admin', reqId: req.id }, 'Error listing dead notification jobs:', err);
+    return res.status(500).json({ error: 'Server error' });
+  }
+});
+
+// POST /admin/notification-outbox/:id/retry — explicitly requeue a dead job.
+router.post('/notification-outbox/:id/retry', async (req, res) => {
+  const id = req.params.id;
+  if (typeof id !== 'string' || id.length < 1 || id.length > 128) {
+    return res.status(400).json({ error: 'Invalid outbox ID' });
+  }
+  try {
+    const result = await prisma.$transaction(async (tx) => {
+      const current = await tx.notificationOutbox.findUnique({
+        where: { id },
+        select: { id: true, status: true, attempts: true },
+      });
+      if (!current) return { missing: true };
+      if (current.status !== 'dead') return { conflict: true, status: current.status };
+      const changed = await tx.notificationOutbox.updateMany({
+        where: { id, status: 'dead' },
+        data: { status: 'pending', attempts: 0, availableAt: new Date(), lockedAt: null, lockedBy: null, lastError: null, deadAt: null },
+      });
+      if (changed.count !== 1) return { conflict: true, status: 'changed' };
+      await createPrivilegedAudit(tx, req, {
+        sourceModule: 'admin',
+        targetType: 'notification_outbox',
+        targetId: id,
+        action: 'notification_outbox_retry',
+        before: { status: current.status, attempts: current.attempts },
+        after: { status: 'pending', attempts: 0 },
+      });
+      return { retried: true };
+    });
+    if (result.missing) return res.status(404).json({ error: 'Outbox job not found' });
+    if (result.conflict) return res.status(409).json({ error: 'Only dead-letter jobs can be retried', status: result.status });
+    return res.json({ success: true, status: 'pending' });
+  } catch (err) {
+    log.error({ mod: 'admin', reqId: req.id }, 'Error retrying dead notification job:', err);
     return res.status(500).json({ error: 'Server error' });
   }
 });

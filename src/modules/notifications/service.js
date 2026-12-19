@@ -79,40 +79,27 @@ async function createAndPushNotifications(opts = {}) {
     createdAt: now
   }));
 
+  // Notification rows and outbox jobs commit atomically. A process crash after
+  // this transaction cannot leave a persisted notification without a durable
+  // delivery job. The worker is at-least-once; clients deduplicate by row id.
   let createdRows = [];
   try {
-    // Use createMany with skipDuplicates for better performance
-    // We need individual rows for eventId, so we create them in batches
-    // and then fetch the created rows
-    await prisma.notification.createMany({
-      data: notificationData,
-      skipDuplicates: true
-    });
-
-    // Fetch the created rows to get their IDs for push
-    createdRows = await prisma.notification.findMany({
-      where: {
-        userId: { in: toNotify },
-        type,
-        createdAt: now
-      },
-      select: { id: true, userId: true, type: true, message: true, data: true, createdAt: true }
+    createdRows = await prisma.$transaction(async (tx) => {
+      const rows = await tx.notification.createManyAndReturn({
+        data: notificationData,
+        select: { id: true, userId: true, type: true, message: true, data: true, createdAt: true }
+      });
+      if (rows.length > 0) {
+        await tx.notificationOutbox.createMany({
+          data: rows.map((row) => ({ notificationId: row.id }))
+        });
+      }
+      return rows;
     });
   } catch (e) {
     countNotifyFailure('create');
-    log.error({ mod: 'notify' }, 'prisma.notification.createMany error', e);
-    // Fallback: per-row create for any that failed
-    const createPromises = toNotify.map(async (uId) => {
-      try {
-        const row = await prisma.notification.create({ data: notificationData.find(d => d.userId === uId) });
-        return row;
-      } catch (ee) {
-        countNotifyFailure('create');
-        log.error({ mod: 'notify' }, 'prisma.notification.create error for user', uId, ee);
-        return null;
-      }
-    });
-    createdRows = (await Promise.all(createPromises)).filter(Boolean);
+    log.error({ mod: 'notify' }, 'notification + outbox transaction failed', e);
+    return { created: 0, queued: 0 };
   }
 
   const createdCount = createdRows.length;
@@ -142,76 +129,9 @@ async function createAndPushNotifications(opts = {}) {
     }
   }
 
-  // 3) Publish events (Redis stream + pub/sub) — batched with Promise.all
-  // Build payloads for all created notifications
-  const pushPromises = createdRows.map(async (notifRow) => {
-    const uId = notifRow.userId;
-    const payload = {
-      type: 'notification',
-      id: notifRow.id,
-      category: notifRow.type,
-      title: (notifRow.data && notifRow.data.title) || null,
-      body: (notifRow.data && notifRow.data.body) || notifRow.message || null,
-      data: notifRow.data || {},
-      sentAt: notifRow.createdAt ? new Date(notifRow.createdAt).getTime() : Date.now()
-    };
-
-    // Publish to Redis stream + pub/sub (fire-and-forget, never fails the response)
-    try {
-      await publishUserEvent(uId, payload);
-    } catch (e) {
-      countNotifyFailure('publish');
-      log.warn({ mod: 'notify' }, 'publish error for user', uId, e && e.message);
-    }
-
-    // Check for connected sockets (batched)
-    let sockets = [];
-    try {
-      sockets = await redis.smembers(`user:sockets:${uId}`);
-    } catch (e) {
-      countNotifyFailure('registry');
-      log.warn({ mod: 'notify' }, 'smembers error', e && e.message);
-    }
-
-    // Fallback: MQTT push if no connected sockets
-    if (!sockets || sockets.length === 0) {
-      const pushPayload = {
-        type: 'notification',
-        title: payload.title || 'New activity',
-        body: payload.body || 'You have a new notification',
-        data: {
-          notificationType: payload.category,
-          ...payload.data
-        },
-        ts: Date.now()
-      };
-
-      let fcmResult = { disabled: true, sent: 0, failed: 0 };
-      try {
-        fcmResult = await sendUserPush(uId, pushPayload);
-        for (let i = 0; i < (fcmResult.failed || 0); i += 1) countNotifyFailure('fcm');
-      } catch (e) {
-        countNotifyFailure('fcm');
-        log.warn({ mod: 'notify' }, 'FCM push failed for user', uId, e && e.message);
-      }
-
-      // MQTT remains the fallback when FCM is not configured, the user has
-      // no registered native token, or one/more native deliveries failed.
-      if (fcmResult.disabled || fcmResult.sent === 0 || fcmResult.failed > 0) {
-        try {
-          publishUserPush(uId, pushPayload, { qos: 1 });
-        } catch (e) {
-          countNotifyFailure('mqtt');
-          log.error({ mod: 'notify' }, 'mqtt publish error', e);
-        }
-      }
-    }
-  });
-
-  // Execute all push operations in parallel (fire-and-forget)
-  await Promise.allSettled(pushPromises);
-
-  return { created: createdCount };
+  // The durable outbox worker publishes Redis/FCM/MQTT events with bounded
+  // retries. Do not perform transport work in the request path.
+  return { created: createdCount, queued: createdCount };
 }
 
 /**
@@ -235,13 +155,20 @@ async function pushExistingNotificationRow(notificationRow) {
   };
 
   try {
-    await publishUserEvent(uId, payload);
+    const eventId = await publishUserEvent(uId, payload);
+    if (!eventId) throw new Error('Redis did not confirm the notification event');
   } catch (e) {
     countNotifyFailure('publish');
-    log.warn({ mod: 'notify' }, 'publish existing error', e && e.message);
+    throw e;
   }
 
-  const sockets = await redis.smembers('user:sockets:' + uId);
+  let sockets = [];
+  try {
+    sockets = await redis.smembers('user:sockets:' + uId);
+  } catch (error) {
+    countNotifyFailure('registry');
+    throw error;
+  }
   if (!sockets || sockets.length === 0) {
     let fcmResult = { disabled: true, sent: 0, failed: 0 };
     try {
@@ -250,6 +177,7 @@ async function pushExistingNotificationRow(notificationRow) {
     } catch (e) {
       countNotifyFailure('fcm');
       log.warn({ mod: 'notify' }, 'FCM existing push failed for user', uId, e && e.message);
+      fcmResult = { disabled: false, sent: 0, failed: 1 };
     }
     if (fcmResult.disabled || fcmResult.sent === 0 || fcmResult.failed > 0) {
       try {
@@ -257,8 +185,10 @@ async function pushExistingNotificationRow(notificationRow) {
       } catch (e) {
         countNotifyFailure('mqtt');
         log.error({ mod: 'notify' }, 'mqtt publishExisting error', e);
+        throw e;
       }
     }
+    if (fcmResult.failed > 0) throw new Error('One or more FCM deliveries failed');
   }
 
   return true;
