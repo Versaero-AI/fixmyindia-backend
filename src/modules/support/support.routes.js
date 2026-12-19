@@ -106,11 +106,15 @@ router.get('/tickets', authRequired, async (req, res) => {
             orderBy: { createdAt: 'desc' },
             take: page.limit,
             skip: page.offset,
-            include: {
+            select: {
+                id: true, userId: true, assignedToId: true, subject: true,
+                category: true, status: true, priority: true,
+                createdAt: true, updatedAt: true,
                 messages: {
                     ...(isStaff ? {} : { where: { internal: false } }),
-                    orderBy: { createdAt: 'asc' }
-                }
+                    orderBy: { createdAt: 'asc' },
+                    select: { id: true, ticketId: true, senderId: true, text: true, internal: true, createdAt: true },
+                },
             }
         });
 
@@ -130,21 +134,21 @@ router.get('/tickets/:id', authRequired, async (req, res) => {
     try {
     const ticket = await prisma.supportTicket.findUnique({
         where: { id: ticketId },
-        include: {
-            user: {
-                select: { id: true, displayName: true, username: true }
-            },
-            assignedTo: {
-                select: { id: true, displayName: true, username: true }
-            },
+        select: {
+            id: true, userId: true, assignedToId: true, subject: true,
+            category: true, status: true, priority: true,
+            createdAt: true, updatedAt: true,
+            user: { select: { id: true, displayName: true, username: true } },
+            assignedTo: { select: { id: true, displayName: true, username: true } },
             messages: {
                 orderBy: { createdAt: 'asc' },
-                include: {
-                    sender: {
-                        select: { id: true, displayName: true, username: true, role: true }
-                    }
-                }
-            }
+                ...(isStaff ? {} : { where: { internal: false } }),
+                select: {
+                    id: true, ticketId: true, senderId: true, text: true,
+                    internal: true, createdAt: true,
+                    sender: { select: { id: true, displayName: true, username: true, role: true } },
+                },
+            },
         }
     });
 
@@ -284,13 +288,12 @@ router.get('/staff/tickets', authRequired, staffOnly, async (req, res) => {
             orderBy: { createdAt: 'asc' },
             take: page.limit,
             skip: page.offset,
-            include: {
-                user: {
-                    select: { id: true, displayName: true, username: true }
-                },
-                assignedTo: {
-                    select: { id: true, displayName: true, username: true }
-                }
+            select: {
+                id: true, userId: true, assignedToId: true, subject: true,
+                category: true, status: true, priority: true,
+                createdAt: true, updatedAt: true,
+                user: { select: { id: true, displayName: true, username: true } },
+                assignedTo: { select: { id: true, displayName: true, username: true } },
             }
         });
 
