@@ -18,6 +18,12 @@ const { canReviewOutcomeVerification, canRequestOutcomeVerification } = require(
 const slug = (value) => `${String(value).toLowerCase().normalize('NFKD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 60) || 'initiative'}-${crypto.randomBytes(4).toString('hex')}`;
 const optional = (value) => value == null || value === '' ? null : String(value).trim();
 
+// Private evidence URLs are returned only by endpoints that have already
+// authorised the organisation manager or independent reviewer. The file
+// route performs its own per-request authorisation before serving bytes.
+const privateUploadView = (upload) => upload ? { path: '/files/' + upload.storageName, mimeType: upload.mimeType, sizeBytes: upload.sizeBytes } : null;
+const privateEvidenceView = ({ upload, ...evidence }) => ({ ...evidence, upload: privateUploadView(upload) });
+
 async function managedOrganization(userId, organizationId) {
   return prisma.organization.findFirst({ where: { id: organizationId, verificationStatus: 'verified', members: { some: { userId, role: { in: ['owner', 'admin'] } } } }, select: { id: true } });
 }
@@ -256,8 +262,8 @@ router.post('/:id/milestones/:milestoneId/evidence', authRequired, requireKycVer
     if (['completed', 'cancelled'].includes(milestone.initiative.status)) return res.status(409).json({ error: 'Evidence cannot be added to a completed or cancelled initiative' });
     const upload = await prisma.upload.findFirst({ where: { id: uploadId, ownerId: req.user.id, visibility: 'private' }, select: { id: true, mimeType: true, sizeBytes: true } });
     if (!upload) return res.status(404).json({ error: 'Owned private upload not found' });
-    const row = await prisma.initiativeMilestoneEvidence.create({ data: { milestoneId: milestone.id, uploadId: upload.id, uploadedById: req.user.id }, select: { id: true, milestoneId: true, createdAt: true, upload: { select: { mimeType: true, sizeBytes: true } } } });
-    return res.status(201).json(row);
+    const row = await prisma.initiativeMilestoneEvidence.create({ data: { milestoneId: milestone.id, uploadId: upload.id, uploadedById: req.user.id }, select: { id: true, milestoneId: true, createdAt: true, upload: { select: { storageName: true, mimeType: true, sizeBytes: true } } } });
+    return res.status(201).json(privateEvidenceView(row));
   } catch (err) {
     if (err.code === 'P2002') return res.status(409).json({ error: 'This upload is already attached to the milestone' });
     log.error({ mod: 'initiatives', reqId: req.id }, 'Milestone evidence attachment failed:', err); return res.status(500).json({ error: 'Server error' });
@@ -269,8 +275,8 @@ router.get('/:id/milestones/:milestoneId/evidence', authRequired, requireKycVeri
     const milestone = await prisma.initiativeMilestone.findFirst({ where: { id: req.params.milestoneId, initiativeId: req.params.id }, include: { initiative: { select: { organizationId: true } } } });
     if (!milestone) return res.status(404).json({ error: 'Milestone not found' });
     if (!await managedOrganization(req.user.id, milestone.initiative.organizationId)) return res.status(403).json({ error: 'Verified organisation owner or admin access required' });
-    const rows = await prisma.initiativeMilestoneEvidence.findMany({ where: { milestoneId: milestone.id }, orderBy: { createdAt: 'desc' }, select: { id: true, createdAt: true, upload: { select: { mimeType: true, sizeBytes: true } } } });
-    return res.json(rows);
+    const rows = await prisma.initiativeMilestoneEvidence.findMany({ where: { milestoneId: milestone.id }, orderBy: { createdAt: 'desc' }, select: { id: true, createdAt: true, upload: { select: { storageName: true, mimeType: true, sizeBytes: true } } } });
+    return res.json(rows.map(privateEvidenceView));
   } catch (err) { log.error({ mod: 'initiatives', reqId: req.id }, 'Milestone evidence listing failed:', err); return res.status(500).json({ error: 'Server error' }); }
 });
 
@@ -319,12 +325,12 @@ router.get('/verification/queue', authRequired, requireAnyRole(['moderator', 'ad
         milestone: { select: {
           id: true, title: true, description: true,
           initiative: { select: { id: true, title: true, organization: { select: { id: true, name: true } } } },
-          evidence: { select: { id: true, createdAt: true, upload: { select: { mimeType: true, sizeBytes: true } } } }
+          evidence: { select: { id: true, createdAt: true, upload: { select: { storageName: true, mimeType: true, sizeBytes: true } } } }
         } },
         requestedBy: { select: { id: true, displayName: true } }
       }
     });
-    return res.json(rows);
+    return res.json(rows.map(row => ({ ...row, milestone: { ...row.milestone, evidence: row.milestone.evidence.map(privateEvidenceView) } })));
   } catch (err) { log.error({ mod: 'initiatives', reqId: req.id }, 'Outcome verification queue failed:', err); return res.status(500).json({ error: 'Server error' }); }
 });
 
@@ -408,13 +414,13 @@ router.post('/:id/contributions/:contributionId/evidence', authRequired, require
       if (claimed.count !== 1) return { conflict: true };
       const row = await tx.initiativeContributionEvidence.create({
         data: { contributionId: contribution.id, uploadId: upload.id, uploadedById: req.user.id },
-        select: { id: true, createdAt: true, upload: { select: { mimeType: true, sizeBytes: true } } },
+        select: { id: true, createdAt: true, upload: { select: { storageName: true, mimeType: true, sizeBytes: true } } },
       });
       return { row };
     });
     if (result.missingUpload) return res.status(404).json({ error: 'Owned private upload not found' });
     if (result.conflict) return res.status(409).json({ error: 'Contribution changed; evidence can only be added while the claim is open' });
-    return res.status(201).json(result.row);
+    return res.status(201).json(privateEvidenceView(result.row));
   } catch (err) {
     if (err.code === 'P2002') return res.status(409).json({ error: 'This upload is already attached to the contribution' });
     log.error({ mod: 'initiatives', reqId: req.id }, 'Contribution evidence attachment failed:', err); return res.status(500).json({ error: 'Server error' });
@@ -430,8 +436,8 @@ router.get('/:id/contributions/:contributionId/evidence', authRequired, requireK
     const ownerAccess = await managedOrganization(req.user.id, contribution.initiative.organizationId);
     const partnerAccess = contribution.contributorOrganizationId ? await managedOrganization(req.user.id, contribution.contributorOrganizationId) : false;
     if (!ownerAccess && !partnerAccess) return res.status(403).json({ error: 'Initiative or named contributor organisation access required' });
-    const rows = await prisma.initiativeContributionEvidence.findMany({ where: { contributionId: contribution.id }, orderBy: { createdAt: 'desc' }, take: page.limit, skip: page.offset, select: { id: true, createdAt: true, upload: { select: { mimeType: true, sizeBytes: true } } } });
-    return res.json(rows);
+    const rows = await prisma.initiativeContributionEvidence.findMany({ where: { contributionId: contribution.id }, orderBy: { createdAt: 'desc' }, take: page.limit, skip: page.offset, select: { id: true, createdAt: true, upload: { select: { storageName: true, mimeType: true, sizeBytes: true } } } });
+    return res.json(rows.map(privateEvidenceView));
   } catch (err) { log.error({ mod: 'initiatives', reqId: req.id }, 'Contribution evidence listing failed:', err); return res.status(500).json({ error: 'Server error' }); }
 });
 

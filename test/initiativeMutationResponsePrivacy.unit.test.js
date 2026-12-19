@@ -66,3 +66,22 @@ test('contribution evidence attachment is transactional and cannot race a partne
   assert.match(block, /if \(claimed\.count !== 1\) return \{ conflict: true \}/);
   assert.match(block, /tx\.initiativeContributionEvidence\.create\(/);
 });
+
+test('private evidence URLs are returned only from authorised evidence and reviewer endpoints', () => {
+  const milestoneStart = source.indexOf("router.post('/:id/milestones/:milestoneId/evidence'");
+  const verificationStart = source.indexOf("router.post('/:id/milestones/:milestoneId/verification'");
+  const queueStart = source.indexOf("router.get('/verification/queue'");
+  const contributionStart = source.indexOf("router.post('/:id/contributions/:contributionId/evidence'");
+  const contributionListStart = source.indexOf("router.get('/:id/contributions/:contributionId/evidence'");
+  const responseStart = source.indexOf("router.patch('/:id/contributions/:contributionId/response'");
+  const milestoneEvidence = source.slice(milestoneStart, verificationStart);
+  const queue = source.slice(queueStart, contributionStart);
+  const contributionEvidence = source.slice(contributionStart, responseStart);
+  assert.match(milestoneEvidence, /storageName: true/);
+  assert.match(milestoneEvidence, /rows\.map\(privateEvidenceView\)/);
+  assert.match(queue, /storageName: true/);
+  assert.match(queue, /evidence\.map\(privateEvidenceView\)/);
+  assert.match(contributionEvidence, /storageName: true/);
+  assert.match(contributionEvidence, /rows\.map\(privateEvidenceView\)/);
+  assert.match(source, /path: '\/files\/' \+ upload\.storageName/);
+});
