@@ -227,7 +227,7 @@ test('Dockerfile: the healthcheck behaves correctly for both entrypoints', async
     );
     // The historical bug, restated: a ws container that only sets WS_PORT is
     // probed on port 4000, where nothing of this process listens.
-    assert.equal(await runProbe(expr, { WS_PORT: String(port) }), 1,
+    assert.equal(await runProbe(expr, { WS_PORT: String(port), PORT: String(dead), HEALTHCHECK_PORT: '' }), 1,
       'a ws container with no override must not silently report healthy');
   } finally {
     await stop(healthy);
