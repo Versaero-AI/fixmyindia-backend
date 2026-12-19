@@ -7,6 +7,7 @@ const { postWriteLimiter } = require('../../middleware/rateLimit');
 const { parsePagination } = require('../../lib/pagination');
 const { boundedText, LIMITS } = require('../../lib/validators');
 const log = require('../../lib/logger');
+const { safeOrganizationView } = require('../../lib/organizationView');
 const { publicPostView } = require('../../lib/locationPrivacy');
 const { canTransitionInitiativeStatus } = require('../../lib/initiativeLifecycle');
 const { canTransitionVolunteerStatus } = require('../../lib/volunteerLifecycle');
@@ -47,7 +48,7 @@ router.post('/organizations', authRequired, requireKycVerified, postWriteLimiter
       await tx.organizationMember.create({ data: { organizationId: created.id, userId: req.user.id, role: 'owner' } });
       return created;
     });
-    return res.status(201).json(org);
+    return res.status(201).json(safeOrganizationView(org));
   } catch (err) {
     if (err.code === 'P2002') return res.status(409).json({ error: 'An organisation with that registration number already exists' });
     log.error({ mod: 'initiatives', reqId: req.id }, 'Organisation submission failed:', err);
@@ -58,7 +59,7 @@ router.post('/organizations', authRequired, requireKycVerified, postWriteLimiter
 router.get('/organizations/me', authRequired, async (req, res) => {
   try {
     const rows = await prisma.organization.findMany({ where: { members: { some: { userId: req.user.id } } }, include: { members: { where: { userId: req.user.id }, select: { role: true } }, _count: { select: { initiatives: true } } }, orderBy: { createdAt: 'desc' } });
-    return res.json(rows);
+    return res.json(rows.map(safeOrganizationView));
   } catch (err) { log.error({ mod: 'initiatives', reqId: req.id }, 'Organisation lookup failed:', err); return res.status(500).json({ error: 'Server error' }); }
 });
 

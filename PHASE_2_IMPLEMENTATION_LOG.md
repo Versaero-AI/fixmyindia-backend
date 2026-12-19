@@ -887,6 +887,13 @@ Existing test suite covers all changes (no new test files needed — M4 is optim
 - Added unit coverage for field allowlisting, nested approved views, null handling and non-mutation.
 - Validation: unit suite 367/367 passed before registering the two new serializer tests in test:unit; focused serializer tests 2/2 passed.
 
+### M5 follow-up: organisation response allowlisting
+- Added a shared safeOrganizationView serializer for organisation creation and the member organisation list.
+- Preserved organisation profile, contact, registration, verification status, membership role and initiative-count fields used by organisation workflows.
+- Excluded staff-only verificationNote, verifiedById and verifiedAt fields from ordinary organisation member responses.
+- Added unit coverage for field allowlisting, nested member/count preservation, null handling and non-mutation.
+- Validation: unit suite 371/371 passed; integration tests remain gated because TEST_DATABASE_URL is not configured on Sylphy.
+
 ## M6 — Verify & Document
 
 *Pending — not started.*
