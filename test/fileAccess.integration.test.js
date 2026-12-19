@@ -346,6 +346,7 @@ after(async () => {
       if (apiProc.exitCode === null && apiProc.signalCode === null) apiProc.kill('SIGKILL');
     } catch { /* already dead */ }
   }
+  await prisma.$disconnect();
 });
 
 // ===========================================================================
