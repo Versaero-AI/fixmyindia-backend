@@ -72,6 +72,7 @@ services:
     environment:
       NODE_ENV: development
       PORT: 4000
+      BIND_HOST: 0.0.0.0
       DATABASE_URL: postgresql://fixmy:fixmy@postgres:5432/fixmyindia
       JWT_SECRET: ${JWT_SECRET:-dev-only-jwt-secret-not-for-production-000}
       KYC_DOC_HMAC_KEY: ${KYC_DOC_HMAC_KEY:-}
@@ -112,6 +113,7 @@ services:
     environment:
       NODE_ENV: development
       WS_PORT: 4001
+      BIND_HOST: 0.0.0.0
       DATABASE_URL: postgresql://fixmy:fixmy@postgres:5432/fixmyindia
       JWT_SECRET: ${JWT_SECRET:-dev-only-jwt-secret-not-for-production-000}
       KYC_DOC_HMAC_KEY: ${KYC_DOC_HMAC_KEY:-}

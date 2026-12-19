@@ -21,6 +21,14 @@ function validateConfig() {
     process.exit(1);
   }
 
+  // Reverse-proxy trust is deliberately restricted to one hop. The public
+  // deployment binds backend ports to host loopback and Nginx overwrites
+  // X-Forwarded-For with $remote_addr before forwarding.
+  if (process.env.TRUST_PROXY_HOPS && process.env.TRUST_PROXY_HOPS !== '1') {
+    log.error({ mod: 'config' }, '[config] FATAL: TRUST_PROXY_HOPS supports only "1" when explicitly set.');
+    process.exit(1);
+  }
+
   // Document-hash key (src/lib/docHash.js): REQUIRED in production so the
   // service can never silently fall back to a derived key after a key
   // change — that would mint hashes unable to match previously stored rows.

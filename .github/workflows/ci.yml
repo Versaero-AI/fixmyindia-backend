@@ -179,6 +179,7 @@ jobs:
             --health-retries=5 \
             --env NODE_ENV=production \
             --env PORT=4599 \
+            --env BIND_HOST=0.0.0.0 \
             --env JWT_SECRET="$SMOKE_JWT_SECRET" \
             --env KYC_DOC_HMAC_KEY="$SMOKE_KYC_KEY" \
             --env CORS_ORIGINS=https://ci.example.com \
@@ -320,6 +321,7 @@ jobs:
             --env HEALTHCHECK_PORT=4601 \
             --env NODE_ENV=production \
             --env WS_PORT=4601 \
+            --env BIND_HOST=0.0.0.0 \
             --env JWT_SECRET="$SMOKE_JWT_SECRET" \
             --env KYC_DOC_HMAC_KEY="$SMOKE_KYC_KEY" \
             --env CORS_ORIGINS=https://ci.example.com \

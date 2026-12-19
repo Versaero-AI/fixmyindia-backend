@@ -41,6 +41,10 @@ const voiceRoutes = require('./modules/voice/voice.routes');
 const notificationOutboxWorker = require('./workers/notificationOutboxWorker');
 
 const app = express();
+// Production ingress is Nginx on the same host. Trust exactly that one proxy
+// hop only when the deployment explicitly enables it; dev/direct clients
+// cannot spoof req.ip with X-Forwarded-For.
+app.set('trust proxy', process.env.TRUST_PROXY_HOPS === '1' ? 1 : false);
 
 app.use(helmet());
 // Correlation id + one structured access log per request (OBS-01) — mounted

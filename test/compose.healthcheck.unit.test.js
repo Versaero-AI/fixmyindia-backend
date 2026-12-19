@@ -160,6 +160,29 @@ test('compose: the dev file gets the same service-specific probes', () => {
   assert.match(serviceBlock('docker-compose.dev.yml', 'mosquitto'), /mosquitto_pub/);
 });
 
+test('compose: app services bind in-container interfaces but production host ports stay loopback-only', () => {
+  for (const file of ['docker-compose.yml', 'docker-compose.dev.yml']) {
+    for (const name of ['api', 'ws']) {
+      assert.match(
+        serviceBlock(file, name),
+        /\n\s+BIND_HOST:\s*0\.0\.0\.0/,
+        `${file} ${name} must bind to the container interface so Docker port forwarding works`
+      );
+    }
+  }
+
+  const api = serviceBlock('docker-compose.yml', 'api');
+  const ws = serviceBlock('docker-compose.yml', 'ws');
+  assert.match(api, /127\.0\.0\.1:\$\{PORT:-4000\}:4000/,
+    'the API cleartext port must only be reachable from the host reverse proxy');
+  assert.match(ws, /127\.0\.0\.1:\$\{WS_PORT:-4001\}:4001/,
+    'the WebSocket cleartext port must only be reachable from the host reverse proxy');
+  assert.match(api, /TRUST_PROXY_HOPS:\s*"1"/,
+    'the API trusts exactly the Nginx hop in production');
+  assert.match(ws, /TRUST_PROXY_HOPS:\s*"1"/,
+    'the WebSocket service trusts exactly the Nginx hop in production');
+});
+
 // ===========================================================================
 // The probes actually behave: 200 healthy, 404 unhealthy, refused unhealthy
 // ===========================================================================

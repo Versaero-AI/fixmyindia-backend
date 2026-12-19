@@ -28,6 +28,7 @@ const { validateConfig } = require('./src/lib/config');
 const { redis, redisSub, redisFailFast, withTimeout, readEventsAfter, quit: quitRedis } = require('./src/lib/redis');
 const prisma = require(path.join(__dirname, 'src', 'config', 'prisma'));
 const metrics = require('./src/lib/metrics');
+const { clientIp: resolveClientIp } = require('./src/lib/clientIp');
 
 validateConfig();
 
@@ -94,11 +95,9 @@ return c
 const REDIS_CMD_TIMEOUT_MS = 1000;
 
 function clientIp(req) {
-  const raw = (req.socket && req.socket.remoteAddress) || '';
-  // Node reports IPv4-mapped IPv6 (::ffff:127.0.0.1) — normalise so one
-  // client cannot burn two budgets. NOT X-Forwarded-For: that header is
-  // client-controlled unless a trusted proxy strips it (see README).
-  return String(raw).replace(/^::ffff:/, '') || 'unknown';
+  // Only use forwarded identity when production ingress is explicitly
+  // configured as one trusted hop and overwrites X-Forwarded-For.
+  return resolveClientIp(req, process.env.TRUST_PROXY_HOPS === '1');
 }
 
 // In-process registry of sockets owned by THIS node only.

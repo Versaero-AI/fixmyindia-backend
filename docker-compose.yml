@@ -102,6 +102,9 @@ services:
     environment:
       NODE_ENV: production
       PORT: 4000
+      # Bind inside the container; the host publishes this port on loopback only.
+      BIND_HOST: 0.0.0.0
+      TRUST_PROXY_HOPS: "1"
       # Built from the compose-level credentials; host `postgres` resolves on
       # the compose network. Never written to the image — injected at runtime.
       DATABASE_URL: postgresql://${POSTGRES_USER:?}:${POSTGRES_PASSWORD:?}@postgres:5432/${POSTGRES_DB:-fixmyindia}
@@ -121,8 +124,10 @@ services:
       CASHFREE_CLIENT_ID: ${CASHFREE_CLIENT_ID:-}
       CASHFREE_CLIENT_SECRET: ${CASHFREE_CLIENT_SECRET:-}
       CASHFREE_API_VERSION: ${CASHFREE_API_VERSION:-2024-12-01}
+    # Only the local reverse proxy may reach the cleartext container port.
+    # Public clients must enter through the TLS listener on 443.
     ports:
-      - "${PORT:-4000}:4000"
+      - "127.0.0.1:${PORT:-4000}:4000"
     volumes:
       # Uploaded files MUST survive container replacement — named volume,
       # owned by the app user (see Dockerfile).
@@ -157,6 +162,9 @@ services:
     environment:
       NODE_ENV: production
       WS_PORT: 4001
+      # Bind inside the container; the host publishes this port on loopback only.
+      BIND_HOST: 0.0.0.0
+      TRUST_PROXY_HOPS: "1"
       DATABASE_URL: postgresql://${POSTGRES_USER:?}:${POSTGRES_PASSWORD:?}@postgres:5432/${POSTGRES_DB:-fixmyindia}
       JWT_SECRET: ${JWT_SECRET:?JWT_SECRET is required (openssl rand -hex 32)}
       # The WebSocket service validates the same KYC key at boot — keep both
@@ -170,8 +178,9 @@ services:
       MQTT_USERNAME: ${MQTT_USERNAME:-app}
       MQTT_PASSWORD: ${MQTT_PASSWORD:?MQTT_PASSWORD is required}
       LOG_LEVEL: ${LOG_LEVEL:-info}
+    # WebSocket traffic is proxied through the same public TLS listener.
     ports:
-      - "${WS_PORT:-4001}:4001"
+      - "127.0.0.1:${WS_PORT:-4001}:4001"
     # Liveness — SERVICE-SPECIFIC, and deliberately NOT `/healthz`.
     #
     # ws-server.js serves exactly one HTTP route: `GET /metrics`. Every other
