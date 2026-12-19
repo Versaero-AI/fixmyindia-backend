@@ -37,6 +37,7 @@ const whatsappRoutes = require('./modules/whatsapp/whatsapp.routes');
 const deviceRoutes = require('./modules/devices/device.routes');
 const initiativeRoutes = require('./modules/initiatives/initiative.routes');
 const syncRoutes = require('./modules/sync/sync.routes');
+const voiceRoutes = require('./modules/voice/voice.routes');
 const notificationOutboxWorker = require('./workers/notificationOutboxWorker');
 
 const app = express();
@@ -129,6 +130,7 @@ app.use('/auth', authLimiter, authRoutes);
 
 // Core app
 app.use('/sync', syncRoutes);
+app.use('/voice', voiceRoutes);
 app.use('/posts', postRoutes);
 app.use('/initiatives', initiativeRoutes);
 // `/users` is light-limit per IP (300/min — covers the unauthenticated

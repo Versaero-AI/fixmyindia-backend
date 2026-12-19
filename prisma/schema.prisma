@@ -78,6 +78,7 @@ model User {
 
   // Notifications
   notifications Notification[]
+  voiceSubmissions VoiceSubmission[]
 
   // Support system
   supportTicketsCreated  SupportTicket[]  @relation("TicketCreator")
@@ -160,6 +161,8 @@ model Post {
   initiativeLinks  InitiativeIssue[]
   governmentEvents GovernmentCaseEvent[]
   attachments      PostAttachment[]
+  voiceSubmissionId String? @unique
+  voiceSubmission   VoiceSubmission? @relation(fields: [voiceSubmissionId], references: [id], onDelete: SetNull)
 
   @@index([status, createdAt])
   @@index([state, district, createdAt])
@@ -509,12 +512,36 @@ model Upload {
   initiativeContributionEvidence InitiativeContributionEvidence[]
   governmentCaseEvidence         GovernmentCaseEvent[]
   postAttachments                 PostAttachment[]
+  voiceSubmission                 VoiceSubmission?
 
   @@index([ownerId])
 }
 
 // Public issue attachments. The first attachment mirrors Post.imageUrl for
 // backward compatibility; additional rows support a multi-photo issue report.
+model VoiceSubmission {
+  id                String   @id @default(uuid())
+  userId            String
+  uploadId          String   @unique
+  requestedLanguage String // od, hi, en
+  detectedLanguage  String?
+  transcript        String
+  status            String   @default("needs_confirmation") // needs_confirmation, confirmed
+  consentedAt       DateTime @default(now())
+  consentVersion    String   @default("voice-transcription-v1")
+  provider          String
+  model             String
+  confirmedAt       DateTime?
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+  user              User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  upload            Upload   @relation(fields: [uploadId], references: [id], onDelete: Cascade)
+  post              Post?
+
+  @@index([userId, createdAt])
+  @@index([userId, status])
+}
+
 model PostAttachment {
   id        String   @id @default(uuid())
   postId    String

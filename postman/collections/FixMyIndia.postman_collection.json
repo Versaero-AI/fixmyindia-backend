@@ -2943,6 +2943,174 @@
         }
       },
       "response": []
+    },
+    {
+      "name": "Voice Transcribe Private Audio",
+      "id": "b04264dd-d1b1-4fe8-b65c-4d15afec06a1",
+      "request": {
+        "auth": {
+          "type": "bearer",
+          "bearer": [
+            {
+              "key": "token",
+              "value": "{{token}}",
+              "type": "string"
+            }
+          ]
+        },
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"uploadId\": \"{{privateAudioUploadId}}\",\n  \"language\": \"od\",\n  \"consent\": true\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        },
+        "url": {
+          "raw": "{{baseUrl}}/voice/transcriptions",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "voice",
+            "transcriptions"
+          ]
+        }
+      },
+      "response": []
+    },
+    {
+      "name": "Voice Get Transcript",
+      "id": "7a2a7d88-1394-4b33-9efa-1329a74ebbe7",
+      "request": {
+        "auth": {
+          "type": "bearer",
+          "bearer": [
+            {
+              "key": "token",
+              "value": "{{token}}",
+              "type": "string"
+            }
+          ]
+        },
+        "method": "GET",
+        "header": [],
+        "url": {
+          "raw": "{{baseUrl}}/voice/transcriptions/{{voiceSubmissionId}}",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "voice",
+            "transcriptions",
+            "{{voiceSubmissionId}}"
+          ]
+        }
+      },
+      "response": []
+    },
+    {
+      "name": "Voice Confirm Transcript",
+      "id": "a330e120-e5a1-4128-8187-d2584687653e",
+      "request": {
+        "auth": {
+          "type": "bearer",
+          "bearer": [
+            {
+              "key": "token",
+              "value": "{{token}}",
+              "type": "string"
+            }
+          ]
+        },
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"transcript\": \"{{confirmedTranscript}}\"\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        },
+        "url": {
+          "raw": "{{baseUrl}}/voice/transcriptions/{{voiceSubmissionId}}/confirm",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "voice",
+            "transcriptions",
+            "{{voiceSubmissionId}}",
+            "confirm"
+          ]
+        }
+      },
+      "response": []
+    },
+    {
+      "name": "Upload Private Audio",
+      "id": "c74842d0-38ba-4640-ac99-1d3accb525a6",
+      "request": {
+        "auth": {
+          "type": "bearer",
+          "bearer": [
+            {
+              "key": "token",
+              "value": "{{token}}",
+              "type": "string"
+            }
+          ]
+        },
+        "method": "POST",
+        "header": [],
+        "body": {
+          "mode": "formdata",
+          "formdata": [
+            {
+              "key": "visibility",
+              "value": "private",
+              "type": "text"
+            },
+            {
+              "key": "file",
+              "type": "file",
+              "src": "{{audioFile}}"
+            }
+          ]
+        },
+        "url": {
+          "raw": "{{baseUrl}}/storage/upload",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "storage",
+            "upload"
+          ],
+          "query": [
+            {
+              "key": "visibility",
+              "value": "private"
+            }
+          ]
+        }
+      },
+      "response": []
     }
   ],
   "variable": [

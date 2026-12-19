@@ -108,6 +108,12 @@ router.post('/upload', authRequired, upload.single('file'), async (req, res) => 
     return res.status(415).json({ error: 'Unsupported file type', reason: check.reason });
   }
 
+  // Voice recordings contain personal data and must never be world-readable.
+  if (check.mime.startsWith('audio/') && visibility !== 'private') {
+    await discard(req.file.path);
+    return res.status(415).json({ error: 'Unsupported file type', reason: 'audio_must_be_private' });
+  }
+
   // ---------------------------------------------------------------------------
   // PDF publication restriction (evidence privacy remediation §3).
   //

@@ -1890,7 +1890,15 @@ The response returns independently paginated changes for `posts`, `comments`, `n
 
 Clients must upsert returned records by ID. Removed posts and comments arrive as tombstones (`deleted: true`) so offline caches can remove them. The server is authoritative: this endpoint is pull-only and does not accept queued offline writes. Clients should submit mutations online and resolve conflicts using the latest server response. A malformed or unsupported cursor returns `400`.
 
-### 7.23 Durable Notification Delivery Outbox
+### 7.23 Voice-first Reporting and Human Transcript Confirmation
+
+Audio is uploaded only as a **private** file (`POST /storage/upload?visibility=private`). Supported audio types are verified by magic bytes. The caller then submits `POST /voice/transcriptions` with `{ uploadId, language: "od"|"hi"|"en", consent: true }`. When `OPENAI_API_KEY` is configured, the backend uses the current `gpt-transcribe` file transcription model. The machine transcript is stored as `needs_confirmation`; the reporter can edit and confirm it with `POST /voice/transcriptions/:id/confirm`. A confirmed voice submission may be attached to exactly one issue through `POST /posts` using `voiceSubmissionId`. The audio remains private and the public post serializer never exposes its voice-submission reference.
+
+The provider does not supply a calibrated confidence score in this workflow, so the API does not invent one. Human confirmation is mandatory. Hindi and English language hints are sent to the provider; Odia is left to provider language detection because its exact accepted language-code hint is not confirmed in the current API language-code list. Without `OPENAI_API_KEY`, voice transcription is safely disabled and returns `503`. Audio retention is currently manual; do not enable production voice uploads until the organisation approves an audio-retention period and the associated privacy notice.
+
+Configuration: `OPENAI_API_KEY`, `VOICE_TRANSCRIPTION_MODEL` (default `gpt-transcribe`), and `VOICE_TRANSCRIPTION_TIMEOUT_MS` (default 45000). Provider documentation: https://developers.openai.com/api/docs/guides/speech-to-text
+
+### 7.24 Durable Notification Delivery Outbox
 
 Notification rows and their outbox jobs are created in one PostgreSQL transaction. API workers claim jobs with `FOR UPDATE SKIP LOCKED`, publish Redis/WebSocket and configured FCM/MQTT fallbacks, and retry transient failures with bounded exponential backoff. Jobs stop after `NOTIFICATION_OUTBOX_MAX_ATTEMPTS` (default 8) and move to a dead-letter state for administrator review. Delivery is **at-least-once**, so clients must deduplicate notification events by notification ID.
 

@@ -41,8 +41,10 @@ function publicPost(post) {
       }
     : post;
 
-  if (!post.isAnonymous) return withAttachments;
-  const { userId, user, ...rest } = withAttachments;
+  const withoutVoiceReference = { ...withAttachments };
+  delete withoutVoiceReference.voiceSubmissionId;
+  if (!post.isAnonymous) return withoutVoiceReference;
+  const { userId, user, ...rest } = withoutVoiceReference;
   return { ...rest, user: null, userId: null };
 }
 

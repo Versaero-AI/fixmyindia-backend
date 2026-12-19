@@ -11,14 +11,18 @@ const ALLOWED = {
   'image/png': { exts: ['.png'] },
   'image/webp': { exts: ['.webp'] },
   'image/gif': { exts: ['.gif'] },
-  'application/pdf': { exts: ['.pdf'] }
+  'application/pdf': { exts: ['.pdf'] },
+  'audio/mpeg': { exts: ['.mp3', '.mpeg', '.mpga'] },
+  'audio/mp4': { exts: ['.m4a', '.mp4'] },
+  'audio/wav': { exts: ['.wav'] },
+  'audio/ogg': { exts: ['.ogg'] },
+  'audio/webm': { exts: ['.webm'] },
+  'audio/flac': { exts: ['.flac'] }
 };
 
 function normalizeMime(mimetype) {
-  return String(mimetype || '')
-    .toLowerCase()
-    .split(';')[0]
-    .trim();
+  const normalized = String(mimetype || '').toLowerCase().split(';')[0].trim();
+  return normalized === 'audio/x-wav' ? 'audio/wav' : normalized;
 }
 
 function isAllowedMime(mimetype) {
@@ -55,6 +59,13 @@ function sniffMime(buffer) {
   }
   // PDF: "%PDF-"
   if (buffer.toString('ascii', 0, 5) === '%PDF-') return 'application/pdf';
+  // Audio containers/codecs accepted for private voice submissions.
+  if (buffer.toString('ascii', 0, 4) === 'RIFF' && buffer.toString('ascii', 8, 12) === 'WAVE') return 'audio/wav';
+  if (buffer.toString('ascii', 0, 4) === 'OggS') return 'audio/ogg';
+  if (buffer.toString('ascii', 0, 4) === 'fLaC') return 'audio/flac';
+  if (buffer.toString('ascii', 0, 3) === 'ID3' || (buffer[0] === 0xff && (buffer[1] & 0xe0) === 0xe0)) return 'audio/mpeg';
+  if (buffer[0] === 0x1a && buffer[1] === 0x45 && buffer[2] === 0xdf && buffer[3] === 0xa3) return 'audio/webm';
+  if (buffer.toString('ascii', 4, 8) === 'ftyp') return 'audio/mp4';
 
   return null;
 }

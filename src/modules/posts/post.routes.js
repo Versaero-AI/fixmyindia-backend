@@ -24,6 +24,7 @@ function isInsideIndia(lat, lng) {
 // postWriteLimiter: per-USER write budget (API-07) — 10/min, mounted after
 // auth+KYC (keyed by account).
 router.post('/', authRequired, requireKycVerified, postWriteLimiter, async (req, res) => {
+  const voiceSubmissionId = req.body && req.body.voiceSubmissionId;
   try {
     const userId = req.user.id;
     const {
@@ -101,6 +102,20 @@ router.post('/', authRequired, requireKycVerified, postWriteLimiter, async (req,
       select: { defaultAnonymous: true },
     });
 
+    let confirmedVoiceSubmission = null;
+    if (voiceSubmissionId !== undefined && voiceSubmissionId !== null) {
+      if (typeof voiceSubmissionId !== 'string' || voiceSubmissionId.length > 128) {
+        return res.status(400).json({ error: 'voiceSubmissionId must be a valid voice transcript ID' });
+      }
+      confirmedVoiceSubmission = await prisma.voiceSubmission.findFirst({
+        where: { id: voiceSubmissionId, userId, status: 'confirmed', post: null },
+        select: { id: true },
+      });
+      if (!confirmedVoiceSubmission) {
+        return res.status(409).json({ error: 'Voice transcript must be confirmed and unused before it can be attached to an issue' });
+      }
+    }
+
     // If client sends isAnonymous explicitly, use that; otherwise use user.defaultAnonymous
     let finalIsAnonymous;
     if (typeof isAnonymous === 'boolean') {
@@ -126,6 +141,7 @@ router.post('/', authRequired, requireKycVerified, postWriteLimiter, async (req,
           pincode: pincode || null,
           status: 'active', // for now we auto-approve
           isAnonymous: finalIsAnonymous,
+          voiceSubmissionId: confirmedVoiceSubmission ? confirmedVoiceSubmission.id : null,
         },
         select: { id: true }
       });
@@ -163,6 +179,9 @@ router.post('/', authRequired, requireKycVerified, postWriteLimiter, async (req,
     // from GET /posts/:id as the authenticated owner (ownerPostView).
     res.json(publicPostView(post));
   } catch (err) {
+    if (voiceSubmissionId && err && err.code === 'P2002') {
+      return res.status(409).json({ error: 'Voice transcript has already been attached to another issue' });
+    }
     log.error({ mod: 'post' }, 'Error creating post:', err);
     res.status(500).json({ error: 'Server error' });
   }
