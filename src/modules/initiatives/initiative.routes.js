@@ -149,7 +149,15 @@ router.patch('/:id/volunteer-applications/:applicationId', authRequired, require
     if (!current) return res.status(404).json({ error: 'Volunteer application not found' });
     if (!await managedOrganization(req.user.id, current.initiative.organizationId)) return res.status(403).json({ error: 'Organisation owner or admin access required' });
     if (!canTransitionVolunteerStatus(current.status, nextStatus)) return res.status(409).json({ error: `Cannot change application from ${current.status} to ${nextStatus}` });
-    const updated = await prisma.volunteerApplication.update({ where: { id: current.id }, data: { status: nextStatus, reviewNote, reviewedById: req.user.id, reviewedAt: new Date() }, select: { id: true, status: true, reviewNote: true, reviewedAt: true, updatedAt: true } });
+    const claimed = await prisma.volunteerApplication.updateMany({
+      where: { id: current.id, status: current.status },
+      data: { status: nextStatus, reviewNote, reviewedById: req.user.id, reviewedAt: new Date() },
+    });
+    if (claimed.count !== 1) return res.status(409).json({ error: 'Volunteer application changed; refresh and retry' });
+    const updated = await prisma.volunteerApplication.findUnique({
+      where: { id: current.id },
+      select: { id: true, status: true, reviewNote: true, reviewedAt: true, updatedAt: true },
+    });
     return res.json(updated);
   } catch (err) { log.error({ mod: 'initiatives', reqId: req.id }, 'Volunteer application review failed:', err); return res.status(500).json({ error: 'Server error' }); }
 });
@@ -159,7 +167,15 @@ router.patch('/:id/volunteer-applications/:applicationId/withdraw', authRequired
     const current = await prisma.volunteerApplication.findFirst({ where: { id: req.params.applicationId, initiativeId: req.params.id, applicantId: req.user.id }, select: { id: true, status: true } });
     if (!current) return res.status(404).json({ error: 'Volunteer application not found' });
     if (!canTransitionVolunteerStatus(current.status, 'withdrawn')) return res.status(409).json({ error: `Cannot withdraw an application in ${current.status} status` });
-    const updated = await prisma.volunteerApplication.update({ where: { id: current.id }, data: { status: 'withdrawn' }, select: { id: true, status: true, updatedAt: true } });
+    const claimed = await prisma.volunteerApplication.updateMany({
+      where: { id: current.id, applicantId: req.user.id, status: current.status },
+      data: { status: 'withdrawn' },
+    });
+    if (claimed.count !== 1) return res.status(409).json({ error: 'Volunteer application changed; refresh and retry' });
+    const updated = await prisma.volunteerApplication.findUnique({
+      where: { id: current.id },
+      select: { id: true, status: true, updatedAt: true },
+    });
     return res.json(updated);
   } catch (err) { log.error({ mod: 'initiatives', reqId: req.id }, 'Volunteer withdrawal failed:', err); return res.status(500).json({ error: 'Server error' }); }
 });

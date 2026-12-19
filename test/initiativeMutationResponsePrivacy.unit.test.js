@@ -10,16 +10,15 @@ test('initiative status mutation uses the public initiative allowlist', () => {
 });
 
 test('volunteer application review and withdrawal return explicit projections', () => {
-  const review = source.match(/prisma\.volunteerApplication\.update\(\{ where: \{ id: current\.id \}, data: \{ status: nextStatus[\s\S]*?\}\);/);
-  assert.ok(review, 'review update should exist');
-  assert.match(review[0], /select:\s*\{\s*id: true, status: true, reviewNote: true, reviewedAt: true, updatedAt: true\s*\}/);
-  assert.doesNotMatch(review[0], /reviewedById: true/);
-
-  const withdrawal = source.match(/prisma\.volunteerApplication\.update\(\{ where: \{ id: current\.id \}, data: \{ status: 'withdrawn' \}[\s\S]*?\}\);/);
-  assert.ok(withdrawal, 'withdrawal update should exist');
-  assert.match(withdrawal[0], /select:\s*\{\s*id: true, status: true, updatedAt: true\s*\}/);
+  const reviewStart = source.indexOf("router.patch('/:id/volunteer-applications/:applicationId'");
+  const withdrawStart = source.indexOf("router.patch('/:id/volunteer-applications/:applicationId/withdraw'");
+  const milestonesStart = source.indexOf("router.get('/:id/milestones'");
+  const review = source.slice(reviewStart, withdrawStart);
+  const withdrawal = source.slice(withdrawStart, milestonesStart);
+  assert.match(review, /select:\s*\{\s*id: true, status: true, reviewNote: true, reviewedAt: true, updatedAt: true\s*\}/);
+  assert.doesNotMatch(review, /reviewedById: true/);
+  assert.match(withdrawal, /select:\s*\{\s*id: true, status: true, updatedAt: true\s*\}/);
 });
-
 
 test('initiative status transition is atomically guarded by the previously read status', () => {
   const start = source.indexOf("router.patch('/:id/status'");
@@ -29,4 +28,17 @@ test('initiative status transition is atomically guarded by the previously read 
   assert.match(block, /if \(claimed\.count !== 1\) return res\.status\(409\)/);
   assert.match(block, /findUnique\(\{\s*where:\s*\{ id: current\.id \}/);
   assert.doesNotMatch(block, /prisma\.initiative\.update\(/);
+});
+
+
+test('volunteer review and withdrawal atomically guard the prior application status', () => {
+  const reviewStart = source.indexOf("router.patch('/:id/volunteer-applications/:applicationId'");
+  const withdrawStart = source.indexOf("router.patch('/:id/volunteer-applications/:applicationId/withdraw'");
+  const milestonesStart = source.indexOf("router.get('/:id/milestones'");
+  const review = source.slice(reviewStart, withdrawStart);
+  const withdrawal = source.slice(withdrawStart, milestonesStart);
+  assert.match(review, /updateMany\(\{\s*where:\s*\{\s*id: current\.id, status: current\.status\s*\}/);
+  assert.match(review, /claimed\.count !== 1/);
+  assert.match(withdrawal, /updateMany\(\{\s*where:\s*\{\s*id: current\.id, applicantId: req\.user\.id, status: current\.status\s*\}/);
+  assert.match(withdrawal, /claimed\.count !== 1/);
 });
