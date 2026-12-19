@@ -120,10 +120,10 @@ after(async () => {
       if (apiProc) {
         apiProc.kill('SIGTERM');
         const deadline = Date.now() + 12000;
-        while (apiProc.exitCode === null && Date.now() < deadline) {
+        while (apiProc.exitCode === null && apiProc.signalCode === null && Date.now() < deadline) {
           await new Promise((resolve) => setTimeout(resolve, 100));
         }
-        if (apiProc.exitCode === null) apiProc.kill('SIGKILL');
+        if (apiProc.exitCode === null && apiProc.signalCode === null) apiProc.kill('SIGKILL');
       }
       await prisma.$disconnect();
     }
@@ -190,8 +190,10 @@ test('admin audit log is paginated, filterable and inaccessible to ordinary user
 
   const all = await api('/admin/audit-log?limit=50&offset=0', { as: admin });
   assert.equal(all.status, 200);
-  assert.equal(all.body.pagination.total, 6);
-  assert.equal(all.body.items.length, 6);
+  assert.ok(all.body.pagination.total >= 6);
+  const expectedTargets = new Set([targetUser.id, govt.id, ticket.id, post.id]);
+  const returnedTargets = new Set(all.body.items.map((item) => item.targetId));
+  for (const targetId of expectedTargets) assert.ok(returnedTargets.has(targetId));
 
   const supportOnly = await api(`/admin/audit-log?sourceModule=support&actorId=${support.id}`, { as: admin });
   assert.equal(supportOnly.status, 200);

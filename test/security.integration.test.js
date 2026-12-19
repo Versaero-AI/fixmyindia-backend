@@ -455,10 +455,10 @@ after(async () => {
   if (apiProc) {
     apiProc.kill('SIGTERM');
     const deadline = Date.now() + 12000;
-    while (apiProc.exitCode === null && Date.now() < deadline) {
+    while (apiProc.exitCode === null && apiProc.signalCode === null && Date.now() < deadline) {
       await sleep(100);
     }
-    if (apiProc.exitCode === null) apiProc.kill('SIGKILL');
+    if (apiProc.exitCode === null && apiProc.signalCode === null) apiProc.kill('SIGKILL');
   }
 
   await prisma.$disconnect();

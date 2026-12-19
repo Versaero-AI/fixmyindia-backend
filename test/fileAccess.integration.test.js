@@ -340,10 +340,10 @@ after(async () => {
     try {
       apiProc.kill('SIGTERM');
       const deadline = Date.now() + 8000;
-      while (apiProc.exitCode === null && Date.now() < deadline) {
+      while (apiProc.exitCode === null && apiProc.signalCode === null && Date.now() < deadline) {
         await new Promise((r) => setTimeout(r, 100));
       }
-      if (apiProc.exitCode === null) apiProc.kill('SIGKILL');
+      if (apiProc.exitCode === null && apiProc.signalCode === null) apiProc.kill('SIGKILL');
     } catch { /* already dead */ }
   }
 });
