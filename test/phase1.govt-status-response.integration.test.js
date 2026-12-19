@@ -427,10 +427,11 @@ test('GSR-1: an in-jurisdiction responder updates an anonymous issue — the res
   assert.equal(notif.data.govtNote, 'GSR fixture: dispatch crew assigned');
   assertNoExact('govt_update notification payload', notif.data);
   assert.equal(
-    JSON.stringify(notif).includes(U.govtOdisha.id),
-    false,
-    'the responder is not the notified party'
+    notif.data.actorId,
+    U.govtOdisha.id,
+    'the responder is recorded as the notification actor, not the recipient'
   );
+  assert.notEqual(notif.userId, U.govtOdisha.id, 'the responder is not the notification recipient');
   const responderNotifs = await prisma.notification.count({
     where: { userId: U.govtOdisha.id, type: 'govt_update' }
   });
