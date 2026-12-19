@@ -159,10 +159,10 @@ jobs:
           # Non-production placeholder secrets (>= 32 chars) — never real values.
           SMOKE_JWT_SECRET: ${{ secrets.JWT_SECRET || 'ci-only-jwt-secret-0123456789abcdef0123456789abcdef' }}
           SMOKE_KYC_KEY: ${{ secrets.KYC_DOC_HMAC_KEY || 'ci-only-kyc-doc-hmac-key-0123456789abcdef01234' }}
-          # host.docker.internal is mapped to the runner so the container can
-          # reach the job's postgres/redis service containers.
-          SMOKE_DB: postgresql://postgres:postgres@host.docker.internal:5432/fixmyindia_test
-          SMOKE_REDIS: redis://host.docker.internal:6379
+          # The smoke containers use host networking on the Linux runner,
+          # so they can reach the Actions service containers on loopback.
+          SMOKE_DB: postgresql://postgres:postgres@127.0.0.1:5432/fixmyindia_test
+          SMOKE_REDIS: redis://127.0.0.1:6379
         shell: bash
         run: |
           set -euo pipefail
@@ -171,8 +171,7 @@ jobs:
           # /readyz proves config validation passed, the server bound, and BOTH
           # the database and Redis are reachable from inside the container.
           docker run --detach --name smoke-api \
-            --add-host host.docker.internal:host-gateway \
-            --publish 4599:4599 \
+            --network host \
             --health-interval=3s \
             --health-timeout=3s \
             --health-start-period=10s \
@@ -312,7 +311,7 @@ jobs:
 
           # ---- 4) The WebSocket entrypoint boots under production config ----
           docker run --detach --name smoke-ws \
-            --add-host host.docker.internal:host-gateway \
+            --network host \
             --health-interval=3s \
             --health-timeout=3s \
             --health-start-period=10s \
