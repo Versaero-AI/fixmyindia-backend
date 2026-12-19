@@ -663,6 +663,12 @@ GET /users/check-username?username=shakti_01
 ```
 **Authorization:** User (KYC verified)  
 
+#### 7.6.1.1 Check for Possible Duplicate Issues
+
+**Endpoint:** `GET /posts/duplicates?lat={lat}&lng={lng}&category={category}&description={description}`
+
+Returns up to five nearby active reports in the same category from the last 30 days. Matching combines approximate proximity and description-token overlap. Anonymous candidates use the same public location/identity sanitizer as the feed. The response includes an advisory `duplicateScore` (0–100), never exact distance. This endpoint does **not** block submission; citizens decide whether their issue is already represented.
+
 #### 7.6.2 List Posts  
 **Endpoint:** `/posts`  
 **Method:** `GET`  
@@ -1793,53 +1799,62 @@ GET /posts?offset=0&limit=20&state=Odisha
 
 ---
 
-### 7.19 Device Push Tokens  
+### 7.19 Device Push Tokens
 
-#### 7.19.1 Register Device  
-**Endpoint:** `/devices/register`  
-**Method:** `POST`  
-**Description:** Register (or update) a push-notification device for the authenticated user. The `deviceId` is a **client-chosen free-form id** (1–128 chars) that names the device row.
+#### 7.19.1 Register Device
 
-**Headers:** `Authorization: Bearer <token>`, `Content-Type: application/json`  
-**Request Body:**  
+**Endpoint:** `/devices/register`
+
+**Method:** `POST`
+
+**Description:** Register (or update) a device for the authenticated user. The `deviceId` is a client-chosen free-form id (1–128 chars).
+
+**Request Body:**
 ```json
 {
   "deviceId": "android-01",
   "clientId": "android:abcdef",
   "deviceLabel": "My phone",
   "capabilities": { "mqtt": true, "ws": true, "canKeepWs": true }
-
 }
 ```
-**Sample Success Response:**
+
+**Notes:** Ownership is enforced by the write itself. A device id owned by another account returns **403** and is never overwritten; an unknown id is created; re-registering your own id is idempotent. Raw FCM tokens are never returned in device responses.
+
+#### 7.19.2 Unregister Device
+
+**Endpoint:** `/devices/unregister`
+
+**Method:** `POST`
+
+**Request Body:** `{ "deviceId": "android-01" }`
+
+Marks the caller's device disconnected and clears any registered FCM token. Attempts to unregister another user's device are harmless no-ops.
+
+#### 7.19.3 Register FCM Push Token
+
+**Endpoint:** `/devices/push-token`
+
+**Method:** `POST`
+
+**Request Body:**
 ```json
-{
-  "ok": true,
-  "device": { "id": "android-01", "userId": "…", "deviceLabel": "My phone", "connected": true }
-}
+{ "deviceId": "android-01", "pushToken": "<FCM registration token>", "platform": "android" }
 ```
-**Notes (Phase 2, DB-02):** ownership is enforced by the write itself — only a row with `(deviceId, userId)` matching the caller can be updated. A `deviceId` owned by **another account is 403** and is never overwritten or stolen; registering an unknown id creates it for the caller; re-registering your own id is an **idempotent update** (200). `clientId`, `deviceLabel` are length-capped (§6).
 
-**Authorization:** User  
+The device must already be registered to the authenticated user. `platform` is `android`, `ios`, or `web`. A token already assigned to another device returns **409**. The raw token is stored on the owner-scoped device row and is never returned by device-registration responses.
 
-#### 7.19.2 Unregister Device  
-**Endpoint:** `/devices/unregister`  
-**Method:** `POST`  
-**Description:** Mark a previously registered device as disconnected.
+#### 7.19.4 Unregister FCM Push Token
 
-**Headers:** `Authorization: Bearer <token>`, `Content-Type: application/json`  
-**Request Body:**  
-```json
-{
-  "deviceId": "android-01"
+**Endpoint:** `/devices/push-token/unregister`
 
-}
-```
-**Notes:** scoped to the caller's own rows (`updateMany` on `(deviceId, userId)`) — unregistering a device you do not own changes **nothing** and answers `200 { "ok": true }`. Same 128-char `deviceId` cap as §7.19.1.
+**Method:** `POST`
 
-**Authorization:** User  
+**Request Body:** `{ "deviceId": "android-01" }`
 
----
+Clears the FCM token for the caller's own device without disconnecting the WebSocket device registration.
+
+**Authorization:** User
 
 ### 7.20 WhatsApp Admin (internal)  
 
@@ -1875,6 +1890,10 @@ After a successful handshake the server checks the account status from the datab
 2. System sends SMS OTP (simulated in development).  
 3. User submits OTP via `/auth/verify-otp`.  
 4. System returns JWT token for authenticated requests.  
+
+### Native Push Delivery (FCM)
+
+When no WebSocket is connected, the notification service attempts FCM HTTP v1 delivery to the user's registered device tokens. If FCM is not configured, no native token exists, or FCM delivery fails, the existing MQTT fallback remains available. Configure `FCM_SERVICE_ACCOUNT_JSON` with a minified service-account JSON value; it is optional and must never be committed. The backend removes tokens that FCM reports as unregistered. The Flutter client must separately integrate Firebase Messaging and register its current token with `POST /devices/push-token`.
 
 ### 8.2 Account Disable & Re-enable  
 - User can disable account via `/users/me/disable`.  

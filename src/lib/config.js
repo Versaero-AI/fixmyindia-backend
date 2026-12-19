@@ -56,6 +56,20 @@ function validateConfig() {
     process.exit(1);
   }
 
+  // Native push is optional. When configured, validate the service-account
+  // envelope at boot so a malformed credential never silently disables FCM.
+  if (process.env.FCM_SERVICE_ACCOUNT_JSON) {
+    try {
+      const serviceAccount = JSON.parse(process.env.FCM_SERVICE_ACCOUNT_JSON);
+      if (!serviceAccount.project_id || !serviceAccount.client_email || !serviceAccount.private_key) {
+        throw new Error('missing required service-account fields');
+      }
+    } catch {
+      log.error({ mod: 'config' }, '[config] FATAL: FCM_SERVICE_ACCOUNT_JSON must be valid service-account JSON with project_id, client_email and private_key.');
+      process.exit(1);
+    }
+  }
+
   // Production CORS: an empty allowlist blocks every browser request, the
   // localhost dev default is never a valid production origin, and a wildcard
   // would defeat the origin allowlist used by both the CORS middleware and

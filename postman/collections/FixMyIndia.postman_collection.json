@@ -109,6 +109,52 @@
       "response": []
     },
     {
+      "name": "Check Possible Duplicate Issues",
+      "id": "c9fc8e85-a964-4872-9de5-5282281e7b6d",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": {
+          "raw": "{{baseUrl}}/posts/duplicates?lat=20.2961&lng=85.8245&category=Road%20damage&description=Large%20pothole%20near%20market&state=Odisha&district=Khordha",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "posts",
+            "duplicates"
+          ],
+          "query": [
+            {
+              "key": "lat",
+              "value": "20.2961"
+            },
+            {
+              "key": "lng",
+              "value": "85.8245"
+            },
+            {
+              "key": "category",
+              "value": "Road damage"
+            },
+            {
+              "key": "description",
+              "value": "Large pothole near market"
+            },
+            {
+              "key": "state",
+              "value": "Odisha"
+            },
+            {
+              "key": "district",
+              "value": "Khordha"
+            }
+          ]
+        },
+        "description": "Advisory-only preflight. Review nearby matches before submitting; this endpoint never blocks a citizen report."
+      },
+      "response": []
+    },
+    {
       "name": "Post",
       "id": "3236260a-6334-43fb-b8ec-d8fa9196c2e1",
       "request": {
@@ -2250,6 +2296,73 @@
         "body": {
           "mode": "raw",
           "raw": "{\n  \"deviceId\": \"android-01\",\n  \"clientId\": \"android:abcdef\",\n  \"deviceLabel\": \"My phone\",\n  \"capabilities\": {\n    \"mqtt\": true,\n    \"ws\": true,\n    \"canKeepWs\": true\n  }\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        }
+      },
+      "response": []
+    },
+    {
+      "name": "Register FCM Push Token",
+      "id": "e4fa072b-b527-4c60-9342-b43b9e9d4538",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "url": {
+          "raw": "{{baseUrl}}/devices/push-token",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "devices",
+            "push-token"
+          ]
+        },
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"deviceId\": \"android-01\",\n  \"pushToken\": \"{{fcmToken}}\",\n  \"platform\": \"android\"\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        }
+      },
+      "response": []
+    },
+    {
+      "name": "Unregister FCM Push Token",
+      "id": "d8d34c14-96c0-4ca1-9734-e3a68a6ae74a",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "url": {
+          "raw": "{{baseUrl}}/devices/push-token/unregister",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "devices",
+            "push-token",
+            "unregister"
+          ]
+        },
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"deviceId\": \"android-01\"\n}",
           "options": {
             "raw": {
               "language": "json"

@@ -7,6 +7,12 @@ const { boundedText, LIMITS } = require('../../lib/validators');
 const { isUniqueViolation, isRecordMissing } = require('../../lib/prismaErrors');
 const log = require('../../lib/logger');
 
+function deviceView(device) {
+  if (!device) return device;
+  const { pushToken, ...safe } = device;
+  return safe;
+}
+
 /**
  * POST /devices/register
  * body: { deviceId, clientId?, deviceLabel?, capabilities? }
@@ -57,7 +63,7 @@ router.post('/register', authRequired, async (req, res) => {
     });
     if (owned.count === 1) {
       const device = await prisma.device.findUnique({ where: { id: deviceId } });
-      return res.json({ ok: true, device });
+      return res.json({ ok: true, device: deviceView(device) });
     }
 
     // 2) No row of ours matches: either the id is free or it belongs to
@@ -74,7 +80,7 @@ router.post('/register', authRequired, async (req, res) => {
       const device = await prisma.device.create({
         data: { id: deviceId, userId, ...patch }
       });
-      return res.json({ ok: true, device });
+      return res.json({ ok: true, device: deviceView(device) });
     } catch (createErr) {
       // Race: another request claimed this id between our check and create.
       if (isUniqueViolation(createErr)) {
@@ -85,7 +91,7 @@ router.post('/register', authRequired, async (req, res) => {
             where: { id: deviceId },
             data: patch
           });
-          return res.json({ ok: true, device });
+          return res.json({ ok: true, device: deviceView(device) });
         }
         return res.status(403).json({
           error: 'Device is registered to another account'
@@ -104,6 +110,54 @@ router.post('/register', authRequired, async (req, res) => {
   }
 });
 
+// POST /devices/push-token { deviceId, pushToken, platform }
+// The device row must already belong to the authenticated account. A unique
+// token constraint prevents one FCM token being claimed by two accounts.
+router.post('/push-token', authRequired, async (req, res) => {
+  const userId = req.user.id;
+  const { deviceId, pushToken, platform } = req.body || {};
+  const idErr = boundedText(deviceId, { min: 1, max: LIMITS.deviceId, name: 'deviceId' });
+  if (idErr) return res.status(400).json({ error: idErr });
+  const tokenErr = boundedText(pushToken, { min: 20, max: 4096, name: 'pushToken' });
+  if (tokenErr) return res.status(400).json({ error: tokenErr });
+  if (!['android', 'ios', 'web'].includes(platform)) {
+    return res.status(400).json({ error: 'platform must be android, ios or web' });
+  }
+
+  try {
+    const result = await prisma.device.updateMany({
+      where: { id: deviceId, userId },
+      data: { pushToken: pushToken.trim(), pushPlatform: platform, pushTokenUpdatedAt: new Date() }
+    });
+    if (result.count !== 1) return res.status(404).json({ error: 'Registered device not found' });
+    return res.json({ ok: true });
+  } catch (err) {
+    if (isUniqueViolation(err)) return res.status(409).json({ error: 'Push token is already registered to another device' });
+    if (isRecordMissing(err)) return res.status(400).json({ error: 'deviceId has an invalid format' });
+    log.error({ mod: 'device', reqId: req.id }, 'Push token registration failed:', err);
+    return res.status(500).json({ error: 'Server error' });
+  }
+});
+
+// POST /devices/push-token/unregister { deviceId }
+router.post('/push-token/unregister', authRequired, async (req, res) => {
+  const userId = req.user.id;
+  const { deviceId } = req.body || {};
+  const idErr = boundedText(deviceId, { min: 1, max: LIMITS.deviceId, name: 'deviceId' });
+  if (idErr) return res.status(400).json({ error: idErr });
+  try {
+    await prisma.device.updateMany({
+      where: { id: deviceId, userId },
+      data: { pushToken: null, pushPlatform: null, pushTokenUpdatedAt: null }
+    });
+    return res.json({ ok: true });
+  } catch (err) {
+    if (isRecordMissing(err)) return res.status(400).json({ error: 'deviceId has an invalid format' });
+    log.error({ mod: 'device', reqId: req.id }, 'Push token unregister failed:', err);
+    return res.status(500).json({ error: 'Server error' });
+  }
+});
+
 // POST /devices/unregister { deviceId }
 // Semantics preserved (DB-02): scoped by (id, userId), so the OWNER clears
 // the row and a non-owner attempt is a harmless no-op — it neither flips
@@ -118,7 +172,7 @@ router.post('/unregister', authRequired, async (req, res) => {
   try {
     await prisma.device.updateMany({
       where: { id: deviceId, userId },
-      data: { connected: false, lastSeenAt: new Date() }
+      data: { connected: false, lastSeenAt: new Date(), pushToken: null, pushPlatform: null, pushTokenUpdatedAt: null }
     });
     return res.json({ ok: true });
   } catch (err) {

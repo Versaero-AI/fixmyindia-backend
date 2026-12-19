@@ -2,6 +2,7 @@
 const prisma = require('../../config/prisma');
 const { redis, publishUserEvent } = require('../../lib/redis');
 const { publishUserPush } = require('../../lib/mqtt');
+const { sendUserPush } = require('../../lib/fcmPush');
 const log = require('../../lib/logger');
 const metrics = require('../../lib/metrics');
 const { filterBlockedRecipients, filterMutedRecipients } = require('../../lib/blocks');
@@ -12,7 +13,7 @@ const { filterBlockedRecipients, filterMutedRecipients } = require('../../lib/bl
 // time: an alert must not depend on having observed a first failure, and a
 // scrape right after boot must show the stage exists. Stage values are
 // bounded to this set (C-19).
-const NOTIFY_STAGES = ['create', 'publish', 'registry', 'mqtt'];
+const NOTIFY_STAGES = ['create', 'publish', 'registry', 'mqtt', 'fcm'];
 
 function countNotifyFailure(stage) {
   metrics.inc('notify_failures_total', { stage: metrics.bounded(stage, NOTIFY_STAGES) }, 1);
@@ -185,11 +186,24 @@ async function createAndPushNotifications(opts = {}) {
         ts: Date.now()
       };
 
+      let fcmResult = { disabled: true, sent: 0, failed: 0 };
       try {
-        publishUserPush(uId, pushPayload, { qos: 1 });
+        fcmResult = await sendUserPush(uId, pushPayload);
+        for (let i = 0; i < (fcmResult.failed || 0); i += 1) countNotifyFailure('fcm');
       } catch (e) {
-        countNotifyFailure('mqtt');
-        log.error({ mod: 'notify' }, 'mqtt publish error', e);
+        countNotifyFailure('fcm');
+        log.warn({ mod: 'notify' }, 'FCM push failed for user', uId, e && e.message);
+      }
+
+      // MQTT remains the fallback when FCM is not configured, the user has
+      // no registered native token, or one/more native deliveries failed.
+      if (fcmResult.disabled || fcmResult.sent === 0 || fcmResult.failed > 0) {
+        try {
+          publishUserPush(uId, pushPayload, { qos: 1 });
+        } catch (e) {
+          countNotifyFailure('mqtt');
+          log.error({ mod: 'notify' }, 'mqtt publish error', e);
+        }
       }
     }
   });
@@ -227,13 +241,23 @@ async function pushExistingNotificationRow(notificationRow) {
     log.warn({ mod: 'notify' }, 'publish existing error', e && e.message);
   }
 
-  const sockets = await redis.smembers(`user:sockets:${uId}`);
+  const sockets = await redis.smembers('user:sockets:' + uId);
   if (!sockets || sockets.length === 0) {
+    let fcmResult = { disabled: true, sent: 0, failed: 0 };
     try {
-      publishUserPush(uId, payload, { qos: 1 });
+      fcmResult = await sendUserPush(uId, payload);
+      for (let i = 0; i < (fcmResult.failed || 0); i += 1) countNotifyFailure('fcm');
     } catch (e) {
-      countNotifyFailure('mqtt');
-      log.error({ mod: 'notify' }, 'mqtt publishExisting error', e);
+      countNotifyFailure('fcm');
+      log.warn({ mod: 'notify' }, 'FCM existing push failed for user', uId, e && e.message);
+    }
+    if (fcmResult.disabled || fcmResult.sent === 0 || fcmResult.failed > 0) {
+      try {
+        publishUserPush(uId, payload, { qos: 1 });
+      } catch (e) {
+        countNotifyFailure('mqtt');
+        log.error({ mod: 'notify' }, 'mqtt publishExisting error', e);
+      }
     }
   }
 

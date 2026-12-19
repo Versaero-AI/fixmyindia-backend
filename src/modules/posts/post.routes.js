@@ -3,10 +3,11 @@ const express = require('express');
 const router = express.Router();
 const prisma = require('../../config/prisma');
 const { authRequired, requireKycVerified, optionalAuth } = require('../../middleware/auth');
-const { postWriteLimiter } = require('../../middleware/rateLimit');
+const { postWriteLimiter, sensitiveLimiter } = require('../../middleware/rateLimit');
 const { parsePagination } = require('../../lib/pagination');
 const { boundedText, matchesIfPresent, LIMITS } = require('../../lib/validators');
 const { publicPostView, ownerPostView } = require('../../lib/locationPrivacy');
+const { rankDuplicateCandidates } = require('../../lib/duplicateDetection');
 const log = require('../../lib/logger');
 
 // India bounds (approx)
@@ -164,6 +165,74 @@ router.post('/', authRequired, requireKycVerified, postWriteLimiter, async (req,
   } catch (err) {
     log.error({ mod: 'post' }, 'Error creating post:', err);
     res.status(500).json({ error: 'Server error' });
+  }
+});
+
+// GET /posts/duplicates?lat=&lng=&category=&description=&state=&district=
+// Advisory-only duplicate discovery. A citizen may still submit a report.
+router.get('/duplicates', sensitiveLimiter, async (req, res) => {
+  try {
+    const lat = Number(req.query.lat);
+    const lng = Number(req.query.lng);
+    if (!Number.isFinite(lat) || !Number.isFinite(lng) || !isInsideIndia(lat, lng)) {
+      return res.status(400).json({ error: 'A valid location inside India is required' });
+    }
+    const categoryError = boundedText(req.query.category, {
+      min: 1, max: LIMITS.postCategory, name: 'category'
+    });
+    if (categoryError) return res.status(400).json({ error: categoryError });
+    const stateError = boundedText(req.query.state, { max: LIMITS.regionName, name: 'state', required: false });
+    if (stateError) return res.status(400).json({ error: stateError });
+    const districtError = boundedText(req.query.district, { max: LIMITS.regionName, name: 'district', required: false });
+    if (districtError) return res.status(400).json({ error: districtError });
+    const descriptionError = boundedText(req.query.description, {
+      max: LIMITS.postDescription, name: 'description', required: false
+    });
+    if (descriptionError) return res.status(400).json({ error: descriptionError });
+
+    const radiusMeters = 500;
+    const latDelta = radiusMeters / 111320;
+    const lngDelta = radiusMeters / (111320 * Math.max(0.2, Math.cos(lat * Math.PI / 180)));
+    const where = {
+      status: 'active',
+      category: String(req.query.category).trim(),
+      createdAt: { gte: new Date(Date.now() - 30 * 24 * 60 * 60 * 1000) },
+      lat: { gte: lat - latDelta, lte: lat + latDelta },
+      lng: { gte: lng - lngDelta, lte: lng + lngDelta }
+    };
+    if (req.query.state) where.state = String(req.query.state).trim();
+    if (req.query.district) where.district = String(req.query.district).trim();
+
+    const posts = await prisma.post.findMany({
+      where,
+      orderBy: { createdAt: 'desc' },
+      take: 100,
+      include: {
+        user: { select: { id: true, displayName: true, username: true, avatarPath: true } },
+        _count: { select: { votes: true, comments: true } },
+        attachments: {
+          orderBy: { position: 'asc' },
+          select: {
+            position: true,
+            upload: { select: { storageName: true, mimeType: true, sizeBytes: true } }
+          }
+        }
+      }
+    });
+    const candidates = rankDuplicateCandidates(posts, {
+      lat, lng,
+      category: req.query.category,
+      description: req.query.description,
+      radiusMeters,
+      maxResults: 5
+    });
+    return res.json(candidates.map(({ post, score }) => ({
+      ...publicPostView(post),
+      duplicateScore: score
+    })));
+  } catch (err) {
+    log.error({ mod: 'post', reqId: req.id }, 'Error finding possible duplicate reports:', err);
+    return res.status(500).json({ error: 'Server error' });
   }
 });
 

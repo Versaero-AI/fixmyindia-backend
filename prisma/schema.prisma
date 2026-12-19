@@ -163,6 +163,7 @@ model Post {
 
   @@index([status, createdAt])
   @@index([state, district, createdAt])
+  @@index([category, createdAt])
   @@index([userId])
 }
 
@@ -420,10 +421,13 @@ model Device {
   id           String    @id @default(uuid())
   userId       String
   user         User      @relation(fields: [userId], references: [id])
-  clientId     String? // e.g. "android:abcdef" or "web:chrome-123"
-  deviceLabel  String? // readable device name
-  lastSeenAt   DateTime?
-  connected    Boolean   @default(false)
+  clientId           String? // e.g. "android:abcdef" or "web:chrome-123"
+  deviceLabel        String? // readable device name
+  pushToken          String?  @unique // FCM registration token; never returned by public/user list APIs
+  pushPlatform       String? // "android" | "ios" | "web"
+  pushTokenUpdatedAt DateTime?
+  lastSeenAt         DateTime?
+  connected          Boolean   @default(false)
   capabilities Json? // e.g. { "mqtt": true, "ws": true, "canKeepWs": true }
   createdAt    DateTime  @default(now())
   updatedAt    DateTime  @updatedAt

@@ -667,3 +667,19 @@ This update records the follow-on work completed after the original audit and it
 **Verification:** Prisma schema validation passed. The selected backend unit suite passes **432/432** with zero failures/cancellations. Postman lint passes with **83 requests**. The guarded concurrent-conversation integration test is included for CI; it was not run locally because no dedicated TEST_DATABASE_URL is configured on Sylphy. No production database was modified.
 
 **Deployment note:** the two new migrations (post attachments and canonical conversation pair key) still need a fresh Roxy development-database backup, migration deployment, and smoke/integration verification. Production remains untouched.
+
+
+## 17. Remediation update - 2026-12-19 (launch usability gaps)
+
+| Gap | Current status | Evidence / remaining dependency |
+|---|---|---|
+| Duplicate issue detection (P2 #11) | IMPLEMENTED | Added a rate-limited advisory preflight using category, 30-day recency, a 500 m search window and token similarity. It returns public-sanitized candidates and a score, never exact distance, and never blocks a citizen report. |
+| Native push provider (P3/launch) | BACKEND IMPLEMENTED; provider activation pending | Added FCM HTTP v1 OAuth/JWT sender, owner-scoped device token registration/unregistration, unique token ownership, stale-token cleanup, and MQTT fallback. FCM_SERVICE_ACCOUNT_JSON remains optional. Real Firebase delivery and mobile Firebase Messaging registration still require the project's Firebase app configuration and service-account credential. |
+| Multi-photo issue reports (P2 #10) | IMPLEMENTED | Ordered PostAttachment relation supports eight public images per issue, backfills existing classified primary images, and keeps imageUrl for compatibility. |
+| Durable background job queue / retry policy | OPEN | Persistent notifications are stored and delivery is best-effort. There is not yet a durable job/outbox worker with bounded retry and dead-letter review. |
+| Voice-first Odia/Hindi/English reporting (P1 #7) | OPEN | Needs an agreed speech-to-text provider, language/uncertainty policy, and audio evidence UX. No provider or transcription credential is assumed. |
+| Offline delta sync | OPEN / PRODUCT DESIGN | Current feeds and notifications are pullable, but there is no versioned cross-resource sync cursor API or conflict policy. |
+| Account purge/anonymisation (P2 #16) | POLICY BLOCKED | No retention/purge job will be added until the owner approves retention periods, legal holds, evidence retention and deletion semantics. |
+| External department integrations | NOT VERIFIED / INTEGRATION DEPENDENT | Government workflow and evidence trail exist; live department submission/acknowledgement connectors require authority-specific APIs and credentials. |
+
+**Verification:** Prisma schema validation/client generation passed; selected backend unit suite 448/448, zero failures/cancellations; Postman lint 86 requests; JavaScript syntax checks and git diff --check passed. FCM was tested with mocked OAuth/FCM responses only, not a live Firebase project. New database migrations remain to be applied to Roxy after a fresh development DB backup.

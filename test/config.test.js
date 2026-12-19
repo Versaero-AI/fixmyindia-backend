@@ -23,7 +23,7 @@ function withInterceptedExit(fn) {
   return exitCode;
 }
 
-const KEYS = ['DATABASE_URL', 'JWT_SECRET', 'CORS_ORIGINS', 'NODE_ENV', 'KYC_DOC_HMAC_KEY', 'KYC_DOC_HMAC_KEY_PREVIOUS', 'OTP_HMAC_KEY', 'OTP_STORE'];
+const KEYS = ['DATABASE_URL', 'JWT_SECRET', 'CORS_ORIGINS', 'NODE_ENV', 'KYC_DOC_HMAC_KEY', 'KYC_DOC_HMAC_KEY_PREVIOUS', 'OTP_HMAC_KEY', 'OTP_STORE', 'FCM_SERVICE_ACCOUNT_JSON'];
 let saved;
 
 beforeEach(() => {
@@ -74,6 +74,34 @@ describe('validateConfig', () => {
     process.env.CORS_ORIGINS = '   ';
     const code = withInterceptedExit(() => validateConfig());
     assert.equal(code, 1);
+  });
+
+  test('exits when optional FCM service-account JSON is malformed', () => {
+    process.env.DATABASE_URL = 'postgresql://user:pass@localhost:5432/db';
+    process.env.JWT_SECRET = 'a'.repeat(48);
+    process.env.FCM_SERVICE_ACCOUNT_JSON = '{not-json';
+    const code = withInterceptedExit(() => validateConfig());
+    assert.equal(code, 1);
+  });
+
+  test('exits when FCM service-account JSON omits required fields', () => {
+    process.env.DATABASE_URL = 'postgresql://user:pass@localhost:5432/db';
+    process.env.JWT_SECRET = 'a'.repeat(48);
+    process.env.FCM_SERVICE_ACCOUNT_JSON = JSON.stringify({ project_id: 'test' });
+    const code = withInterceptedExit(() => validateConfig());
+    assert.equal(code, 1);
+  });
+
+  test('accepts a complete optional FCM service-account envelope', () => {
+    process.env.DATABASE_URL = 'postgresql://user:pass@localhost:5432/db';
+    process.env.JWT_SECRET = 'a'.repeat(48);
+    process.env.FCM_SERVICE_ACCOUNT_JSON = JSON.stringify({
+      project_id: 'test-project',
+      client_email: 'firebase@example.test',
+      private_key: 'not-used-by-config-validation'
+    });
+    const code = withInterceptedExit(() => validateConfig());
+    assert.equal(code, null);
   });
 
   test('does not exit in development without CORS_ORIGINS', () => {

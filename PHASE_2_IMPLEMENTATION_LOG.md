@@ -909,3 +909,13 @@ Existing test suite covers all changes (no new test files needed — M4 is optim
 - Tests added: government lifecycle and route atomicity, private resolution evidence access, canonical conversation pair/migration behavior, and post attachment serialization/migration behavior. Guarded integration coverage for simultaneous conversation creation is included in M2.
 - Verification: Prisma validate/generate passed; selected unit suite 432/432; Postman lint 83 requests; git diff --check clean.
 - Deployment status: new migrations have not yet been applied to Roxy. Take a fresh development DB backup, run migrate deploy and smoke tests before considering this milestone deployed. Production remains untouched.
+
+
+## M8 - Duplicate discovery and native push foundation (2026-12-19)
+
+- Added an advisory duplicate-issue preflight endpoint using recent same-category reports, a 500 m search window, and description-token similarity. Anonymous candidate locations/identities continue through the public sanitizer; exact distance is never returned; duplicate detection never blocks submission.
+- Added a supporting category/createdAt index and rate-limited the preflight route.
+- Added FCM HTTP v1 native push adapter using service-account JWT OAuth, cached access tokens, per-device delivery, unregistered-token cleanup, and MQTT fallback. Native token registration/unregistration is owner-scoped, tokens are unique per device, and raw tokens are excluded from device API responses.
+- FCM is opt-in through FCM_SERVICE_ACCOUNT_JSON. No real Firebase credential was added or tested; the Flutter client still needs Firebase Messaging setup and token registration.
+- Verification: mocked FCM tests, config validation tests, duplicate-ranking tests and route tests included in the selected unit suite. Latest result: 448/448 unit tests passing; Postman lint 86 requests; Prisma validate/generate and JS syntax checks pass.
+- Still gated: durable job/outbox retries, voice transcription provider, offline sync conflict/cursor design, retention/purge policy approval, and real authority-specific government integrations.
