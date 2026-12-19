@@ -82,15 +82,15 @@ router.post('/conversations', authRequired, requireKycVerified, chatWriteLimiter
           }
         }
       },
-      include: {
+      select: {
+        id: true, createdAt: true, updatedAt: true,
         participants: {
-          include: {
-            user: {
-              select: { id: true, displayName: true }
-            }
-          }
-        }
-      }
+          select: {
+            id: true, userId: true,
+            user: { select: { id: true, displayName: true } },
+          },
+        },
+      },
     });
 
     if (existing) {
@@ -107,15 +107,15 @@ router.post('/conversations', authRequired, requireKycVerified, chatWriteLimiter
           ]
         }
       },
-      include: {
+      select: {
+        id: true, createdAt: true, updatedAt: true,
         participants: {
-          include: {
-            user: {
-              select: { id: true, displayName: true }
-            }
-          }
-        }
-      }
+          select: {
+            id: true, userId: true,
+            user: { select: { id: true, displayName: true } },
+          },
+        },
+      },
     });
 
     res.json(conversation);
@@ -144,19 +144,24 @@ router.get('/conversations', authRequired, async (req, res) => {
       orderBy: { updatedAt: 'desc' },
       take: page.limit,
       skip: page.offset,
-      include: {
+      select: {
+        id: true, updatedAt: true,
         participants: {
-          include: {
-            user: {
-              select: { id: true, displayName: true }
-            }
-          }
+          select: {
+            userId: true,
+            user: { select: { id: true, displayName: true } },
+          },
         },
         messages: {
           take: 1,
-          orderBy: { createdAt: 'desc' }
-        }
-      }
+          orderBy: { createdAt: 'desc' },
+          select: {
+            id: true, senderId: true, type: true, ciphertext: true,
+            mediaUrl: true, mediaMimeType: true, mediaSizeBytes: true,
+            createdAt: true, status: true,
+          },
+        },
+      },
     });
 
     const result = conversations.map(c => {
