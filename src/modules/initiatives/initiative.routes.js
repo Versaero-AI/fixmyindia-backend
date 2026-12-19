@@ -8,6 +8,7 @@ const { parsePagination } = require('../../lib/pagination');
 const { boundedText, LIMITS } = require('../../lib/validators');
 const log = require('../../lib/logger');
 const { safeOrganizationView } = require('../../lib/organizationView');
+const { publicInitiativeView } = require('../../lib/initiativeView');
 const { publicPostView } = require('../../lib/locationPrivacy');
 const { canTransitionInitiativeStatus } = require('../../lib/initiativeLifecycle');
 const { canTransitionVolunteerStatus } = require('../../lib/volunteerLifecycle');
@@ -94,7 +95,7 @@ router.get('/', async (req, res) => {
   if (req.query.district) where.district = String(req.query.district).slice(0, LIMITS.regionName);
   try {
     const rows = await prisma.initiative.findMany({ where, orderBy: { createdAt: 'desc' }, take: page.limit, skip: page.offset, include: { organization: { select: { id: true, name: true, slug: true } }, _count: { select: { issues: true } } } });
-    return res.json(rows);
+    return res.json(rows.map(publicInitiativeView));
   } catch (err) { log.error({ mod: 'initiatives', reqId: req.id }, 'Initiative discovery failed:', err); return res.status(500).json({ error: 'Server error' }); }
 });
 
@@ -427,7 +428,7 @@ router.get('/:id', async (req, res) => {
   try {
     const row = await prisma.initiative.findFirst({ where: { id: req.params.id, status: 'published', organization: { verificationStatus: 'verified' } }, include: { organization: { select: { id: true, name: true, slug: true, description: true, state: true, district: true, focusAreas: true } }, _count: { select: { issues: true } } } });
     if (!row) return res.status(404).json({ error: 'Initiative not found' });
-    return res.json(row);
+    return res.json(publicInitiativeView(row));
   } catch (err) { log.error({ mod: 'initiatives', reqId: req.id }, 'Initiative detail failed:', err); return res.status(500).json({ error: 'Server error' }); }
 });
 
