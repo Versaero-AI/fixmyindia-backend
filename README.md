@@ -1264,6 +1264,7 @@ GET /posts?offset=0&limit=20&state=Odisha
 **Sample Success Response:**  
 ```json
 {
+  "uploadId": "<upload-row-id>",
   "path": "/files/1765127392869-899130489.pdf",
   "visibility": "private",
   "originalName": "document.pdf",
@@ -1271,7 +1272,7 @@ GET /posts?offset=0&limit=20&state=Odisha
   "mimeType": "application/pdf"
 }
 ```
-**Notes:** Use the returned `path` as `imageUrl` when creating posts (public uploads only), as `avatarPath` on `PATCH /users/me` (public uploads only) or as `mediaUrl` when sending chat messages (your own uploads only).  
+**Notes:** `uploadId` is the opaque `Upload` row identifier used by private evidence attachment endpoints. Use the returned `path` as `imageUrl` when creating posts (public uploads only), as `avatarPath` on `PATCH /users/me` (public uploads only) or as `mediaUrl` when sending chat messages (your own uploads only). When a public image is sanitised, the response also contains `originalUploadId` and `originalPath` for the preserved private original; use `originalUploadId` when attaching the original as private evidence.
 **Validation:** only `image/jpeg`, `image/png`, `image/webp`, `image/gif` and `application/pdf` are accepted. The declared MIME type, the filename extension **and the actual file bytes** (magic-number sniffing) must all agree — anything else (including a `.txt` or a renamed/mismatched file) returns **415** and the rejected file is deleted from disk. An unknown `visibility` value returns **400** (also deleted). `mimeType` in the response is the *verified* content type. The stored extension is derived from the verified content.  
 **Status Codes:** `200` success · `400` missing file / invalid `visibility` · `401` missing or invalid token · `415` disallowed or mismatched content · `429` rate limited (sensitive limiter).  
 **Authorization:** User  
@@ -2377,9 +2378,9 @@ Verified organisation owners/admins can create and update milestones for draft, 
 - `POST /initiatives/:id/milestones` — create `{ title, description?, targetDate? }`.
 - `PATCH /initiatives/:id/milestones/:milestoneId` — update milestone fields/status.
 - `POST /initiatives/:id/milestones/:milestoneId/evidence` — attach `{ uploadId }` for an upload owned by the caller with `visibility=private`. Upload through `POST /storage/upload?visibility=private` first.
-- `GET /initiatives/:id/milestones/:milestoneId/evidence` — organisation managers only; returns evidence metadata, not storage paths.
+- `GET /initiatives/:id/milestones/:milestoneId/evidence` — organisation managers only; returns evidence metadata and private `/files/:name` paths.
 
-Evidence files remain private and are not published by attaching them to a milestone.
+Evidence files remain private and are not published by attaching them to a milestone. The uploader receives `uploadId` from the storage upload response; use that ID in the attachment request.
 
 
 ### Independent initiative outcome verification
@@ -2388,7 +2389,7 @@ An organisation may request an independent review only after a milestone is mark
 
 - `POST /initiatives/:id/milestones/:milestoneId/verification` — organisation manager requests review (`note?`).
 - `GET /initiatives/:id/milestones/:milestoneId/verification` — public verification status for a published initiative.
-- `GET /initiatives/verification/queue` — moderator review queue, including evidence metadata.
+- `GET /initiatives/verification/queue` — moderator review queue, including authorised private evidence paths.
 - `PATCH /initiatives/verification/:verificationId` — moderator decision (`status`, `note?`).
 
 While a request is pending, an active moderator/admin who is not an organisation member can access the linked private evidence using its existing `/files/:name` URL. That access expires automatically when the request is no longer pending. Only an independent `verified` decision counts as an independently verified outcome; organisation-reported completion remains a separate state.
@@ -2401,7 +2402,7 @@ Initiative owners/admins may publish contribution claims using the roles `initia
 - `GET /initiatives/:id/contributions` — public claims for a published initiative; exposes status and evidence count only.
 - `POST /initiatives/:id/contributions` — initiative manager creates `{ contributorType, contributorName, contributorOrganizationId?, role, description? }`.
 - `POST /initiatives/:id/contributions/:contributionId/evidence` — attach an owned private upload using `{ uploadId }`.
-- `GET /initiatives/:id/contributions/:contributionId/evidence` — initiative or named contributor organisation managers may inspect evidence metadata.
+- `GET /initiatives/:id/contributions/:contributionId/evidence` — initiative or named contributor organisation managers may inspect evidence metadata and private file paths.
 - `PATCH /initiatives/:id/contributions/:contributionId/response` — linked contributor organisation manager responds with `{ status: "confirmed" | "disputed", note? }`.
 
 Evidence files remain private. Active managers of either the initiative organisation or linked contributor organisation may access attached evidence through `/files/:name`. A claim is never presented as confirmed until the named linked organisation responds; business/government claims without a linked organisation remain labelled as claimed.
