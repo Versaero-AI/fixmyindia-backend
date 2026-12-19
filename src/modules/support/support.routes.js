@@ -67,8 +67,12 @@ router.post('/tickets', authRequired, async (req, res) => {
                     }
                     : undefined
             },
-            include: {
-                messages: true
+            select: {
+                id: true, subject: true, category: true, status: true,
+                priority: true, createdAt: true, updatedAt: true,
+                messages: {
+                    select: { id: true, senderId: true, text: true, internal: true, createdAt: true }
+                }
             }
         });
 
@@ -325,7 +329,8 @@ router.post('/tickets/:id/assign', authRequired, staffOnly, async (req, res) => 
                 data: {
                     assignedToId: newAssigneeId,
                     status: 'in_progress'
-                }
+                },
+                select: { id: true, status: true, assignedToId: true, updatedAt: true }
             }),
             // Notify user that ticket is being handled
             prisma.notification.create({
@@ -385,7 +390,8 @@ router.post('/tickets/:id/status', authRequired, staffOnly, async (req, res) => 
 
         const ops = [prisma.supportTicket.update({
             where: { id: ticketId },
-            data: { status }
+            data: { status },
+            select: { id: true, status: true, assignedToId: true, updatedAt: true }
         })];
 
         // Notify user on important changes — same transaction as the status
