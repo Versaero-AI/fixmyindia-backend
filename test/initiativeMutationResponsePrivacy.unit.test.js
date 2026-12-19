@@ -85,3 +85,32 @@ test('private evidence URLs are returned only from authorised evidence and revie
   assert.match(contributionEvidence, /rows\.map\(privateEvidenceView\)/);
   assert.match(source, /path: '\/files\/' \+ upload\.storageName/);
 });
+
+test('milestone evidence is transactionally locked after independent verification begins', () => {
+  const start = source.indexOf("router.post('/:id/milestones/:milestoneId/evidence'");
+  const end = source.indexOf("router.get('/:id/milestones/:milestoneId/evidence'", start);
+  const block = source.slice(start, end);
+  assert.match(block, /prisma\.\$transaction\(async tx =>/);
+  assert.match(block, /tx\.initiativeMilestone\.updateMany\(/);
+  assert.match(block, /outcomeVerifications: \{ none: \{ status: \{ in: \['pending', 'verified'\] \} \} \}/);
+  assert.match(block, /initiative: \{ is: \{ status: \{ notIn: \['completed', 'cancelled'\] \} \} \}/);
+  assert.match(block, /tx\.initiativeMilestoneEvidence\.create\(/);
+  assert.match(block, /if \(result\.conflict\) return res\.status\(409\)/);
+});
+
+test('initiative creation uses the same public response allowlist as discovery', () => {
+  const start = source.indexOf("router.post('/', authRequired");
+  const end = source.indexOf("router.get('/', async", start);
+  assert.match(source.slice(start, end), /publicInitiativeView\(row\)/);
+});
+
+test('outcome verification request serializes with evidence attachment on the milestone row', () => {
+  const start = source.indexOf("router.post('/:id/milestones/:milestoneId/verification'");
+  const end = source.indexOf("router.get('/:id/milestones/:milestoneId/verification'", start);
+  const block = source.slice(start, end);
+  assert.match(block, /prisma\.\$transaction\(async tx =>/);
+  assert.match(block, /tx\.initiativeMilestone\.updateMany\(/);
+  assert.match(block, /status: 'completed'/);
+  assert.match(block, /tx\.initiativeMilestoneEvidence\.count\(/);
+  assert.match(block, /tx\.initiativeOutcomeVerification\.create\(/);
+});

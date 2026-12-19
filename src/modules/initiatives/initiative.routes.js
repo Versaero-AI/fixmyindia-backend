@@ -89,7 +89,7 @@ router.post('/', authRequired, requireKycVerified, postWriteLimiter, async (req,
   try {
     if (!await managedOrganization(req.user.id, b.organizationId)) return res.status(403).json({ error: 'A verified organisation with owner or admin membership is required' });
     const row = await prisma.initiative.create({ data: { organizationId: b.organizationId, createdById: req.user.id, title: b.title.trim(), slug: slug(b.title), summary: b.summary.trim(), description: b.description.trim(), state: b.state.trim(), district: optional(b.district), status: b.status === 'published' ? 'published' : 'draft', startDate, targetDate }, include: { organization: { select: { id: true, name: true, slug: true } }, _count: { select: { issues: true } } } });
-    return res.status(201).json(row);
+    return res.status(201).json(publicInitiativeView(row));
   } catch (err) { log.error({ mod: 'initiatives', reqId: req.id }, 'Initiative creation failed:', err); return res.status(500).json({ error: 'Server error' }); }
 });
 
@@ -260,10 +260,31 @@ router.post('/:id/milestones/:milestoneId/evidence', authRequired, requireKycVer
     if (!milestone) return res.status(404).json({ error: 'Milestone not found' });
     if (!await managedOrganization(req.user.id, milestone.initiative.organizationId)) return res.status(403).json({ error: 'Verified organisation owner or admin access required' });
     if (['completed', 'cancelled'].includes(milestone.initiative.status)) return res.status(409).json({ error: 'Evidence cannot be added to a completed or cancelled initiative' });
-    const upload = await prisma.upload.findFirst({ where: { id: uploadId, ownerId: req.user.id, visibility: 'private' }, select: { id: true, mimeType: true, sizeBytes: true } });
-    if (!upload) return res.status(404).json({ error: 'Owned private upload not found' });
-    const row = await prisma.initiativeMilestoneEvidence.create({ data: { milestoneId: milestone.id, uploadId: upload.id, uploadedById: req.user.id }, select: { id: true, milestoneId: true, createdAt: true, upload: { select: { storageName: true, mimeType: true, sizeBytes: true } } } });
-    return res.status(201).json(privateEvidenceView(row));
+    // Evidence becomes immutable once independent review starts or succeeds.
+    // Claim an eligible milestone and create the attachment in one transaction
+    // so a concurrent completion/review request cannot slip between the checks.
+    const result = await prisma.$transaction(async tx => {
+      const upload = await tx.upload.findFirst({ where: { id: uploadId, ownerId: req.user.id, visibility: 'private' }, select: { id: true } });
+      if (!upload) return { missingUpload: true };
+      const claimed = await tx.initiativeMilestone.updateMany({
+        where: {
+          id: milestone.id,
+          initiativeId: req.params.id,
+          initiative: { is: { status: { notIn: ['completed', 'cancelled'] } } },
+          outcomeVerifications: { none: { status: { in: ['pending', 'verified'] } } },
+        },
+        data: { updatedAt: new Date() },
+      });
+      if (claimed.count !== 1) return { conflict: true };
+      const row = await tx.initiativeMilestoneEvidence.create({
+        data: { milestoneId: milestone.id, uploadId: upload.id, uploadedById: req.user.id },
+        select: { id: true, milestoneId: true, createdAt: true, upload: { select: { storageName: true, mimeType: true, sizeBytes: true } } },
+      });
+      return { row };
+    });
+    if (result.missingUpload) return res.status(404).json({ error: 'Owned private upload not found' });
+    if (result.conflict) return res.status(409).json({ error: 'Milestone evidence is locked because the initiative is closed or independent verification is pending/complete' });
+    return res.status(201).json(privateEvidenceView(result.row));
   } catch (err) {
     if (err.code === 'P2002') return res.status(409).json({ error: 'This upload is already attached to the milestone' });
     log.error({ mod: 'initiatives', reqId: req.id }, 'Milestone evidence attachment failed:', err); return res.status(500).json({ error: 'Server error' });
@@ -290,14 +311,29 @@ router.post('/:id/milestones/:milestoneId/verification', authRequired, requireKy
     if (!milestone) return res.status(404).json({ error: 'Milestone not found' });
     if (!await managedOrganization(req.user.id, milestone.initiative.organizationId)) return res.status(403).json({ error: 'Verified organisation owner or admin access required' });
     if (milestone.status !== 'completed') return res.status(409).json({ error: 'Only organisation-reported completed milestones can be submitted for verification' });
-    const evidenceCount = await prisma.initiativeMilestoneEvidence.count({ where: { milestoneId: milestone.id } });
-    if (!evidenceCount) return res.status(409).json({ error: 'Attach at least one private evidence upload before requesting verification' });
-    const previousRequests = await prisma.initiativeOutcomeVerification.findMany({ where: { milestoneId: milestone.id }, select: { status: true } });
-    const previousStatuses = previousRequests.map(request => request.status);
-    if (previousStatuses.includes('verified')) return res.status(409).json({ error: 'This milestone already has an independently verified outcome' });
-    if (!canRequestOutcomeVerification(previousStatuses)) return res.status(409).json({ error: 'A verification request is already pending for this milestone' });
-    const row = await prisma.initiativeOutcomeVerification.create({ data: { milestoneId: milestone.id, requestedById: req.user.id, requestNote }, select: { id: true, milestoneId: true, status: true, requestNote: true, createdAt: true } });
-    return res.status(201).json(row);
+    // Lock the milestone row before checking evidence and prior requests.
+    // Evidence attachment takes the same lock, so neither operation can slip
+    // past the other's eligibility check under concurrent requests.
+    const result = await prisma.$transaction(async tx => {
+      const claimed = await tx.initiativeMilestone.updateMany({
+        where: { id: milestone.id, status: 'completed', initiative: { is: { status: { notIn: ['completed', 'cancelled'] } } } },
+        data: { updatedAt: new Date() },
+      });
+      if (claimed.count !== 1) return { conflict: 'milestone' };
+      const evidenceCount = await tx.initiativeMilestoneEvidence.count({ where: { milestoneId: milestone.id } });
+      if (!evidenceCount) return { conflict: 'evidence' };
+      const previousRequests = await tx.initiativeOutcomeVerification.findMany({ where: { milestoneId: milestone.id }, select: { status: true } });
+      const previousStatuses = previousRequests.map(request => request.status);
+      if (previousStatuses.includes('verified')) return { conflict: 'verified' };
+      if (!canRequestOutcomeVerification(previousStatuses)) return { conflict: 'pending' };
+      const row = await tx.initiativeOutcomeVerification.create({ data: { milestoneId: milestone.id, requestedById: req.user.id, requestNote }, select: { id: true, milestoneId: true, status: true, requestNote: true, createdAt: true } });
+      return { row };
+    });
+    if (result.conflict === 'milestone') return res.status(409).json({ error: 'Milestone or initiative changed; refresh and retry' });
+    if (result.conflict === 'evidence') return res.status(409).json({ error: 'Attach at least one private evidence upload before requesting verification' });
+    if (result.conflict === 'verified') return res.status(409).json({ error: 'This milestone already has an independently verified outcome' });
+    if (result.conflict === 'pending') return res.status(409).json({ error: 'A verification request is already pending for this milestone' });
+    return res.status(201).json(result.row);
   } catch (err) {
     if (err.code === 'P2002') return res.status(409).json({ error: 'A verification request is already pending for this milestone' });
     log.error({ mod: 'initiatives', reqId: req.id }, 'Outcome verification request failed:', err); return res.status(500).json({ error: 'Server error' });
