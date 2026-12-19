@@ -163,6 +163,26 @@ async function makePublicUpload(ownerId) {
   return row;
 }
 
+
+async function makePrivateUpload(ownerId) {
+  const storageName = `phase1-loc-private-${crypto.randomBytes(8).toString('hex')}.jpg`;
+  const row = await prisma.upload.create({
+    data: { storageName, visibility: 'private', ownerId, mimeType: 'image/jpeg', sizeBytes: 1024 }
+  });
+  created.uploads.push(row.id);
+  return row;
+}
+
+async function govtEvent(postId, user, body) {
+  const result = await api(`/govt/posts/${postId}/events`, {
+    method: 'POST',
+    token: mintToken(user),
+    body: { authorityName: 'Bhubaneswar Municipal Corporation', ...body }
+  });
+  assert.equal(result.status, 201, JSON.stringify(result.body));
+  return result.body;
+}
+
 async function makeUser(key, data) {
   const user = await prisma.user.create({
     data: { phone: nextPhone(), displayName: `Phase1Loc ${key}`, ...data }
@@ -703,6 +723,9 @@ test('LOC-9: client-supplied identity parameters cannot bypass the ownership che
 // reading their own report (§B, LOC-7).
 // ===========================================================================
 test('LOC-10: the operational status workflow succeeds in jurisdiction while the response stays APPROXIMATE', { skip: SKIP }, async () => {
+  const deliveryUpload = await makePrivateUpload(U.govtOdisha.id);
+  await govtEvent(U.postAnon.id, U.govtOdisha, { eventType: 'delivery_recorded', channel: 'registered_post', reference: 'LOC-10-DELIVERY', uploadId: deliveryUpload.id });
+  await govtEvent(U.postAnon.id, U.govtOdisha, { eventType: 'acknowledged', note: 'Department received the report.' });
   const r = await api(`/govt/posts/${U.postAnon.id}/status`, {
     method: 'POST',
     token: mintToken(U.govtOdisha),

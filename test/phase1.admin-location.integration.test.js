@@ -159,6 +159,36 @@ async function makePublicUpload(ownerId) {
   return row;
 }
 
+
+async function makePrivateUpload(ownerId) {
+  const storageName = `phase1-admin-private-${crypto.randomBytes(8).toString('hex')}.jpg`;
+  const row = await prisma.upload.create({
+    data: { storageName, visibility: 'private', ownerId, mimeType: 'image/jpeg', sizeBytes: 1024 }
+  });
+  created.uploads.push(row.id);
+  return row;
+}
+
+async function govtEvent(postId, user, body) {
+  const result = await api(`/govt/posts/${postId}/events`, {
+    method: 'POST', token: mintToken(user),
+    body: { authorityName: 'Municipal Corporation', ...body }
+  });
+  assert.equal(result.status, 201, JSON.stringify(result.body));
+  return result.body;
+}
+
+async function prepareAcknowledgement(postId, user) {
+  const upload = await makePrivateUpload(user.id);
+  await govtEvent(postId, user, { eventType: 'delivery_recorded', channel: 'registered_post', reference: 'ADM-DELIVERY-' + postId, uploadId: upload.id });
+  await govtEvent(postId, user, { eventType: 'acknowledged', note: 'Department received the report.' });
+}
+
+async function prepareAction(postId, user) {
+  await govtEvent(postId, user, { eventType: 'assigned', note: 'Assigned to field team.' });
+  await govtEvent(postId, user, { eventType: 'action_reported', note: 'Field work completed.' });
+}
+
 async function makeUser(key, data) {
   const user = await prisma.user.create({
     data: { phone: nextPhone(), displayName: `Phase1Admin ${key}`, ...data }
@@ -230,6 +260,10 @@ async function createFixtures() {
   await makePost('postNamed', {
     description: 'Phase 1 admin-location named fixture',
     isAnonymous: false
+  });
+  await makePost('postResponder', {
+    description: 'Phase 1 admin-location responder lifecycle fixture',
+    isAnonymous: true
   });
   // A second state: the admin may act on it, an Odisha responder may not.
   await makePost('postKerala', {
@@ -393,6 +427,7 @@ test('ADM-1: ADMIN government management operations still work (unrestricted que
 
   // (b) The admin may act on a post OUTSIDE every govt assignment — the
   //     jurisdiction bypass for management is deliberately preserved.
+  await prepareAcknowledgement(U.postKerala.id, U.admin);
   const crossState = await api(`/govt/posts/${U.postKerala.id}/status`, {
     method: 'POST',
     token: mintToken(U.admin),
@@ -437,6 +472,10 @@ test('ADM-1: ADMIN government management operations still work (unrestricted que
 // ADM-2 — the correction: ADMIN reads APPROXIMATE coordinates
 // ===========================================================================
 test('ADM-2: ADMIN receives approximate coordinates from the status-update response and the government listing', { skip: SKIP }, async () => {
+  await prepareAcknowledgement(U.postAnon.id, U.admin);
+  const acknowledged = await api(`/govt/posts/${U.postAnon.id}/status`, { method: 'POST', token: mintToken(U.admin), body: { govtStatus: 'acknowledged' } });
+  assert.equal(acknowledged.status, 200, JSON.stringify(acknowledged.body));
+  await prepareAction(U.postAnon.id, U.admin);
   const r = await api(`/govt/posts/${U.postAnon.id}/status`, {
     method: 'POST',
     token: mintToken(U.admin),
@@ -567,18 +606,26 @@ test('ADM-3: every surface an ADMIN can reach (feed, detail, listing, status) st
 // ADM-4 — an ordinary in-jurisdiction responder keeps operational behaviour
 // ===========================================================================
 test('ADM-4: an in-jurisdiction government responder still performs the update and is notified-on-behalf-of the owner, with an approximate response', { skip: SKIP }, async () => {
-  const r = await api(`/govt/posts/${U.postAnon.id}/status`, {
+  await prepareAcknowledgement(U.postResponder.id, U.govtOdisha);
+  const acknowledged = await api(`/govt/posts/${U.postResponder.id}/status`, { method: 'POST', token: mintToken(U.govtOdisha), body: { govtStatus: 'acknowledged' } });
+  assert.equal(acknowledged.status, 200, JSON.stringify(acknowledged.body));
+  await prepareAction(U.postResponder.id, U.govtOdisha);
+  const inProgress = await api(`/govt/posts/${U.postResponder.id}/status`, { method: 'POST', token: mintToken(U.govtOdisha), body: { govtStatus: 'in_progress' } });
+  assert.equal(inProgress.status, 200, JSON.stringify(inProgress.body));
+  const resolutionUpload = await makePrivateUpload(U.govtOdisha.id);
+  await govtEvent(U.postResponder.id, U.govtOdisha, { eventType: 'resolution_reported', note: 'The issue has been fixed.', uploadId: resolutionUpload.id });
+  const r = await api(`/govt/posts/${U.postResponder.id}/status`, {
     method: 'POST',
     token: mintToken(U.govtOdisha),
-    body: { govtStatus: 'resolved', govtNote: 'dispatched' }
+    body: { govtStatus: 'pending_verification', govtNote: 'dispatched' }
   });
   assert.equal(r.status, 200, JSON.stringify(r.body));
 
   // Operational behaviour intact…
-  assert.equal(r.body.govtStatus, 'resolved', 'status update applied');
+  assert.equal(r.body.govtStatus, 'pending_verification', 'resolution submitted for independent review');
   assert.equal(r.body.govtNote, 'dispatched');
   assert.ok(r.body.govtStatusUpdatedAt, 'status timestamp returned');
-  assert.equal(r.body.id, U.postAnon.id);
+  assert.equal(r.body.id, U.postResponder.id);
   assert.equal(r.body.isAnonymous, true);
 
   // …but the response is the same approximation everyone else gets
@@ -586,7 +633,7 @@ test('ADM-4: an in-jurisdiction government responder still performs the update a
   assertApproximate('in-jurisdiction responder status response', r.body);
   assert.equal(r.body.userId, null, 'responder does not learn the author id');
 
-  // The owner is notified through the untouched transaction. Earlier tests
+  // The owner is notified after the committed transaction. Earlier tests
   // in this suite also updated this post, so select THIS update's
   // notification by its payload (status + post), not by insertion order.
   const notif = await prisma.notification.findFirst({
@@ -594,13 +641,13 @@ test('ADM-4: an in-jurisdiction government responder still performs the update a
       userId: U.author.id,
       type: 'govt_update',
       AND: [
-        { data: { path: ['postId'], equals: U.postAnon.id } },
-        { data: { path: ['govtStatus'], equals: 'resolved' } }
+        { data: { path: ['postId'], equals: U.postResponder.id } },
+        { data: { path: ['govtStatus'], equals: 'pending_verification' } }
       ]
     }
   });
   assert.ok(notif, 'the real owner is notified of the committed status');
-  assert.match(notif.message, /resolved/, 'notification reflects the committed status');
+  assert.match(notif.message, /pending_verification/, 'notification reflects the committed status');
   const leaks = findExactLocationLeaks(notif.data);
   assert.deepEqual(leaks, [], `notification payload must not carry coordinates: ${leaks.join(', ')}`);
 });
@@ -619,10 +666,10 @@ test('ADM-5: out-of-jurisdiction, unassigned, citizen, moderator and unauthentic
   ];
 
   for (const [label, token, expected] of attempts) {
-    const r = await api(`/govt/posts/${U.postAnon.id}/status`, {
+    const r = await api(`/govt/posts/${U.postResponder.id}/status`, {
       method: 'POST',
       ...(token ? { token } : {}),
-      body: { govtStatus: 'rejected' }
+      body: { govtStatus: 'rejected', govtNote: 'Rejected by authority' }
     });
     assert.equal(r.status, expected, `${label}: refused as before (${JSON.stringify(r.body)})`);
     assertNoExact(`${label} refusal body`, r.body);
@@ -643,10 +690,10 @@ test('ADM-5: out-of-jurisdiction, unassigned, citizen, moderator and unauthentic
 
   // None of the refusals mutated the post (status is still ADM-4's commit).
   const row = await prisma.post.findUnique({
-    where: { id: U.postAnon.id },
+    where: { id: U.postResponder.id },
     select: { govtStatus: true, lat: true, lng: true }
   });
-  assert.equal(row.govtStatus, 'resolved', 'refused calls did not change the status');
+  assert.equal(row.govtStatus, 'pending_verification', 'refused calls did not change the status');
   assert.equal(row.lat, EXACT_LAT, 'refused calls did not change the coordinates');
 });
 

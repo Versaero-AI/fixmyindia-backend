@@ -169,6 +169,42 @@ async function makePublicUpload(ownerId) {
   return row;
 }
 
+
+async function makePrivateUpload(ownerId) {
+  const storageName = `phase1-gsr-private-${crypto.randomBytes(8).toString('hex')}.jpg`;
+  const row = await prisma.upload.create({
+    data: { storageName, visibility: 'private', ownerId, mimeType: 'image/jpeg', sizeBytes: 1024 }
+  });
+  created.uploads.push(row.id);
+  return row;
+}
+
+async function govtEvent(postId, user, body) {
+  const result = await api(`/govt/posts/${postId}/events`, {
+    method: 'POST',
+    token: mintToken(user),
+    body: { authorityName: 'Bhubaneswar Municipal Corporation', ...body }
+  });
+  assert.equal(result.status, 201, JSON.stringify(result.body));
+  return result.body;
+}
+
+async function prepareDeliveryAndAcknowledgement(postId, user) {
+  const upload = await makePrivateUpload(user.id);
+  await govtEvent(postId, user, {
+    eventType: 'delivery_recorded',
+    channel: 'registered_post',
+    reference: 'GSR-DELIVERY-' + postId,
+    uploadId: upload.id
+  });
+  await govtEvent(postId, user, { eventType: 'acknowledged', note: 'Department received the report.' });
+}
+
+async function prepareActionReported(postId, user) {
+  await govtEvent(postId, user, { eventType: 'assigned', note: 'Assigned to field team.' });
+  await govtEvent(postId, user, { eventType: 'action_reported', note: 'Field work completed.' });
+}
+
 // Direct-row fixtures: the per-user POST /posts write budget (10/min) belongs
 // to the tests under test, not to test plumbing. Each test gets its OWN post
 // so no assertion depends on another test's write order.
@@ -347,6 +383,7 @@ after(async () => {
 // GSR-1 — anonymous issue: approximate response, full operational workflow
 // ===========================================================================
 test('GSR-1: an in-jurisdiction responder updates an anonymous issue — the response is approximate-only while the transaction and owner notification stay intact', { skip: SKIP }, async () => {
+  await prepareDeliveryAndAcknowledgement(U.postAnon.id, U.govtOdisha);
   const r = await api(`/govt/posts/${U.postAnon.id}/status`, {
     method: 'POST',
     token: mintToken(U.govtOdisha),
@@ -414,6 +451,10 @@ test('GSR-1: an in-jurisdiction responder updates an anonymous issue — the res
 // GSR-2 — non-anonymous compatibility unchanged
 // ===========================================================================
 test('GSR-2: a NAMED issue keeps the pre-correction response — exact coordinates, pincode and author id all preserved', { skip: SKIP }, async () => {
+  await prepareDeliveryAndAcknowledgement(U.postNamed.id, U.govtOdisha);
+  const acknowledged = await api(`/govt/posts/${U.postNamed.id}/status`, { method: 'POST', token: mintToken(U.govtOdisha), body: { govtStatus: 'acknowledged', govtNote: 'Received' } });
+  assert.equal(acknowledged.status, 200, JSON.stringify(acknowledged.body));
+  await prepareActionReported(U.postNamed.id, U.govtOdisha);
   const r = await api(`/govt/posts/${U.postNamed.id}/status`, {
     method: 'POST',
     token: mintToken(U.govtOdisha),
@@ -437,7 +478,7 @@ test('GSR-2: a NAMED issue keeps the pre-correction response — exact coordinat
   assert.ok(r.body.govtStatusUpdatedAt, 'status timestamp returned');
 
   const notifs = await ownerNotifications(U.postNamed.id);
-  assert.equal(notifs.length, 1, 'the owner is notified for the named issue too');
+  assert.equal(notifs.length, 2, 'the owner is notified for acknowledgement and progress');
   assert.equal(notifs[0].data.govtStatus, 'in_progress');
 
   const raw = await prisma.post.findUnique({
@@ -514,7 +555,7 @@ test('GSR-3: out-of-jurisdiction, unassigned, citizen, moderator and unauthentic
 // ===========================================================================
 // GSR-4 — request semantics unchanged (validation + optional note)
 // ===========================================================================
-test('GSR-4: validation and optional-note semantics are unchanged — an invalid status is a 400 that mutates nothing, an omitted note stores null everywhere', { skip: SKIP }, async () => {
+test('GSR-4: validation and optional-note semantics are unchanged — an invalid status is a 400 that mutates nothing, an omitted note stores null on pending verification', { skip: SKIP }, async () => {
   // (a) An unknown govtStatus is still rejected before any write.
   const bad = await api(`/govt/posts/${U.postNoNote.id}/status`, {
     method: 'POST',
@@ -541,13 +582,29 @@ test('GSR-4: validation and optional-note semantics are unchanged — an invalid
 
   // (b) Omitting the optional govtNote stores NULL — response, row and the
   //     owner's notification all agree (semantics unchanged by the fix).
+  await prepareDeliveryAndAcknowledgement(U.postNoNote.id, U.govtOdisha);
+  const acknowledged = await api(`/govt/posts/${U.postNoNote.id}/status`, {
+    method: 'POST', token: mintToken(U.govtOdisha), body: { govtStatus: 'acknowledged' }
+  });
+  assert.equal(acknowledged.status, 200, JSON.stringify(acknowledged.body));
+  await prepareActionReported(U.postNoNote.id, U.govtOdisha);
+  const inProgress = await api(`/govt/posts/${U.postNoNote.id}/status`, {
+    method: 'POST', token: mintToken(U.govtOdisha), body: { govtStatus: 'in_progress' }
+  });
+  assert.equal(inProgress.status, 200, JSON.stringify(inProgress.body));
+  const resolutionUpload = await makePrivateUpload(U.govtOdisha.id);
+  await govtEvent(U.postNoNote.id, U.govtOdisha, {
+    eventType: 'resolution_reported',
+    note: 'The issue has been fixed.',
+    uploadId: resolutionUpload.id
+  });
   const ok = await api(`/govt/posts/${U.postNoNote.id}/status`, {
     method: 'POST',
     token: mintToken(U.govtOdisha),
-    body: { govtStatus: 'resolved' }
+    body: { govtStatus: 'pending_verification' }
   });
   assert.equal(ok.status, 200, JSON.stringify(ok.body));
-  assert.equal(ok.body.govtStatus, 'resolved');
+  assert.equal(ok.body.govtStatus, 'pending_verification');
   assert.equal(ok.body.govtNote, null, 'an omitted note is returned as null');
   assert.ok(ok.body.govtStatusUpdatedAt, 'timestamp present without a note');
 
@@ -562,14 +619,15 @@ test('GSR-4: validation and optional-note semantics are unchanged — an invalid
     where: { id: U.postNoNote.id },
     select: { govtStatus: true, govtNote: true, lat: true, lng: true, pincode: true }
   });
-  assert.equal(raw.govtStatus, 'resolved', 'the status change committed');
+  assert.equal(raw.govtStatus, 'pending_verification', 'the resolution waits for independent review');
   assert.equal(raw.govtNote, null, 'the row stores null for an omitted note');
   assert.equal(raw.lat, EXACT_LAT, 'database coordinates untouched');
   assert.equal(raw.lng, EXACT_LNG, 'database coordinates untouched');
   assert.equal(raw.pincode, EXACT_PIN, 'database pincode untouched');
 
   const notifs = await ownerNotifications(U.postNoNote.id);
-  assert.equal(notifs.length, 1, 'the owner is notified');
+  assert.equal(notifs.length, 3, 'the owner is notified at acknowledgement, progress and pending verification');
+  assert.equal(notifs[0].data.govtStatus, 'pending_verification');
   assert.equal(notifs[0].data.govtNote, null, 'the notification agrees: note is null');
   assertNoExact('notification payload without a note', notifs[0].data);
 });

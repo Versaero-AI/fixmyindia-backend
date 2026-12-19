@@ -117,7 +117,8 @@ const created = {
   reports: [],
   modActions: [],
   blocks: [],
-  conversations: []
+  conversations: [],
+  uploads: []
 };
 const U = {}; // named fixture users
 
@@ -213,6 +214,46 @@ async function makeUser(key, data) {
   created.users.push(user.id);
   U[key] = user;
   return user;
+}
+
+async function makePrivateGovtEvidence(ownerId) {
+  const row = await prisma.upload.create({
+    data: {
+      storageName: 'security-govt-' + crypto.randomBytes(8).toString('hex') + '.jpg',
+      visibility: 'private',
+      ownerId,
+      mimeType: 'image/jpeg',
+      sizeBytes: 1024
+    }
+  });
+  created.uploads.push(row.id);
+  return row;
+}
+
+async function govtEvent(postId, user, body) {
+  const result = await api('/govt/posts/' + postId + '/events', {
+    method: 'POST',
+    token: mintToken(user),
+    body: { authorityName: 'Security Test Department', ...body }
+  });
+  assert.equal(result.status, 201, JSON.stringify(result.body));
+  return result.body;
+}
+
+async function prepareGovtAcknowledgement(postId, user) {
+  const evidence = await makePrivateGovtEvidence(user.id);
+  await govtEvent(postId, user, {
+    eventType: 'delivery_recorded',
+    channel: 'registered_post',
+    reference: 'SEC-DELIVERY-' + postId,
+    uploadId: evidence.id
+  });
+  await govtEvent(postId, user, { eventType: 'acknowledged', note: 'Received by department.' });
+}
+
+async function prepareGovtAction(postId, user) {
+  await govtEvent(postId, user, { eventType: 'assigned', note: 'Assigned to team.' });
+  await govtEvent(postId, user, { eventType: 'action_reported', note: 'Work performed.' });
 }
 
 async function makePost(data) {
@@ -434,6 +475,9 @@ after(async () => {
     }
     if (created.posts.length) {
       await prisma.post.deleteMany({ where: { id: { in: created.posts } } });
+    }
+    if (created.uploads.length) {
+      await prisma.upload.deleteMany({ where: { id: { in: created.uploads } } });
     }
     if (created.users.length) {
       await prisma.moderationAction.deleteMany({ where: { moderatorId: { in: created.users } } });
@@ -820,6 +864,7 @@ test('item5: govt user cannot change status of an out-of-jurisdiction post', { s
 });
 
 test('item5: govt user can change status of an in-jurisdiction post', { skip: SKIP }, async () => {
+  await prepareGovtAcknowledgement(U.postActive.id, U.govtAssigned);
   const r = await api(`/govt/posts/${U.postActive.id}/status`, {
     method: 'POST',
     token: mintToken(U.govtAssigned),
@@ -836,6 +881,10 @@ test('item5: admin govt listing remains unrestricted (behavior preserved)', { sk
 });
 
 test('item5: admin can change status of any post (behavior preserved)', { skip: SKIP }, async () => {
+  await prepareGovtAcknowledgement(U.postOtherState.id, U.admin);
+  const acknowledged = await api('/govt/posts/' + U.postOtherState.id + '/status', { method: 'POST', token: mintToken(U.admin), body: { govtStatus: 'acknowledged' } });
+  assert.equal(acknowledged.status, 200, JSON.stringify(acknowledged.body));
+  await prepareGovtAction(U.postOtherState.id, U.admin);
   const r = await api(`/govt/posts/${U.postOtherState.id}/status`, {
     method: 'POST',
     token: mintToken(U.admin),

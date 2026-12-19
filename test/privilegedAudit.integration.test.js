@@ -37,6 +37,7 @@ let citizen;
 let targetUser;
 let ticket;
 let post;
+let govtEvidenceUpload;
 
 function token(user) {
   return jwt.sign({ id: user.id }, JWT_SECRET, { expiresIn: '1h' });
@@ -115,6 +116,7 @@ after(async () => {
       await prisma.notification.deleteMany({ where: { userId: { in: [admin.id, support.id, govt.id, citizen.id, targetUser.id] } } });
       await prisma.supportTicket.deleteMany({ where: { id: ticket.id } });
       await prisma.post.deleteMany({ where: { id: post.id } });
+      if (govtEvidenceUpload) await prisma.upload.deleteMany({ where: { id: govtEvidenceUpload.id } });
       await prisma.user.deleteMany({ where: { id: { in: [admin.id, support.id, govt.id, citizen.id, targetUser.id] } } });
     } finally {
       if (apiProc) {
@@ -155,6 +157,32 @@ test('admin, support and government mutations create structured before/after aud
     method: 'POST', as: support, body: { status: 'escalated' }
   });
   assert.equal(ticketStatus.status, 200);
+
+  govtEvidenceUpload = await prisma.upload.create({
+    data: {
+      storageName: 'audit-govt-evidence-' + String(Date.now()),
+      visibility: 'private',
+      ownerId: govt.id,
+      mimeType: 'image/jpeg',
+      sizeBytes: 1024
+    }
+  });
+  const delivery = await api('/govt/posts/' + post.id + '/events', {
+    method: 'POST', as: govt,
+    body: {
+      eventType: 'delivery_recorded',
+      authorityName: 'Nayagarh Municipality',
+      channel: 'registered_post',
+      reference: 'AUDIT-DELIVERY',
+      uploadId: govtEvidenceUpload.id
+    }
+  });
+  assert.equal(delivery.status, 201, JSON.stringify(delivery.body));
+  const acknowledgement = await api('/govt/posts/' + post.id + '/events', {
+    method: 'POST', as: govt,
+    body: { eventType: 'acknowledged', authorityName: 'Nayagarh Municipality', note: 'Received' }
+  });
+  assert.equal(acknowledgement.status, 201, JSON.stringify(acknowledgement.body));
 
   const govtStatus = await api(`/govt/posts/${post.id}/status`, {
     method: 'POST', as: govt, body: { govtStatus: 'acknowledged', govtNote: 'Received and assigned.' }

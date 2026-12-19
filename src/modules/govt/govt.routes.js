@@ -217,7 +217,7 @@ router.post('/posts/:id/status', authRequired, govtWriteLimiter, govtOnly, async
         recipients,
         title: 'Government updated your issue',
         body: 'Government status changed to "' + govtStatus + '"' + (nextNote ? ': ' + nextNote : ''),
-        data: { postId, govtStatus },
+        data: { postId, govtStatus, govtNote: nextNote },
         skipIfMuted: false
       });
     } catch (notifyErr) {

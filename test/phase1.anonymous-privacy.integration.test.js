@@ -144,6 +144,36 @@ async function makePublicUpload(ownerId) {
   return row;
 }
 
+
+async function makePrivateUpload(ownerId) {
+  const storageName = `phase1-anon-private-${crypto.randomBytes(8).toString('hex')}.jpg`;
+  const row = await prisma.upload.create({
+    data: { storageName, visibility: 'private', ownerId, mimeType: 'image/jpeg', sizeBytes: 1024 }
+  });
+  created.uploads.push(row.id);
+  return row;
+}
+
+async function govtEvent(postId, user, body) {
+  const result = await api(`/govt/posts/${postId}/events`, {
+    method: 'POST', token: mintToken(user),
+    body: { authorityName: 'Bhubaneswar Municipal Corporation', ...body }
+  });
+  assert.equal(result.status, 201, JSON.stringify(result.body));
+  return result.body;
+}
+
+async function prepareGovtAcknowledgement(postId, user) {
+  const evidence = await makePrivateUpload(user.id);
+  await govtEvent(postId, user, { eventType: 'delivery_recorded', channel: 'registered_post', reference: 'ANON-DELIVERY-' + postId, uploadId: evidence.id });
+  await govtEvent(postId, user, { eventType: 'acknowledged', note: 'Department received the report.' });
+}
+
+async function prepareGovtAction(postId, user) {
+  await govtEvent(postId, user, { eventType: 'assigned', note: 'Assigned to field team.' });
+  await govtEvent(postId, user, { eventType: 'action_reported', note: 'Work performed.' });
+}
+
 async function makeUser(key, data) {
   const user = await prisma.user.create({
     data: { phone: nextPhone(), displayName: `Phase1 ${key}`, ...data }
@@ -569,6 +599,7 @@ test('authz: masked govt listing still filters by status and govtStatus', { skip
 // the author of an anonymous post. All cases exercise the real HTTP route.
 // ===========================================================================
 test('S-6: govt status update on an anonymous post does not return userId', { skip: SKIP }, async () => {
+  await prepareGovtAcknowledgement(U.postAnon.id, U.govtOdisha);
   const token = mintToken(U.govtOdisha);
   const note = 'Phase 1 follow-up: acknowledged by panel';
 
@@ -599,6 +630,7 @@ test('S-6: govt status update on an anonymous post does not return userId', { sk
 });
 
 test('S-6: govt status update on an anonymous post does not return nested author identity', { skip: SKIP }, async () => {
+  await prepareGovtAction(U.postAnon.id, U.govtOdisha);
   const token = mintToken(U.govtOdisha);
 
   const r = await api(`/govt/posts/${U.postAnon.id}/status`, {
@@ -679,11 +711,19 @@ test('S-6: notification is still created for the ACTUAL post owner', { skip: SKI
 test('S-6: govt status update on a NON-anonymous post preserves author information', { skip: SKIP }, async () => {
   const token = mintToken(U.govtOdisha);
   const note = 'Phase 1 follow-up: named post note';
+  await prepareGovtAcknowledgement(U.postNamed.id, U.govtOdisha);
+  const ack = await api(`/govt/posts/${U.postNamed.id}/status`, { method: 'POST', token, body: { govtStatus: 'acknowledged' } });
+  assert.equal(ack.status, 200, JSON.stringify(ack.body));
+  await prepareGovtAction(U.postNamed.id, U.govtOdisha);
+  const inProgress = await api(`/govt/posts/${U.postNamed.id}/status`, { method: 'POST', token, body: { govtStatus: 'in_progress' } });
+  assert.equal(inProgress.status, 200, JSON.stringify(inProgress.body));
+  const resolutionUpload = await makePrivateUpload(U.govtOdisha.id);
+  await govtEvent(U.postNamed.id, U.govtOdisha, { eventType: 'resolution_reported', note, uploadId: resolutionUpload.id });
 
   const r = await api(`/govt/posts/${U.postNamed.id}/status`, {
     method: 'POST',
     token,
-    body: { govtStatus: 'resolved', govtNote: note }
+    body: { govtStatus: 'pending_verification', govtNote: note }
   });
   assert.equal(r.status, 200, JSON.stringify(r.body));
 
@@ -693,7 +733,7 @@ test('S-6: govt status update on a NON-anonymous post preserves author informati
 
   // Status + note still returned.
   assert.equal(r.body.id, U.postNamed.id);
-  assert.equal(r.body.govtStatus, 'resolved', 'govtStatus still returned');
+  assert.equal(r.body.govtStatus, 'pending_verification', 'govtStatus still returned');
   assert.equal(r.body.govtNote, note, 'govtNote still returned');
   assert.ok(r.body.govtStatusUpdatedAt, 'status timestamp still returned');
 });
