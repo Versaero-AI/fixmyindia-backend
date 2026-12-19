@@ -9,6 +9,7 @@ const { boundedText, LIMITS } = require('../../lib/validators');
 const { isUniqueViolation, isRecordMissing } = require('../../lib/prismaErrors');
 const { publicPostView } = require('../../lib/locationPrivacy');
 const log = require('../../lib/logger');
+const { createPrivilegedAudit } = require('../../lib/privilegedAudit');
 
 // PRIV-03: the reported target must actually exist. targetId is a bare
 // String in the schema (no FK), so the check is per targetType here. A
@@ -209,15 +210,19 @@ router.post('/reports/:id/resolve', authRequired, requireRole('MODERATOR'), asyn
         });
       }
 
-      // create moderation action record (audit trail)
-      await tx.moderationAction.create({
-        data: {
-          moderatorId,
-          targetType: report.targetType,
-          targetId: report.targetId,
-          action,
-          reason: note || ''
-        }
+      // Every moderation decision shares the same structured audit format
+      // as admin, support and government privileged mutations.
+      await createPrivilegedAudit(tx, req, {
+        sourceModule: 'moderation',
+        targetType: report.targetType,
+        targetId: report.targetId,
+        action,
+        reason: note || `Moderation action: ${action}`,
+        before: { reportStatus: 'pending' },
+        after: {
+          reportStatus: 'action_taken',
+          targetStatus: targetUpdated && targetUpdated.status ? targetUpdated.status : null,
+        },
       });
 
       const updatedReport = await tx.report.findUnique({

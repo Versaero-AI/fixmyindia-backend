@@ -323,9 +323,10 @@ test('RES-01: an admin status change publishes the revocation control event', ()
   assert.ok(publishIdx > -1, 'the publish must happen after the status row is updated');
   // Ordering: the row is written first, the control event second, the response
   // third — and a pub/sub failure is caught, so it can never fail the action.
-  const updateIdx = admin.lastIndexOf('prisma.user.update', publishIdx);
-  assert.ok(updateIdx > -1 && publishIdx > updateIdx && publishIdx - updateIdx < 1000,
-    'the status update and the revocation publish must be one guarded step');
+  const updateIdx = admin.lastIndexOf('tx.user.update', publishIdx);
+  const transactionIdx = admin.lastIndexOf('await prisma.$transaction', updateIdx);
+  assert.ok(transactionIdx > -1 && updateIdx > transactionIdx && publishIdx > updateIdx,
+    'the status update must run in a transaction before the revocation publish');
   const respondIdx = admin.indexOf('res.json(user)', publishIdx);
   assert.ok(respondIdx > publishIdx, 'the control event must be published before responding');
   const afterPublish = admin.slice(publishIdx, respondIdx);

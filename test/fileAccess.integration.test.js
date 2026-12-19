@@ -98,12 +98,12 @@ const PNG_BYTES = Buffer.from(
 // Helpers
 // ---------------------------------------------------------------------------
 let phoneCounter = 0;
+const phoneRunSalt = Date.now() % 900000000;
 function nextPhone() {
-  // Distinct 7… prefix: security.integration uses 9…, ws.integration 8… —
-  // different prefixes make unique-constraint collisions impossible even
-  // though this file now runs SERIALLY with them (--test-concurrency=1).
+  // Keep the dedicated 7… test prefix, but make each run unique as well as
+  // each fixture. The test database is intentionally persistent between runs.
   phoneCounter += 1;
-  return '7' + String(1000000000 + phoneCounter).slice(-9);
+  return '7' + String(100000000 + phoneRunSalt + phoneCounter).slice(-9);
 }
 
 function mintToken(user) {

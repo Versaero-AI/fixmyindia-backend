@@ -1,0 +1,208 @@
+'use strict';
+
+// End-to-end coverage for structured privileged audit writes and admin reads.
+const { test, before, after } = require('node:test');
+const assert = require('node:assert/strict');
+const { spawn, spawnSync } = require('node:child_process');
+const path = require('node:path');
+const jwt = require('jsonwebtoken');
+require('dotenv').config();
+
+const { assertSafeTestDatabase, prepareIntegrationDatabase } = require('./helpers/testDbGuard');
+const ROOT = path.join(__dirname, '..');
+const TEST_DATABASE_URL = process.env.TEST_DATABASE_URL;
+const JWT_SECRET = process.env.JWT_SECRET;
+const PORT = Number(process.env.TEST_PRIVILEGED_AUDIT_PORT || 4312);
+const BASE = `http://127.0.0.1:${PORT}`;
+
+const safeDb = assertSafeTestDatabase({ testUrl: TEST_DATABASE_URL });
+const probe = spawnSync(process.execPath, ['-e',
+  "require('dotenv').config(); const p=require('./src/config/prisma'); p.$queryRawUnsafe('SELECT 1').then(()=>process.exit(0)).catch(()=>process.exit(1));"
+], {
+  cwd: ROOT,
+  timeout: 20000,
+  env: { ...process.env, DATABASE_URL: TEST_DATABASE_URL }
+});
+const plan = prepareIntegrationDatabase({ testUrl: TEST_DATABASE_URL, reachable: probe.status === 0 });
+const SKIP = plan.run ? false : plan.skipReason;
+if (plan.run) process.env.DATABASE_URL = TEST_DATABASE_URL;
+const prisma = plan.run ? require('../src/config/prisma') : null;
+
+let apiProc = null;
+let apiOutput = '';
+let admin;
+let support;
+let govt;
+let citizen;
+let targetUser;
+let ticket;
+let post;
+
+function token(user) {
+  return jwt.sign({ id: user.id }, JWT_SECRET, { expiresIn: '1h' });
+}
+
+async function api(pathname, { method = 'GET', as, body } = {}) {
+  const headers = {};
+  if (as) headers.Authorization = `Bearer ${token(as)}`;
+  let payload;
+  if (body !== undefined) {
+    headers['Content-Type'] = 'application/json';
+    payload = JSON.stringify(body);
+  }
+  const response = await fetch(BASE + pathname, { method, headers, body: payload });
+  let data = null;
+  try { data = await response.json(); } catch {}
+  return { status: response.status, body: data };
+}
+
+async function waitForApi() {
+  const deadline = Date.now() + 30000;
+  while (Date.now() < deadline) {
+    try {
+      const response = await fetch(`${BASE}/healthz`);
+      if (response.ok) return;
+    } catch {}
+    await new Promise((resolve) => setTimeout(resolve, 200));
+  }
+  throw new Error(`Privileged audit API did not become healthy:\n${apiOutput.slice(-4000)}`);
+}
+
+before(async () => {
+  if (SKIP) return;
+  const dbRows = await prisma.$queryRawUnsafe('SELECT current_database() AS db');
+  assert.equal(String(dbRows[0].db), safeDb.database);
+
+  const suffix = String(Date.now() % 100000000).padStart(8, '0');
+  admin = await prisma.user.create({ data: { phone: '9' + suffix + '1', displayName: 'Audit Admin', role: 'admin' } });
+  support = await prisma.user.create({ data: { phone: '9' + suffix + '2', displayName: 'Audit Support', role: 'support' } });
+  govt = await prisma.user.create({ data: { phone: '9' + suffix + '3', displayName: 'Audit Govt', role: 'govt' } });
+  citizen = await prisma.user.create({ data: { phone: '9' + suffix + '4', displayName: 'Audit Citizen' } });
+  targetUser = await prisma.user.create({ data: { phone: '9' + suffix + '5', displayName: 'Audit Target' } });
+
+  ticket = await prisma.supportTicket.create({
+    data: { userId: citizen.id, subject: 'Audit integration support ticket', category: 'account' }
+  });
+  post = await prisma.post.create({
+    data: {
+      userId: citizen.id,
+      imageUrl: 'https://example.com/audit-fixture.jpg',
+      description: 'Audit integration issue fixture',
+      category: 'Infrastructure',
+      lat: 20.128,
+      lng: 85.832,
+      state: 'Odisha',
+      district: 'Nayagarh',
+      status: 'active',
+    }
+  });
+
+  apiProc = spawn(process.execPath, ['src/server.js'], {
+    cwd: ROOT,
+    env: { ...process.env, DATABASE_URL: TEST_DATABASE_URL, PORT: String(PORT), OTP_STORE: 'memory' },
+    stdio: ['ignore', 'pipe', 'pipe']
+  });
+  apiProc.stdout.on('data', (chunk) => { apiOutput += chunk.toString(); });
+  apiProc.stderr.on('data', (chunk) => { apiOutput += chunk.toString(); });
+  await waitForApi();
+});
+
+after(async () => {
+  if (!SKIP) {
+    try {
+      const actorIds = [admin.id, support.id, govt.id];
+      await prisma.moderationAction.deleteMany({ where: { moderatorId: { in: actorIds } } });
+      await prisma.notification.deleteMany({ where: { userId: { in: [admin.id, support.id, govt.id, citizen.id, targetUser.id] } } });
+      await prisma.supportTicket.deleteMany({ where: { id: ticket.id } });
+      await prisma.post.deleteMany({ where: { id: post.id } });
+      await prisma.user.deleteMany({ where: { id: { in: [admin.id, support.id, govt.id, citizen.id, targetUser.id] } } });
+    } finally {
+      if (apiProc) {
+        apiProc.kill('SIGTERM');
+        const deadline = Date.now() + 12000;
+        while (apiProc.exitCode === null && Date.now() < deadline) {
+          await new Promise((resolve) => setTimeout(resolve, 100));
+        }
+        if (apiProc.exitCode === null) apiProc.kill('SIGKILL');
+      }
+      await prisma.$disconnect();
+    }
+  }
+});
+
+test('admin, support and government mutations create structured before/after audit records', { skip: SKIP }, async () => {
+  const role = await api(`/admin/users/${targetUser.id}/role`, {
+    method: 'POST', as: admin, body: { role: 'support' }
+  });
+  assert.equal(role.status, 200);
+
+  const status = await api(`/admin/users/${targetUser.id}/status`, {
+    method: 'POST', as: admin, body: { status: 'suspended' }
+  });
+  assert.equal(status.status, 200);
+
+  const jurisdiction = await api(`/admin/users/${govt.id}/jurisdiction`, {
+    method: 'POST', as: admin, body: { govtState: 'Odisha', govtDistrict: 'Nayagarh' }
+  });
+  assert.equal(jurisdiction.status, 200);
+
+  const assigned = await api(`/support/tickets/${ticket.id}/assign`, {
+    method: 'POST', as: support, body: { assignedToId: support.id }
+  });
+  assert.equal(assigned.status, 200);
+
+  const ticketStatus = await api(`/support/tickets/${ticket.id}/status`, {
+    method: 'POST', as: support, body: { status: 'escalated' }
+  });
+  assert.equal(ticketStatus.status, 200);
+
+  const govtStatus = await api(`/govt/posts/${post.id}/status`, {
+    method: 'POST', as: govt, body: { govtStatus: 'acknowledged', govtNote: 'Received and assigned.' }
+  });
+  assert.equal(govtStatus.status, 200);
+
+  const rows = await prisma.moderationAction.findMany({
+    where: { targetId: { in: [targetUser.id, govt.id, ticket.id, post.id] } },
+    orderBy: { createdAt: 'asc' },
+  });
+  assert.equal(rows.length, 6);
+  const byAction = Object.fromEntries(rows.map((row) => [row.action, row]));
+  assert.deepEqual(byAction.admin_role_change.before, { role: 'user' });
+  assert.deepEqual(byAction.admin_role_change.after, { role: 'support' });
+  assert.deepEqual(byAction.admin_status_change.before, { status: 'active' });
+  assert.deepEqual(byAction.admin_status_change.after, { status: 'suspended' });
+  assert.deepEqual(byAction.admin_jurisdiction_change.after, { govtState: 'Odisha', govtDistrict: 'Nayagarh' });
+  assert.deepEqual(byAction.support_ticket_assignment.after, { assignedToId: support.id, status: 'in_progress' });
+  assert.deepEqual(byAction.support_ticket_status_change.after, { status: 'escalated' });
+  assert.deepEqual(byAction.govt_status_change.after, { govtStatus: 'acknowledged', notePresent: true });
+
+  for (const row of rows) {
+    assert.ok(row.requestId);
+    assert.ok(row.actorRole);
+    assert.ok(row.sourceModule);
+    assert.equal(row.moderatorId, row.sourceModule === 'admin' ? admin.id : row.sourceModule === 'support' ? support.id : govt.id);
+  }
+});
+
+test('admin audit log is paginated, filterable and inaccessible to ordinary users', { skip: SKIP }, async () => {
+  const denied = await api('/admin/audit-log', { as: citizen });
+  assert.equal(denied.status, 403);
+
+  const all = await api('/admin/audit-log?limit=50&offset=0', { as: admin });
+  assert.equal(all.status, 200);
+  assert.equal(all.body.pagination.total, 6);
+  assert.equal(all.body.items.length, 6);
+
+  const supportOnly = await api(`/admin/audit-log?sourceModule=support&actorId=${support.id}`, { as: admin });
+  assert.equal(supportOnly.status, 200);
+  assert.equal(supportOnly.body.pagination.total, 2);
+  assert.ok(supportOnly.body.items.every((row) => row.sourceModule === 'support'));
+
+  const postOnly = await api(`/admin/audit-log?targetType=post&targetId=${post.id}`, { as: admin });
+  assert.equal(postOnly.status, 200);
+  assert.equal(postOnly.body.pagination.total, 1);
+  assert.equal(postOnly.body.items[0].action, 'govt_status_change');
+
+  const invalid = await api('/admin/audit-log?sourceModule=' + 'x'.repeat(129), { as: admin });
+  assert.equal(invalid.status, 400);
+});

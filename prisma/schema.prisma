@@ -216,16 +216,24 @@ model Report {
 }
 
 model ModerationAction {
-  id          String   @id @default(uuid())
-  moderatorId String
-  moderator   User     @relation("ModeratorActions", fields: [moderatorId], references: [id])
-  targetType  String // 'post', 'comment', 'user', 'kyc'
-  targetId    String
-  action      String // 'remove_post', 'ban_user', etc.
-  reason      String
-  createdAt   DateTime @default(now())
+  id           String   @id @default(uuid())
+  moderatorId  String
+  moderator    User     @relation("ModeratorActions", fields: [moderatorId], references: [id])
+  targetType   String // 'post', 'comment', 'user', 'kyc'
+  targetId     String
+  action       String // 'remove_post', 'ban_user', etc.
+  reason       String
+  actorRole    String?
+  sourceModule String?
+  requestId    String?
+  before       Json?
+  after        Json?
+  createdAt    DateTime @default(now())
 
   @@index([targetType, targetId])
+  @@index([sourceModule, createdAt])
+  @@index([moderatorId, createdAt])
+  @@index([requestId])
 }
 
 model Follow {

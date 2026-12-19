@@ -1875,7 +1875,10 @@ All posts require:
 - Admins can view all users via `/admin/users`.  
 - Add/remove roles via `/admin/users/{id}/role`.  
 - Modify user status (`active`, `disabled`, `banned`) via `/admin/users/{id}/status`.  
-- Role changes are logged and require admin privileges.  
+- Role changes are logged and require admin privileges.
+- Privileged role, account-status and government-jurisdiction changes, organisation verification, KYC appeal decisions, support-ticket assignment/status changes, government status changes and moderation decisions create structured audit records in the same transaction as the mutation.
+- Each audit record captures the actor, actor role, source module, request correlation ID, target, action, reason and safe before/after snapshots. Raw identity-document hashes and government note contents are not copied into audit snapshots.
+- Admin-only audit search: `GET /admin/audit-log?sourceModule=admin&targetType=user&targetId=<uuid>&actorId=<uuid>&limit=50&offset=0`. Filters are optional; the response includes paginated `items` and `pagination.total`.
 
 ---
 

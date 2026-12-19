@@ -11,6 +11,7 @@ const { govtWriteLimiter } = require('../../middleware/rateLimit');
 const { isRecordMissing } = require('../../lib/prismaErrors');
 const { canCreateGovernmentCaseEvent, canIndependentlyVerifyResolution } = require('../../lib/governmentCaseLifecycle');
 const log = require('../../lib/logger');
+const { createPrivilegedAudit } = require('../../lib/privilegedAudit');
 
 // Middleware: only govt (or admin) users, and loads the requester's
 // authoritative jurisdiction assignment from the DB (never from the client).
@@ -143,7 +144,7 @@ router.post('/posts/:id/status', authRequired, govtWriteLimiter, govtOnly, async
     // The target post must lie inside the requester's jurisdiction.
     const target = await prisma.post.findUnique({
       where: { id: postId },
-      select: { id: true, userId: true, state: true, district: true }
+      select: { id: true, userId: true, state: true, district: true, govtStatus: true, govtNote: true }
     });
     if (!target) {
       return res.status(404).json({ error: 'Post not found' });
@@ -163,13 +164,15 @@ router.post('/posts/:id/status', authRequired, govtWriteLimiter, govtOnly, async
     // Status change + owner notification commit together (DB-01): a failure
     // in the notification can no longer leave a half-recorded status update
     // (nor turn a committed one into a 500).
-    const [post] = await prisma.$transaction([
+    const nextNote = govtNote || null;
+    const updatedAt = new Date();
+    const ops = [
       prisma.post.update({
         where: { id: postId },
         data: {
           govtStatus,
-          govtNote: govtNote || null,
-          govtStatusUpdatedAt: new Date()
+          govtNote: nextNote,
+          govtStatusUpdatedAt: updatedAt
         }
       }),
       // Notify post owner
@@ -178,14 +181,24 @@ router.post('/posts/:id/status', authRequired, govtWriteLimiter, govtOnly, async
           userId: target.userId,
           type: 'govt_update',
           message: `Government updated status of your issue to "${govtStatus}"`,
-          data: {
-            postId,
-            govtStatus,
-            govtNote: govtNote || null
-          }
+          data: { postId, govtStatus, govtNote: nextNote }
         }
       })
-    ]);
+    ];
+    const previousStatus = target.govtStatus || 'none';
+    const noteChanged = Boolean(target.govtNote) !== Boolean(nextNote);
+    if (previousStatus !== govtStatus || noteChanged) {
+      ops.push(createPrivilegedAudit(prisma, req, {
+        sourceModule: 'govt',
+        targetType: 'post',
+        targetId: postId,
+        action: 'govt_status_change',
+        reason: `Government status changed from ${previousStatus} to ${govtStatus}`,
+        before: { govtStatus: previousStatus, notePresent: Boolean(target.govtNote) },
+        after: { govtStatus, notePresent: Boolean(nextNote) },
+      }));
+    }
+    const [post] = await prisma.$transaction(ops);
 
     // S-6 (Phase 1 follow-up): the status update re-reads the row through
     // prisma.post.update, which returns the FULL raw Post — including the

@@ -7,6 +7,7 @@ const { parsePagination } = require('../../lib/pagination');
 const { isRecordMissing, isNotFound } = require('../../lib/prismaErrors');
 const { boundedText, LIMITS } = require('../../lib/validators');
 const log = require('../../lib/logger');
+const { createPrivilegedAudit } = require('../../lib/privilegedAudit');
 
 // Helpers
 const staffRoles = ['support', 'moderator', 'admin'];
@@ -301,7 +302,7 @@ router.post('/tickets/:id/assign', authRequired, staffOnly, async (req, res) => 
         // ticket id is a clean 404 instead of a P2025 from the update.
         const existing = await prisma.supportTicket.findUnique({
             where: { id: ticketId },
-            select: { userId: true }
+            select: { userId: true, assignedToId: true, status: true }
         });
         if (!existing) {
             return res.status(404).json({ error: 'Ticket not found' });
@@ -309,7 +310,7 @@ router.post('/tickets/:id/assign', authRequired, staffOnly, async (req, res) => 
 
         // Assignment + its notification commit together (DB-01): a failure
         // in either step leaves no half-assigned ticket.
-        const [ticket] = await prisma.$transaction([
+        const ops = [
             prisma.supportTicket.update({
                 where: { id: ticketId },
                 data: {
@@ -323,12 +324,22 @@ router.post('/tickets/:id/assign', authRequired, staffOnly, async (req, res) => 
                     userId: existing.userId,
                     type: 'support',
                     message: 'Your support ticket is being handled',
-                    data: {
-                        ticketId
-                    }
+                    data: { ticketId }
                 }
             })
-        ]);
+        ];
+        if (existing.assignedToId !== newAssigneeId || existing.status !== 'in_progress') {
+            ops.push(createPrivilegedAudit(prisma, req, {
+                sourceModule: 'support',
+                targetType: 'support_ticket',
+                targetId: ticketId,
+                action: 'support_ticket_assignment',
+                reason: 'Staff assigned the support ticket',
+                before: { assignedToId: existing.assignedToId, status: existing.status },
+                after: { assignedToId: newAssigneeId, status: 'in_progress' },
+            }));
+        }
+        const [ticket] = await prisma.$transaction(ops);
 
         res.json(ticket);
     } catch (err) {
@@ -357,7 +368,7 @@ router.post('/tickets/:id/status', authRequired, staffOnly, async (req, res) => 
         // ticket id into a clean 404 (API-05).
         const existing = await prisma.supportTicket.findUnique({
             where: { id: ticketId },
-            select: { userId: true }
+            select: { userId: true, status: true }
         });
         if (!existing) {
             return res.status(404).json({ error: 'Ticket not found' });
@@ -383,6 +394,17 @@ router.post('/tickets/:id/status', authRequired, staffOnly, async (req, res) => 
             }));
         }
 
+        if (existing.status !== status) {
+            ops.push(createPrivilegedAudit(prisma, req, {
+                sourceModule: 'support',
+                targetType: 'support_ticket',
+                targetId: ticketId,
+                action: 'support_ticket_status_change',
+                reason: `Staff changed ticket status from ${existing.status} to ${status}`,
+                before: { status: existing.status },
+                after: { status },
+            }));
+        }
         const [ticket] = await prisma.$transaction(ops);
 
         res.json(ticket);

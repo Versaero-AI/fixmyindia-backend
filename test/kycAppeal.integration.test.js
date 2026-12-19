@@ -110,6 +110,7 @@ before(async () => {
 after(async () => {
   if (!SKIP) {
     try {
+      await prisma.moderationAction.deleteMany({ where: { moderatorId: admin.id } });
       await prisma.notification.deleteMany({ where: { userId: { in: [applicant.id, admin.id] } } });
       await prisma.userKyc.deleteMany({ where: { userId: applicant.id } });
       await prisma.user.deleteMany({ where: { id: { in: [applicant.id, admin.id] } } });
@@ -223,4 +224,12 @@ test('KYC appeal decisions are single-shot, auditable and can restore verified a
   });
   assert.equal(history.length, 2);
   assert.deepEqual(history.map((item) => item.status), ['rejected', 'approved']);
+
+  const auditRows = await prisma.moderationAction.findMany({
+    where: { targetType: 'kyc', targetId: kyc.id },
+    orderBy: { createdAt: 'asc' },
+  });
+  assert.equal(auditRows.length, 2);
+  assert.deepEqual(auditRows.map((item) => item.action), ['kyc_appeal_reject', 'kyc_appeal_approve']);
+  assert.ok(auditRows.every((item) => item.sourceModule === 'admin' && item.actorRole.split(',').includes('ADMIN')));
 });

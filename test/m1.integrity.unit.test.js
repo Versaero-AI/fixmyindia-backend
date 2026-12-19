@@ -28,7 +28,8 @@ const { routeHandler, mockReq, mockRes, stubModule, noopProxy } = require('./hel
 // Mutable fake Prisma: each test assigns the model methods it needs.
 async function defaultTransaction(ops) {
   fakePrisma.__txCalls.push(ops);
-  // Default: resolve with an array mirroring the ops (batch semantics).
+  // Support both Prisma's batch and interactive transaction forms.
+  if (typeof ops === 'function') return ops(fakePrisma);
   return ops.map((op) => (op && op.__result !== undefined ? op.__result : op));
 }
 
@@ -221,11 +222,14 @@ describe('DB-01: multi-step writes are atomic; side effects never fail the respo
     fakePrisma.reset();
     const ticket = { id: 't-1', userId: 'u-1', assignedToId: 'staff-1', status: 'in_progress' };
     fakePrisma.supportTicket = {
-      findUnique: async () => ({ userId: 'u-1' }),
+      findUnique: async () => ({ userId: 'u-1', assignedToId: null, status: 'open' }),
       update: (args) => ({ __op: 'ticket.update', args, __result: ticket })
     };
     fakePrisma.notification = {
       create: (args) => ({ __op: 'notification.create', args, __result: { id: 'n-1' } })
+    };
+    fakePrisma.moderationAction = {
+      create: (args) => ({ __op: 'audit.create', args, __result: { id: 'a-1' } })
     };
 
     const handler = routeHandler(supportRoutes, 'post', '/tickets/:id/assign');
@@ -237,9 +241,10 @@ describe('DB-01: multi-step writes are atomic; side effects never fail the respo
 
     assert.equal(fakePrisma.__txCalls.length, 1);
     const ops = fakePrisma.__txCalls[0];
-    assert.equal(ops.length, 2, 'assign + notify commit together');
+    assert.equal(ops.length, 3, 'assign + notify + audit commit together');
     assert.equal(ops[0].__op, 'ticket.update');
     assert.equal(ops[1].__op, 'notification.create');
+    assert.equal(ops[2].__op, 'audit.create');
     assert.equal(res.statusCode, 200);
     assert.equal(res.body.id, 't-1');
   });
@@ -263,7 +268,7 @@ describe('DB-01: multi-step writes are atomic; side effects never fail the respo
   test('support assign: concurrent delete (P2025 from update) → 404, never 500', async () => {
     fakePrisma.reset();
     fakePrisma.supportTicket = {
-      findUnique: async () => ({ userId: 'u-1' }),
+      findUnique: async () => ({ userId: 'u-1', assignedToId: null, status: 'open' }),
       update: () => {
         throw prismaErr('P2025');
       }
@@ -285,11 +290,14 @@ describe('DB-01: multi-step writes are atomic; side effects never fail the respo
     fakePrisma.reset();
     const ticket = { id: 't-1', userId: 'u-1', status: 'resolved' };
     fakePrisma.supportTicket = {
-      findUnique: async () => ({ userId: 'u-1' }),
+      findUnique: async () => ({ userId: 'u-1', status: 'open' }),
       update: (args) => ({ __op: 'ticket.update', args, __result: ticket })
     };
     fakePrisma.notification = {
       create: (args) => ({ __op: 'notification.create', args, __result: { id: 'n-1' } })
+    };
+    fakePrisma.moderationAction = {
+      create: (args) => ({ __op: 'audit.create', args, __result: { id: 'a-2' } })
     };
 
     const handler = routeHandler(supportRoutes, 'post', '/tickets/:id/status');
@@ -300,7 +308,7 @@ describe('DB-01: multi-step writes are atomic; side effects never fail the respo
     );
 
     assert.equal(fakePrisma.__txCalls.length, 1);
-    assert.equal(fakePrisma.__txCalls[0].length, 2, 'status change + notification commit together');
+    assert.equal(fakePrisma.__txCalls[0].length, 3, 'status change + notification + audit commit together');
     assert.equal(res.statusCode, 200);
     assert.equal(res.body.status, 'resolved');
   });
@@ -309,7 +317,7 @@ describe('DB-01: multi-step writes are atomic; side effects never fail the respo
     fakePrisma.reset();
     const ticket = { id: 't-1', userId: 'u-1', status: 'open' };
     fakePrisma.supportTicket = {
-      findUnique: async () => ({ userId: 'u-1' }),
+      findUnique: async () => ({ userId: 'u-1', status: 'open' }),
       update: (args) => ({ __op: 'ticket.update', args, __result: ticket })
     };
     fakePrisma.notification = {
@@ -579,6 +587,7 @@ describe('documented status codes under simulated failure', () => {
   test('API-05: admin role change on an unknown user → 404', async () => {
     fakePrisma.reset();
     fakePrisma.user = {
+      findUnique: async () => null,
       update: async () => {
         throw prismaErr('P2025');
       }
@@ -598,6 +607,7 @@ describe('documented status codes under simulated failure', () => {
   test('API-05: admin status change on an unknown user → 404', async () => {
     fakePrisma.reset();
     fakePrisma.user = {
+      findUnique: async () => null,
       update: async () => {
         throw prismaErr('P2025');
       }
