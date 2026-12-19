@@ -47,18 +47,21 @@ model User {
   messages      Message[]
 
   // Uploaded files (nullable owner: legacy/backfilled rows)
-  uploads                       Upload[]
-  createdInitiativeMilestones   InitiativeMilestone[]           @relation("InitiativeMilestoneCreator")
-  uploadedInitiativeEvidence    InitiativeMilestoneEvidence[]   @relation("InitiativeEvidenceUploader")
-  requestedOutcomeVerifications InitiativeOutcomeVerification[] @relation("OutcomeVerificationRequester")
-  reviewedOutcomeVerifications  InitiativeOutcomeVerification[] @relation("OutcomeVerificationReviewer")
-  ownedOrganizations            Organization[]                  @relation("OrganizationOwner")
-  verifiedOrganizations         Organization[]                  @relation("OrganizationVerifier")
-  organizationMemberships       OrganizationMember[]
-  initiativeIssueLinks          InitiativeIssue[]
-  createdInitiatives            Initiative[]                    @relation("InitiativeCreator")
-  volunteerApplications         VolunteerApplication[]          @relation("VolunteerApplicant")
-  reviewedVolunteerApplications VolunteerApplication[]          @relation("VolunteerReviewer")
+  uploads                                Upload[]
+  createdInitiativeMilestones            InitiativeMilestone[]            @relation("InitiativeMilestoneCreator")
+  uploadedInitiativeEvidence             InitiativeMilestoneEvidence[]    @relation("InitiativeEvidenceUploader")
+  requestedOutcomeVerifications          InitiativeOutcomeVerification[]  @relation("OutcomeVerificationRequester")
+  reviewedOutcomeVerifications           InitiativeOutcomeVerification[]  @relation("OutcomeVerificationReviewer")
+  createdInitiativeContributions         InitiativeContribution[]         @relation("InitiativeContributionCreator")
+  respondedInitiativeContributions       InitiativeContribution[]         @relation("InitiativeContributionResponder")
+  uploadedInitiativeContributionEvidence InitiativeContributionEvidence[] @relation("InitiativeContributionEvidenceUploader")
+  ownedOrganizations                     Organization[]                   @relation("OrganizationOwner")
+  verifiedOrganizations                  Organization[]                   @relation("OrganizationVerifier")
+  organizationMemberships                OrganizationMember[]
+  initiativeIssueLinks                   InitiativeIssue[]
+  createdInitiatives                     Initiative[]                     @relation("InitiativeCreator")
+  volunteerApplications                  VolunteerApplication[]           @relation("VolunteerApplicant")
+  reviewedVolunteerApplications          VolunteerApplication[]           @relation("VolunteerReviewer")
 
   // E2EE keys
   keys UserKey[]
@@ -460,35 +463,37 @@ model Upload {
   sizeBytes   Int
   createdAt   DateTime @default(now())
 
-  initiativeEvidence InitiativeMilestoneEvidence[]
+  initiativeEvidence             InitiativeMilestoneEvidence[]
+  initiativeContributionEvidence InitiativeContributionEvidence[]
 
   @@index([ownerId])
 }
 
 // Verified civil-society organisations and their initiative work.
 model Organization {
-  id                 String               @id @default(uuid())
-  name               String
-  slug               String               @unique
-  description        String
-  registrationNumber String?              @unique
-  website            String?
-  contactEmail       String?
-  contactPhone       String?
-  state              String
-  district           String?
-  focusAreas         String[]             @default([])
-  verificationStatus String               @default("pending") // pending, verified, rejected
-  verificationNote   String?
-  ownerId            String
-  owner              User                 @relation("OrganizationOwner", fields: [ownerId], references: [id], onDelete: Restrict)
-  verifiedById       String?
-  verifiedBy         User?                @relation("OrganizationVerifier", fields: [verifiedById], references: [id], onDelete: SetNull)
-  verifiedAt         DateTime?
-  createdAt          DateTime             @default(now())
-  updatedAt          DateTime             @updatedAt
-  members            OrganizationMember[]
-  initiatives        Initiative[]
+  id                    String                   @id @default(uuid())
+  name                  String
+  slug                  String                   @unique
+  description           String
+  registrationNumber    String?                  @unique
+  website               String?
+  contactEmail          String?
+  contactPhone          String?
+  state                 String
+  district              String?
+  focusAreas            String[]                 @default([])
+  verificationStatus    String                   @default("pending") // pending, verified, rejected
+  verificationNote      String?
+  ownerId               String
+  owner                 User                     @relation("OrganizationOwner", fields: [ownerId], references: [id], onDelete: Restrict)
+  verifiedById          String?
+  verifiedBy            User?                    @relation("OrganizationVerifier", fields: [verifiedById], references: [id], onDelete: SetNull)
+  verifiedAt            DateTime?
+  createdAt             DateTime                 @default(now())
+  updatedAt             DateTime                 @updatedAt
+  members               OrganizationMember[]
+  initiatives           Initiative[]
+  contributionsReceived InitiativeContribution[]
 
   @@index([verificationStatus, createdAt])
   @@index([state, district])
@@ -508,25 +513,26 @@ model OrganizationMember {
 }
 
 model Initiative {
-  id                    String                 @id @default(uuid())
+  id                    String                   @id @default(uuid())
   organizationId        String
   createdById           String
   title                 String
-  slug                  String                 @unique
+  slug                  String                   @unique
   summary               String
   description           String
   state                 String
   district              String?
-  status                String                 @default("draft") // draft, published, paused, completed, cancelled
+  status                String                   @default("draft") // draft, published, paused, completed, cancelled
   startDate             DateTime?
   targetDate            DateTime?
-  createdAt             DateTime               @default(now())
-  updatedAt             DateTime               @updatedAt
-  organization          Organization           @relation(fields: [organizationId], references: [id], onDelete: Restrict)
-  createdBy             User                   @relation("InitiativeCreator", fields: [createdById], references: [id], onDelete: Restrict)
+  createdAt             DateTime                 @default(now())
+  updatedAt             DateTime                 @updatedAt
+  organization          Organization             @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  createdBy             User                     @relation("InitiativeCreator", fields: [createdById], references: [id], onDelete: Restrict)
   issues                InitiativeIssue[]
   volunteerApplications VolunteerApplication[]
   milestones            InitiativeMilestone[]
+  contributions         InitiativeContribution[]
 
   @@index([organizationId, status, createdAt])
   @@index([status, state, district])
@@ -600,6 +606,48 @@ model InitiativeOutcomeVerification {
   reviewedBy    User?               @relation("OutcomeVerificationReviewer", fields: [reviewedById], references: [id], onDelete: SetNull)
 
   @@index([status, createdAt])
+}
+
+// Contribution attribution is a claim by the initiative owner. A linked
+// contributor organisation can independently confirm or dispute the claim.
+// Evidence uploads remain private; public responses expose counts only.
+model InitiativeContribution {
+  id                        String                           @id @default(uuid())
+  initiativeId              String
+  contributorOrganizationId String?
+  contributorName           String
+  contributorType           String // organization, business, government
+  role                      String // initiated_by, funded_by, facilitated_by, executed_by, supported_by
+  description               String?
+  status                    String                           @default("claimed") // claimed, confirmed, disputed
+  createdById               String
+  respondedById             String?
+  responseNote              String?
+  respondedAt               DateTime?
+  createdAt                 DateTime                         @default(now())
+  updatedAt                 DateTime                         @updatedAt
+  initiative                Initiative                       @relation(fields: [initiativeId], references: [id], onDelete: Cascade)
+  contributorOrganization   Organization?                    @relation(fields: [contributorOrganizationId], references: [id], onDelete: Restrict)
+  createdBy                 User                             @relation("InitiativeContributionCreator", fields: [createdById], references: [id], onDelete: Restrict)
+  respondedBy               User?                            @relation("InitiativeContributionResponder", fields: [respondedById], references: [id], onDelete: SetNull)
+  evidence                  InitiativeContributionEvidence[]
+
+  @@index([initiativeId, createdAt])
+  @@index([contributorOrganizationId, status])
+}
+
+model InitiativeContributionEvidence {
+  id             String                 @id @default(uuid())
+  contributionId String
+  uploadId       String
+  uploadedById   String
+  createdAt      DateTime               @default(now())
+  contribution   InitiativeContribution @relation(fields: [contributionId], references: [id], onDelete: Cascade)
+  upload         Upload                 @relation(fields: [uploadId], references: [id], onDelete: Restrict)
+  uploadedBy     User                   @relation("InitiativeContributionEvidenceUploader", fields: [uploadedById], references: [id], onDelete: Restrict)
+
+  @@unique([contributionId, uploadId])
+  @@index([contributionId, createdAt])
 }
 
 // Volunteer applications are distinct from organisation membership and from

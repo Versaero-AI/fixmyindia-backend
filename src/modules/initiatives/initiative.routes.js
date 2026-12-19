@@ -311,6 +311,98 @@ router.patch('/verification/:verificationId', authRequired, requireAnyRole(['mod
   } catch (err) { log.error({ mod: 'initiatives', reqId: req.id }, 'Outcome verification decision failed:', err); return res.status(500).json({ error: 'Server error' }); }
 });
 
+// Public attribution distinguishes an owner-submitted claim from a response by the named partner.
+router.get('/:id/contributions', async (req, res) => {
+  const page = parsePagination(req.query, { defaultLimit: 20 });
+  if (!page.ok) return res.status(400).json({ error: page.error });
+  try {
+    const initiative = await prisma.initiative.findFirst({ where: { id: req.params.id, status: 'published', organization: { verificationStatus: 'verified' } }, select: { id: true } });
+    if (!initiative) return res.status(404).json({ error: 'Initiative not found' });
+    const rows = await prisma.initiativeContribution.findMany({ where: { initiativeId: initiative.id }, orderBy: { createdAt: 'asc' }, take: page.limit, skip: page.offset, select: { id: true, contributorName: true, contributorType: true, role: true, description: true, status: true, respondedAt: true, createdAt: true, _count: { select: { evidence: true } } } });
+    return res.json(rows.map(({ _count, ...row }) => ({ ...row, evidenceCount: _count.evidence })));
+  } catch (err) { log.error({ mod: 'initiatives', reqId: req.id }, 'Contribution listing failed:', err); return res.status(500).json({ error: 'Server error' }); }
+});
+
+router.post('/:id/contributions', authRequired, requireKycVerified, postWriteLimiter, async (req, res) => {
+  const b = req.body || {};
+  const roles = ['initiated_by', 'funded_by', 'facilitated_by', 'executed_by', 'supported_by'];
+  const types = ['organization', 'business', 'government'];
+  if (!roles.includes(b.role) || !types.includes(b.contributorType)) return res.status(400).json({ error: 'Valid contributorType and role are required' });
+  const nameError = boundedText(b.contributorName, { min: 2, max: 160, name: 'contributorName' });
+  const descriptionError = boundedText(b.description, { max: 1200, name: 'description', required: false });
+  if (nameError || descriptionError) return res.status(400).json({ error: nameError || descriptionError });
+  if (b.contributorType === 'organization' && !b.contributorOrganizationId) return res.status(400).json({ error: 'Linked organisation ID is required for organisation contributions' });
+  if (b.contributorType !== 'organization' && b.contributorOrganizationId) return res.status(400).json({ error: 'Only organisation contributions may include contributorOrganizationId' });
+  try {
+    const initiative = await prisma.initiative.findUnique({ where: { id: req.params.id }, select: { id: true, organizationId: true, status: true } });
+    if (!initiative) return res.status(404).json({ error: 'Initiative not found' });
+    if (!['draft', 'published', 'paused'].includes(initiative.status)) return res.status(409).json({ error: 'Contributions cannot be added to a completed or cancelled initiative' });
+    if (!await managedOrganization(req.user.id, initiative.organizationId)) return res.status(403).json({ error: 'Verified initiative organisation owner or admin access required' });
+    let contributorOrganizationId = null;
+    let contributorName = b.contributorName.trim();
+    if (b.contributorType === 'organization') {
+      const partner = await prisma.organization.findFirst({ where: { id: b.contributorOrganizationId, verificationStatus: 'verified' }, select: { id: true, name: true } });
+      if (!partner) return res.status(404).json({ error: 'Verified contributor organisation not found' });
+      if (partner.id === initiative.organizationId) return res.status(400).json({ error: 'Initiative owner cannot independently confirm its own contribution attribution' });
+      contributorOrganizationId = partner.id;
+      contributorName = partner.name;
+    }
+    const row = await prisma.initiativeContribution.create({ data: { initiativeId: initiative.id, contributorOrganizationId, contributorName, contributorType: b.contributorType, role: b.role, description: optional(b.description), createdById: req.user.id } });
+    return res.status(201).json(row);
+  } catch (err) { log.error({ mod: 'initiatives', reqId: req.id }, 'Contribution claim failed:', err); return res.status(500).json({ error: 'Server error' }); }
+});
+
+router.post('/:id/contributions/:contributionId/evidence', authRequired, requireKycVerified, postWriteLimiter, async (req, res) => {
+  const error = boundedText(req.body && req.body.uploadId, { min: 1, max: 64, name: 'uploadId' });
+  if (error) return res.status(400).json({ error });
+  try {
+    const contribution = await prisma.initiativeContribution.findFirst({ where: { id: req.params.contributionId, initiativeId: req.params.id }, include: { initiative: { select: { organizationId: true, status: true } } } });
+    if (!contribution) return res.status(404).json({ error: 'Contribution claim not found' });
+    if (contribution.status !== 'claimed') return res.status(409).json({ error: 'Evidence cannot be changed after the contributor organisation responds' });
+    if (!await managedOrganization(req.user.id, contribution.initiative.organizationId)) return res.status(403).json({ error: 'Initiative organisation owner or admin access required' });
+    if (['completed', 'cancelled'].includes(contribution.initiative.status)) return res.status(409).json({ error: 'Evidence cannot be added to a completed or cancelled initiative' });
+    const upload = await prisma.upload.findFirst({ where: { id: req.body.uploadId, ownerId: req.user.id, visibility: 'private' }, select: { id: true, mimeType: true, sizeBytes: true } });
+    if (!upload) return res.status(404).json({ error: 'Owned private upload not found' });
+    const row = await prisma.initiativeContributionEvidence.create({ data: { contributionId: contribution.id, uploadId: upload.id, uploadedById: req.user.id }, select: { id: true, createdAt: true, upload: { select: { mimeType: true, sizeBytes: true } } } });
+    return res.status(201).json(row);
+  } catch (err) {
+    if (err.code === 'P2002') return res.status(409).json({ error: 'This upload is already attached to the contribution' });
+    log.error({ mod: 'initiatives', reqId: req.id }, 'Contribution evidence attachment failed:', err); return res.status(500).json({ error: 'Server error' });
+  }
+});
+
+router.get('/:id/contributions/:contributionId/evidence', authRequired, requireKycVerified, async (req, res) => {
+  const page = parsePagination(req.query, { defaultLimit: 20 });
+  if (!page.ok) return res.status(400).json({ error: page.error });
+  try {
+    const contribution = await prisma.initiativeContribution.findFirst({ where: { id: req.params.contributionId, initiativeId: req.params.id }, include: { initiative: { select: { organizationId: true } } } });
+    if (!contribution) return res.status(404).json({ error: 'Contribution claim not found' });
+    const ownerAccess = await managedOrganization(req.user.id, contribution.initiative.organizationId);
+    const partnerAccess = contribution.contributorOrganizationId ? await managedOrganization(req.user.id, contribution.contributorOrganizationId) : false;
+    if (!ownerAccess && !partnerAccess) return res.status(403).json({ error: 'Initiative or named contributor organisation access required' });
+    const rows = await prisma.initiativeContributionEvidence.findMany({ where: { contributionId: contribution.id }, orderBy: { createdAt: 'desc' }, take: page.limit, skip: page.offset, select: { id: true, createdAt: true, upload: { select: { mimeType: true, sizeBytes: true } } } });
+    return res.json(rows);
+  } catch (err) { log.error({ mod: 'initiatives', reqId: req.id }, 'Contribution evidence listing failed:', err); return res.status(500).json({ error: 'Server error' }); }
+});
+
+// Only managers of the named contributor organisation can confirm or dispute a claim.
+router.patch('/:id/contributions/:contributionId/response', authRequired, requireKycVerified, postWriteLimiter, async (req, res) => {
+  const status = req.body && req.body.status;
+  const responseNote = optional(req.body && req.body.note);
+  if (!['confirmed', 'disputed'].includes(status)) return res.status(400).json({ error: 'status must be confirmed or disputed' });
+  if (responseNote && responseNote.length > 1000) return res.status(400).json({ error: 'note must be at most 1000 characters' });
+  try {
+    const current = await prisma.initiativeContribution.findFirst({ where: { id: req.params.contributionId, initiativeId: req.params.id } });
+    if (!current) return res.status(404).json({ error: 'Contribution claim not found' });
+    if (!current.contributorOrganizationId) return res.status(409).json({ error: 'This attribution has no linked organisation able to confirm or dispute it' });
+    if (!await managedOrganization(req.user.id, current.contributorOrganizationId)) return res.status(403).json({ error: 'Named contributor organisation owner or admin access required' });
+    if (current.status !== 'claimed') return res.status(409).json({ error: 'Contribution claim has already received a response' });
+    const updated = await prisma.initiativeContribution.updateMany({ where: { id: current.id, status: 'claimed' }, data: { status, responseNote, respondedById: req.user.id, respondedAt: new Date() } });
+    if (!updated.count) return res.status(409).json({ error: 'Contribution claim has already received a response' });
+    return res.json({ id: current.id, status, responseNote, respondedAt: new Date() });
+  } catch (err) { log.error({ mod: 'initiatives', reqId: req.id }, 'Contribution response failed:', err); return res.status(500).json({ error: 'Server error' }); }
+});
+
 router.get('/:id/issues', async (req, res) => {
   try {
     const initiative = await prisma.initiative.findFirst({ where: { id: req.params.id, status: 'published', organization: { verificationStatus: 'verified' } }, select: { id: true } });

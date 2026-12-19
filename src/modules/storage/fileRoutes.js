@@ -163,6 +163,22 @@ async function outcomeReviewerAllowed(storageName, userId) {
   return !membership;
 }
 
+// Initiative and named contributor organisation managers may inspect private
+// attribution evidence. Access is scoped to the exact attached upload.
+async function contributionEvidenceAllowed(storageName, userId) {
+  const evidence = await prisma.initiativeContributionEvidence.findFirst({
+    where: { upload: { storageName } },
+    select: { contribution: { select: { initiative: { select: { organizationId: true } }, contributorOrganizationId: true } } }
+  });
+  if (!evidence) return false;
+  const organizationIds = [evidence.contribution.initiative.organizationId, evidence.contribution.contributorOrganizationId].filter(Boolean);
+  const membership = await prisma.organizationMember.findFirst({
+    where: { organizationId: { in: organizationIds }, userId, role: { in: ['owner', 'admin'] }, organization: { verificationStatus: 'verified' } },
+    select: { id: true }
+  });
+  return Boolean(membership);
+}
+
 // Verify credentials when they are PRESENT — before any file lookup, so the
 // 401 outcome depends only on the token and never on whether a file exists.
 // Returns { userId } or { error: 401 }.
@@ -237,7 +253,7 @@ router.get('/:name', async (req, res) => {
         if (upload.ownerId && upload.ownerId === userId) {
           allowed = true;
         } else {
-          allowed = await participantAllowed(name, userId) || await outcomeReviewerAllowed(name, userId);
+          allowed = await participantAllowed(name, userId) || await outcomeReviewerAllowed(name, userId) || await contributionEvidenceAllowed(name, userId);
         }
       }
     }

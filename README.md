@@ -2336,3 +2336,16 @@ An organisation may request an independent review only after a milestone is mark
 - `PATCH /initiatives/verification/:verificationId` — moderator decision (`status`, `note?`).
 
 While a request is pending, an active moderator/admin who is not an organisation member can access the linked private evidence using its existing `/files/:name` URL. That access expires automatically when the request is no longer pending. Only an independent `verified` decision counts as an independently verified outcome; organisation-reported completion remains a separate state.
+
+
+### Evidence-backed initiative contribution attribution
+
+Initiative owners/admins may publish contribution claims using the roles `initiated_by`, `funded_by`, `facilitated_by`, `executed_by`, and `supported_by`. Contributor types currently supported are `organization`, `business`, and `government`. A linked organisation must already be verified. Its managers, not the initiative owner, can independently `confirmed` or `disputed` the claim. Unlinked business/government attributions remain explicitly `claimed`; the platform does not imply partner consent. Individual names are not accepted by this first version, avoiding public attribution of a person without a consent workflow.
+
+- `GET /initiatives/:id/contributions` — public claims for a published initiative; exposes status and evidence count only.
+- `POST /initiatives/:id/contributions` — initiative manager creates `{ contributorType, contributorName, contributorOrganizationId?, role, description? }`.
+- `POST /initiatives/:id/contributions/:contributionId/evidence` — attach an owned private upload using `{ uploadId }`.
+- `GET /initiatives/:id/contributions/:contributionId/evidence` — initiative or named contributor organisation managers may inspect evidence metadata.
+- `PATCH /initiatives/:id/contributions/:contributionId/response` — linked contributor organisation manager responds with `{ status: "confirmed" | "disputed", note? }`.
+
+Evidence files remain private. Active managers of either the initiative organisation or linked contributor organisation may access attached evidence through `/files/:name`. A claim is never presented as confirmed until the named linked organisation responds; business/government claims without a linked organisation remain labelled as claimed.
