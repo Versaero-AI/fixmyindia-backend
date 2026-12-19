@@ -2324,3 +2324,15 @@ Verified organisation owners/admins can create and update milestones for draft, 
 - `GET /initiatives/:id/milestones/:milestoneId/evidence` — organisation managers only; returns evidence metadata, not storage paths.
 
 Evidence files remain private and are not published by attaching them to a milestone. Independent outcome verification will be implemented separately.
+
+
+### Independent initiative outcome verification
+
+An organisation may request an independent review only after a milestone is marked completed and at least one private evidence upload is attached. This creates a pending verification record; it does not itself verify the outcome. Moderators (including admins) can review the queue and decide `verified`, `rejected`, or `needs_more_evidence`. A reviewer who belongs to the initiative organisation is excluded from the queue and blocked from making a decision.
+
+- `POST /initiatives/:id/milestones/:milestoneId/verification` — organisation manager requests review (`note?`).
+- `GET /initiatives/:id/milestones/:milestoneId/verification` — public verification status for a published initiative.
+- `GET /initiatives/verification/queue` — moderator review queue, including evidence metadata.
+- `PATCH /initiatives/verification/:verificationId` — moderator decision (`status`, `note?`).
+
+While a request is pending, an active moderator/admin who is not an organisation member can access the linked private evidence using its existing `/files/:name` URL. That access expires automatically when the request is no longer pending. Only an independent `verified` decision counts as an independently verified outcome; organisation-reported completion remains a separate state.

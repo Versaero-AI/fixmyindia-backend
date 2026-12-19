@@ -2,7 +2,7 @@ const express = require('express');
 const crypto = require('node:crypto');
 const router = express.Router();
 const prisma = require('../../config/prisma');
-const { authRequired, requireKycVerified } = require('../../middleware/auth');
+const { authRequired, requireKycVerified, requireAnyRole } = require('../../middleware/auth');
 const { postWriteLimiter } = require('../../middleware/rateLimit');
 const { parsePagination } = require('../../lib/pagination');
 const { boundedText, LIMITS } = require('../../lib/validators');
@@ -11,6 +11,7 @@ const { publicPostView } = require('../../lib/locationPrivacy');
 const { canTransitionInitiativeStatus } = require('../../lib/initiativeLifecycle');
 const { canTransitionVolunteerStatus } = require('../../lib/volunteerLifecycle');
 const { canTransitionMilestoneStatus } = require('../../lib/initiativeMilestoneLifecycle');
+const { canReviewOutcomeVerification } = require('../../lib/initiativeOutcomeVerificationLifecycle');
 
 const slug = (value) => `${String(value).toLowerCase().normalize('NFKD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 60) || 'initiative'}-${crypto.randomBytes(4).toString('hex')}`;
 const optional = (value) => value == null || value === '' ? null : String(value).trim();
@@ -241,6 +242,73 @@ router.get('/:id/milestones/:milestoneId/evidence', authRequired, requireKycVeri
     const rows = await prisma.initiativeMilestoneEvidence.findMany({ where: { milestoneId: milestone.id }, orderBy: { createdAt: 'desc' }, select: { id: true, createdAt: true, upload: { select: { mimeType: true, sizeBytes: true } } } });
     return res.json(rows);
   } catch (err) { log.error({ mod: 'initiatives', reqId: req.id }, 'Milestone evidence listing failed:', err); return res.status(500).json({ error: 'Server error' }); }
+});
+
+
+// An organisation may request independent review only after it reports a milestone completed.
+router.post('/:id/milestones/:milestoneId/verification', authRequired, requireKycVerified, postWriteLimiter, async (req, res) => {
+  const requestNote = optional(req.body && req.body.note);
+  if (requestNote && requestNote.length > 1000) return res.status(400).json({ error: 'note must be at most 1000 characters' });
+  try {
+    const milestone = await prisma.initiativeMilestone.findFirst({ where: { id: req.params.milestoneId, initiativeId: req.params.id }, include: { initiative: { select: { organizationId: true } } } });
+    if (!milestone) return res.status(404).json({ error: 'Milestone not found' });
+    if (!await managedOrganization(req.user.id, milestone.initiative.organizationId)) return res.status(403).json({ error: 'Verified organisation owner or admin access required' });
+    if (milestone.status !== 'completed') return res.status(409).json({ error: 'Only organisation-reported completed milestones can be submitted for verification' });
+    const evidenceCount = await prisma.initiativeMilestoneEvidence.count({ where: { milestoneId: milestone.id } });
+    if (!evidenceCount) return res.status(409).json({ error: 'Attach at least one private evidence upload before requesting verification' });
+    const row = await prisma.initiativeOutcomeVerification.create({ data: { milestoneId: milestone.id, requestedById: req.user.id, requestNote }, select: { id: true, milestoneId: true, status: true, requestNote: true, createdAt: true } });
+    return res.status(201).json(row);
+  } catch (err) {
+    if (err.code === 'P2002') return res.status(409).json({ error: 'A verification request already exists for this milestone' });
+    log.error({ mod: 'initiatives', reqId: req.id }, 'Outcome verification request failed:', err); return res.status(500).json({ error: 'Server error' });
+  }
+});
+
+// Public status exposes the independent decision, not private evidence or reviewer identity.
+router.get('/:id/milestones/:milestoneId/verification', async (req, res) => {
+  try {
+    const row = await prisma.initiativeOutcomeVerification.findFirst({ where: { milestoneId: req.params.milestoneId, milestone: { initiativeId: req.params.id, initiative: { status: 'published', organization: { verificationStatus: 'verified' } } } }, select: { status: true, createdAt: true, reviewedAt: true } });
+    if (!row) return res.status(404).json({ error: 'Verification record not found' });
+    return res.json(row);
+  } catch (err) { log.error({ mod: 'initiatives', reqId: req.id }, 'Outcome verification status lookup failed:', err); return res.status(500).json({ error: 'Server error' }); }
+});
+
+// Moderators/admins are independent reviewers. Organisation members cannot review their own initiative.
+router.get('/verification/queue', authRequired, requireAnyRole(['moderator', 'admin']), async (req, res) => {
+  const page = parsePagination(req.query, { defaultLimit: 20 });
+  if (!page.ok) return res.status(400).json({ error: page.error });
+  try {
+    const rows = await prisma.initiativeOutcomeVerification.findMany({
+      where: { status: 'pending', milestone: { initiative: { organization: { members: { none: { userId: req.user.id } } } } } }, orderBy: { createdAt: 'asc' }, take: page.limit, skip: page.offset,
+      select: {
+        id: true, status: true, requestNote: true, createdAt: true,
+        milestone: { select: {
+          id: true, title: true, description: true,
+          initiative: { select: { id: true, title: true, organization: { select: { id: true, name: true } } } },
+          evidence: { select: { id: true, createdAt: true, upload: { select: { mimeType: true, sizeBytes: true } } } }
+        } },
+        requestedBy: { select: { id: true, displayName: true } }
+      }
+    });
+    return res.json(rows);
+  } catch (err) { log.error({ mod: 'initiatives', reqId: req.id }, 'Outcome verification queue failed:', err); return res.status(500).json({ error: 'Server error' }); }
+});
+
+router.patch('/verification/:verificationId', authRequired, requireAnyRole(['moderator', 'admin']), postWriteLimiter, async (req, res) => {
+  const status = req.body && req.body.status;
+  const reviewNote = optional(req.body && req.body.note);
+  if (!['verified', 'rejected', 'needs_more_evidence'].includes(status)) return res.status(400).json({ error: 'status must be verified, rejected or needs_more_evidence' });
+  if (reviewNote && reviewNote.length > 1500) return res.status(400).json({ error: 'note must be at most 1500 characters' });
+  try {
+    const current = await prisma.initiativeOutcomeVerification.findUnique({ where: { id: req.params.verificationId }, include: { milestone: { include: { initiative: { select: { organizationId: true } } } } } });
+    if (!current) return res.status(404).json({ error: 'Verification request not found' });
+    if (!canReviewOutcomeVerification(current.status, status)) return res.status(409).json({ error: 'Verification request has already been reviewed' });
+    const membership = await prisma.organizationMember.findFirst({ where: { organizationId: current.milestone.initiative.organizationId, userId: req.user.id }, select: { id: true } });
+    if (membership) return res.status(403).json({ error: 'Organisation members cannot independently verify their own initiative' });
+    const updated = await prisma.initiativeOutcomeVerification.updateMany({ where: { id: current.id, status: 'pending' }, data: { status, reviewNote, reviewedById: req.user.id, reviewedAt: new Date() } });
+    if (!updated.count) return res.status(409).json({ error: 'Verification request was already reviewed' });
+    return res.json({ id: current.id, milestoneId: current.milestoneId, status, reviewNote, reviewedAt: new Date() });
+  } catch (err) { log.error({ mod: 'initiatives', reqId: req.id }, 'Outcome verification decision failed:', err); return res.status(500).json({ error: 'Server error' }); }
 });
 
 router.get('/:id/issues', async (req, res) => {

@@ -146,6 +146,23 @@ async function participantAllowed(storageName, userId) {
   return true;
 }
 
+// Independent outcome reviewers may read evidence only while its verification
+// request is pending, and only when they are not members of the initiative
+// organisation. This is a narrow extension of private-file access.
+async function outcomeReviewerAllowed(storageName, userId) {
+  const reviewer = await prisma.user.findUnique({ where: { id: userId }, select: { role: true, status: true } });
+  if (!reviewer || !['moderator', 'admin'].includes(reviewer.role) || reviewer.status !== 'active') return false;
+  const evidence = await prisma.initiativeMilestoneEvidence.findFirst({
+    where: { upload: { storageName }, milestone: { outcomeVerification: { status: 'pending' } } },
+    select: { milestone: { select: { initiative: { select: { organizationId: true } } } } }
+  });
+  if (!evidence) return false;
+  const membership = await prisma.organizationMember.findFirst({
+    where: { organizationId: evidence.milestone.initiative.organizationId, userId }, select: { id: true }
+  });
+  return !membership;
+}
+
 // Verify credentials when they are PRESENT — before any file lookup, so the
 // 401 outcome depends only on the token and never on whether a file exists.
 // Returns { userId } or { error: 401 }.
@@ -220,7 +237,7 @@ router.get('/:name', async (req, res) => {
         if (upload.ownerId && upload.ownerId === userId) {
           allowed = true;
         } else {
-          allowed = await participantAllowed(name, userId);
+          allowed = await participantAllowed(name, userId) || await outcomeReviewerAllowed(name, userId);
         }
       }
     }
