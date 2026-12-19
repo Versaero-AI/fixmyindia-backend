@@ -56,6 +56,7 @@ function countLogin(result) {
 // (no WhatsApp bridge in dev) and is asserted by the test suite; production
 // never prints it.
 const log = require('../../lib/logger');
+const { safeUserView } = require('../../lib/userView');
 
 function maskPhone(phone) {
   const s = String(phone || '');
@@ -309,7 +310,7 @@ router.post('/verify-otp', bodyLimit(OTP_BODY_LIMIT), async (req, res) => {
   }
 
   countLogin('success');
-  res.json({ token: issueToken(user), user });
+  res.json({ token: issueToken(user), user: safeUserView(user) });
 });
 
 // ---------- RE-ENABLE FLOW (FOR DISABLED ACCOUNTS) ----------
@@ -437,7 +438,7 @@ router.post('/enable-verify', bodyLimit(OTP_BODY_LIMIT), async (req, res) => {
   });
 
   // After re-enabling, also log them in (issue fresh token)
-  res.json({ success: true, token: issueToken(user), user });
+  res.json({ success: true, token: issueToken(user), user: safeUserView(user) });
 });
 
 // ---------- SIMPLE INFO ----------

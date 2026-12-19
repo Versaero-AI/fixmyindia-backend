@@ -880,6 +880,13 @@ Existing test suite covers all changes (no new test files needed — M4 is optim
 
 ---
 
+### M5 follow-up: user response allowlisting
+- Added a shared safeUserView serializer for login/enable-login and self-account responses.
+- User-facing account payloads now retain the documented account fields while excluding internal government jurisdiction fields, deletion/disable diagnostics, and any future unapproved database columns.
+- Applied to OTP login, re-enable login, GET /users/me, PATCH /users/me, account disable, and account delete-request responses. Existing explicitly selected KYC summary and aggregate counts remain available from /users/me.
+- Added unit coverage for field allowlisting, nested approved views, null handling and non-mutation.
+- Validation: unit suite 367/367 passed before registering the two new serializer tests in test:unit; focused serializer tests 2/2 passed.
+
 ## M6 — Verify & Document
 
 *Pending — not started.*

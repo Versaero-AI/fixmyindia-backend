@@ -20,6 +20,7 @@ const multer = require('multer');
 const FormData = require('form-data');
 const log = require('../../lib/logger');
 const { hasBlockBetween } = require('../../lib/blocks');
+const { safeUserView } = require('../../lib/userView');
 const upload = multer({ limits: { fileSize: 10 * 1024 * 1024 } }); // in-memory upload, 10MB max (README §6)
 
 // ---------- Cashfree config ----------
@@ -259,7 +260,7 @@ router.get('/me', authRequired, async (req, res) => {
 
     if (!user) return res.status(404).json({ error: 'User not found' });
 
-    res.json(user);
+    res.json(safeUserView(user));
   } catch (err) {
     log.error({ mod: 'user' }, 'Error fetching current user:', err);
     res.status(500).json({ error: 'Server error' });
@@ -349,7 +350,7 @@ router.patch('/me', authRequired, async (req, res) => {
       data
     });
 
-    res.json(updated);
+    res.json(safeUserView(updated));
   } catch (err) {
     // Two concurrent PATCHes can both pass the uniqueness pre-check; the
     // loser hits the @unique index (P2002). That is a 409 conflict, never a
@@ -1166,7 +1167,7 @@ router.post('/me/disable', authRequired, async (req, res) => {
       }
     });
 
-    res.json({ success: true, user });
+    res.json({ success: true, user: safeUserView(user) });
   } catch (err) {
     log.error({ mod: 'user' }, 'Error disabling account:', err);
     res.status(500).json({ error: 'Server error' });
@@ -1191,7 +1192,7 @@ router.post('/me/delete-request', authRequired, async (req, res) => {
       }
     });
 
-    res.json({ success: true, user });
+    res.json({ success: true, user: safeUserView(user) });
   } catch (err) {
     log.error({ mod: 'user' }, 'Error requesting delete:', err);
     res.status(500).json({ error: 'Server error' });
