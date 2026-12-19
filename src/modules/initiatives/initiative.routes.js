@@ -1,0 +1,161 @@
+const express = require('express');
+const crypto = require('node:crypto');
+const router = express.Router();
+const prisma = require('../../config/prisma');
+const { authRequired, requireKycVerified } = require('../../middleware/auth');
+const { postWriteLimiter } = require('../../middleware/rateLimit');
+const { parsePagination } = require('../../lib/pagination');
+const { boundedText, LIMITS } = require('../../lib/validators');
+const log = require('../../lib/logger');
+const { publicPostView } = require('../../lib/locationPrivacy');
+const { canTransitionInitiativeStatus } = require('../../lib/initiativeLifecycle');
+
+const slug = (value) => `${String(value).toLowerCase().normalize('NFKD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 60) || 'initiative'}-${crypto.randomBytes(4).toString('hex')}`;
+const optional = (value) => value == null || value === '' ? null : String(value).trim();
+
+async function managedOrganization(userId, organizationId) {
+  return prisma.organization.findFirst({ where: { id: organizationId, verificationStatus: 'verified', members: { some: { userId, role: { in: ['owner', 'admin'] } } } }, select: { id: true } });
+}
+
+router.post('/organizations', authRequired, requireKycVerified, postWriteLimiter, async (req, res) => {
+  const b = req.body || {};
+  const errors = [
+    boundedText(b.name, { min: 2, max: 160, name: 'name' }),
+    boundedText(b.description, { min: 20, max: 4000, name: 'description' }),
+    boundedText(b.state, { min: 2, max: LIMITS.regionName, name: 'state' }),
+    boundedText(b.district, { max: LIMITS.regionName, name: 'district', required: false }),
+    boundedText(b.contactEmail, { max: 254, name: 'contactEmail', required: false }),
+    boundedText(b.contactPhone, { max: 20, name: 'contactPhone', required: false })
+  ].filter(Boolean);
+  if (errors.length) return res.status(400).json({ error: errors[0] });
+  if (b.focusAreas !== undefined && !Array.isArray(b.focusAreas)) return res.status(400).json({ error: 'focusAreas must be an array' });
+  if (b.contactEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(b.contactEmail.trim())) return res.status(400).json({ error: 'contactEmail must be a valid email address' });
+  const focusAreas = Array.isArray(b.focusAreas) ? [...new Set(b.focusAreas.map(v => String(v).trim()).filter(Boolean))] : [];
+  if (focusAreas.length > 12 || focusAreas.some(v => v.length > 60)) return res.status(400).json({ error: 'focusAreas must contain at most 12 values of 60 characters each' });
+  const website = optional(b.website);
+  if (website) { try { const u = new URL(website); if (!['http:', 'https:'].includes(u.protocol)) throw new Error(); } catch { return res.status(400).json({ error: 'website must be a valid HTTP or HTTPS URL' }); } }
+  const registrationNumber = optional(b.registrationNumber);
+  if (registrationNumber && registrationNumber.length > 100) return res.status(400).json({ error: 'registrationNumber is too long' });
+  try {
+    const existing = await prisma.organization.findFirst({ where: { ownerId: req.user.id, verificationStatus: { in: ['pending', 'verified'] } }, select: { id: true } });
+    if (existing) return res.status(409).json({ error: 'You already own an organisation awaiting or holding verification', organizationId: existing.id });
+    const org = await prisma.$transaction(async tx => {
+      const created = await tx.organization.create({ data: { name: b.name.trim(), slug: slug(b.name), description: b.description.trim(), registrationNumber, website, contactEmail: optional(b.contactEmail), contactPhone: optional(b.contactPhone), state: b.state.trim(), district: optional(b.district), focusAreas, ownerId: req.user.id } });
+      await tx.organizationMember.create({ data: { organizationId: created.id, userId: req.user.id, role: 'owner' } });
+      return created;
+    });
+    return res.status(201).json(org);
+  } catch (err) {
+    if (err.code === 'P2002') return res.status(409).json({ error: 'An organisation with that registration number already exists' });
+    log.error({ mod: 'initiatives', reqId: req.id }, 'Organisation submission failed:', err);
+    return res.status(500).json({ error: 'Server error' });
+  }
+});
+
+router.get('/organizations/me', authRequired, async (req, res) => {
+  try {
+    const rows = await prisma.organization.findMany({ where: { members: { some: { userId: req.user.id } } }, include: { members: { where: { userId: req.user.id }, select: { role: true } }, _count: { select: { initiatives: true } } }, orderBy: { createdAt: 'desc' } });
+    return res.json(rows);
+  } catch (err) { log.error({ mod: 'initiatives', reqId: req.id }, 'Organisation lookup failed:', err); return res.status(500).json({ error: 'Server error' }); }
+});
+
+router.post('/', authRequired, requireKycVerified, postWriteLimiter, async (req, res) => {
+  const b = req.body || {};
+  const errors = [
+    boundedText(b.organizationId, { min: 1, max: 64, name: 'organizationId' }),
+    boundedText(b.title, { min: 4, max: 160, name: 'title' }),
+    boundedText(b.summary, { min: 20, max: 500, name: 'summary' }),
+    boundedText(b.description, { min: 20, max: 8000, name: 'description' }),
+    boundedText(b.state, { min: 2, max: LIMITS.regionName, name: 'state' }),
+    boundedText(b.district, { max: LIMITS.regionName, name: 'district', required: false })
+  ].filter(Boolean);
+  if (errors.length) return res.status(400).json({ error: errors[0] });
+  if (b.status !== undefined && !['draft', 'published'].includes(b.status)) return res.status(400).json({ error: 'status must be draft or published' });
+  const startDate = b.startDate ? new Date(b.startDate) : null;
+  const targetDate = b.targetDate ? new Date(b.targetDate) : null;
+  if ((startDate && Number.isNaN(startDate.getTime())) || (targetDate && Number.isNaN(targetDate.getTime()))) return res.status(400).json({ error: 'Dates must be valid ISO date values' });
+  if (startDate && targetDate && targetDate < startDate) return res.status(400).json({ error: 'targetDate cannot be before startDate' });
+  try {
+    if (!await managedOrganization(req.user.id, b.organizationId)) return res.status(403).json({ error: 'A verified organisation with owner or admin membership is required' });
+    const row = await prisma.initiative.create({ data: { organizationId: b.organizationId, createdById: req.user.id, title: b.title.trim(), slug: slug(b.title), summary: b.summary.trim(), description: b.description.trim(), state: b.state.trim(), district: optional(b.district), status: b.status === 'published' ? 'published' : 'draft', startDate, targetDate }, include: { organization: { select: { id: true, name: true, slug: true } }, _count: { select: { issues: true } } } });
+    return res.status(201).json(row);
+  } catch (err) { log.error({ mod: 'initiatives', reqId: req.id }, 'Initiative creation failed:', err); return res.status(500).json({ error: 'Server error' }); }
+});
+
+router.get('/', async (req, res) => {
+  const page = parsePagination(req.query, { defaultLimit: 20 });
+  if (!page.ok) return res.status(400).json({ error: page.error });
+  const where = { status: 'published', organization: { verificationStatus: 'verified' } };
+  if (req.query.state) where.state = String(req.query.state).slice(0, LIMITS.regionName);
+  if (req.query.district) where.district = String(req.query.district).slice(0, LIMITS.regionName);
+  try {
+    const rows = await prisma.initiative.findMany({ where, orderBy: { createdAt: 'desc' }, take: page.limit, skip: page.offset, include: { organization: { select: { id: true, name: true, slug: true } }, _count: { select: { issues: true } } } });
+    return res.json(rows);
+  } catch (err) { log.error({ mod: 'initiatives', reqId: req.id }, 'Initiative discovery failed:', err); return res.status(500).json({ error: 'Server error' }); }
+});
+
+
+router.get('/:id/issues', async (req, res) => {
+  try {
+    const initiative = await prisma.initiative.findFirst({ where: { id: req.params.id, status: 'published', organization: { verificationStatus: 'verified' } }, select: { id: true } });
+    if (!initiative) return res.status(404).json({ error: 'Initiative not found' });
+    const page = parsePagination(req.query, { defaultLimit: 20 });
+    if (!page.ok) return res.status(400).json({ error: page.error });
+    const links = await prisma.initiativeIssue.findMany({
+      where: { initiativeId: initiative.id, post: { status: 'active' } },
+      orderBy: { createdAt: 'desc' }, take: page.limit, skip: page.offset,
+      include: { post: { include: { user: { select: { id: true, displayName: true, username: true, avatarPath: true } }, _count: { select: { votes: true, comments: true } } } } }
+    });
+    return res.json(links.map(link => ({ id: link.id, createdAt: link.createdAt, post: publicPostView(link.post) })));
+  } catch (err) { log.error({ mod: 'initiatives', reqId: req.id }, 'Linked issue listing failed:', err); return res.status(500).json({ error: 'Server error' }); }
+});
+
+router.get('/:id', async (req, res) => {
+  try {
+    const row = await prisma.initiative.findFirst({ where: { id: req.params.id, status: 'published', organization: { verificationStatus: 'verified' } }, include: { organization: { select: { id: true, name: true, slug: true, description: true, state: true, district: true, focusAreas: true } }, _count: { select: { issues: true } } } });
+    if (!row) return res.status(404).json({ error: 'Initiative not found' });
+    return res.json(row);
+  } catch (err) { log.error({ mod: 'initiatives', reqId: req.id }, 'Initiative detail failed:', err); return res.status(500).json({ error: 'Server error' }); }
+});
+
+router.patch('/:id/status', authRequired, requireKycVerified, postWriteLimiter, async (req, res) => {
+  const nextStatus = req.body && req.body.status;
+  if (!['draft', 'published', 'paused', 'completed', 'cancelled'].includes(nextStatus)) return res.status(400).json({ error: 'Invalid initiative status' });
+  try {
+    const current = await prisma.initiative.findUnique({ where: { id: req.params.id }, select: { id: true, organizationId: true, status: true } });
+    if (!current) return res.status(404).json({ error: 'Initiative not found' });
+    if (!await managedOrganization(req.user.id, current.organizationId)) return res.status(403).json({ error: 'Only verified organisation owners or admins may update an initiative' });
+    if (!canTransitionInitiativeStatus(current.status, nextStatus)) return res.status(409).json({ error: `Cannot change initiative status from ${current.status} to ${nextStatus}` });
+    const updated = await prisma.initiative.update({ where: { id: current.id }, data: { status: nextStatus }, include: { organization: { select: { id: true, name: true, slug: true } }, _count: { select: { issues: true } } } });
+    return res.json(updated);
+  } catch (err) { log.error({ mod: 'initiatives', reqId: req.id }, 'Initiative status update failed:', err); return res.status(500).json({ error: 'Server error' }); }
+});
+
+router.post('/:id/issues/:postId', authRequired, requireKycVerified, postWriteLimiter, async (req, res) => {
+  try {
+    const initiative = await prisma.initiative.findUnique({ where: { id: req.params.id }, select: { id: true, organizationId: true, status: true } });
+    if (!initiative) return res.status(404).json({ error: 'Initiative not found' });
+    if (!['draft', 'published', 'paused'].includes(initiative.status)) return res.status(409).json({ error: 'Issues cannot be linked to a completed or cancelled initiative' });
+    if (!await managedOrganization(req.user.id, initiative.organizationId)) return res.status(403).json({ error: 'Only verified organisation owners or admins may link issues' });
+    const post = await prisma.post.findFirst({ where: { id: req.params.postId, status: 'active' }, select: { id: true } });
+    if (!post) return res.status(404).json({ error: 'Active issue not found' });
+    const link = await prisma.initiativeIssue.create({ data: { initiativeId: initiative.id, postId: post.id, linkedById: req.user.id } });
+    return res.status(201).json(link);
+  } catch (err) {
+    if (err.code === 'P2002') return res.status(409).json({ error: 'Issue is already linked to this initiative' });
+    log.error({ mod: 'initiatives', reqId: req.id }, 'Issue linking failed:', err); return res.status(500).json({ error: 'Server error' });
+  }
+});
+
+router.delete('/:id/issues/:postId', authRequired, requireKycVerified, postWriteLimiter, async (req, res) => {
+  try {
+    const initiative = await prisma.initiative.findUnique({ where: { id: req.params.id }, select: { id: true, organizationId: true } });
+    if (!initiative) return res.status(404).json({ error: 'Initiative not found' });
+    if (!await managedOrganization(req.user.id, initiative.organizationId)) return res.status(403).json({ error: 'Only verified organisation owners or admins may unlink issues' });
+    const deleted = await prisma.initiativeIssue.deleteMany({ where: { initiativeId: initiative.id, postId: req.params.postId } });
+    if (!deleted.count) return res.status(404).json({ error: 'Issue link not found' });
+    return res.json({ success: true });
+  } catch (err) { log.error({ mod: 'initiatives', reqId: req.id }, 'Issue unlinking failed:', err); return res.status(500).json({ error: 'Server error' }); }
+});
+
+module.exports = router;

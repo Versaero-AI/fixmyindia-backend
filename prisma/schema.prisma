@@ -48,6 +48,11 @@ model User {
 
   // Uploaded files (nullable owner: legacy/backfilled rows)
   uploads           Upload[]
+  ownedOrganizations Organization[] @relation("OrganizationOwner")
+  verifiedOrganizations Organization[] @relation("OrganizationVerifier")
+  organizationMemberships OrganizationMember[]
+  initiativeIssueLinks InitiativeIssue[]
+  createdInitiatives Initiative[] @relation("InitiativeCreator")
 
   // E2EE keys
   keys              UserKey[]
@@ -143,6 +148,7 @@ model Post {
 
   votes         PostVote[]
   comments      Comment[]
+  initiativeLinks InitiativeIssue[]
 
   @@index([status, createdAt])
   @@index([state, district, createdAt])
@@ -466,3 +472,79 @@ model Upload {
 }
 
 
+
+
+// Verified civil-society organisations and their initiative work.
+model Organization {
+  id                 String   @id @default(uuid())
+  name               String
+  slug               String   @unique
+  description        String
+  registrationNumber String?  @unique
+  website            String?
+  contactEmail       String?
+  contactPhone       String?
+  state              String
+  district           String?
+  focusAreas         String[] @default([])
+  verificationStatus String   @default("pending") // pending, verified, rejected
+  verificationNote   String?
+  ownerId            String
+  owner              User     @relation("OrganizationOwner", fields: [ownerId], references: [id], onDelete: Restrict)
+  verifiedById       String?
+  verifiedBy         User?    @relation("OrganizationVerifier", fields: [verifiedById], references: [id], onDelete: SetNull)
+  verifiedAt         DateTime?
+  createdAt          DateTime @default(now())
+  updatedAt          DateTime @updatedAt
+  members            OrganizationMember[]
+  initiatives        Initiative[]
+  @@index([verificationStatus, createdAt])
+  @@index([state, district])
+}
+
+model OrganizationMember {
+  id             String @id @default(uuid())
+  organizationId String
+  userId         String
+  role           String @default("representative") // owner, admin, representative
+  createdAt      DateTime @default(now())
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  user           User @relation(fields: [userId], references: [id], onDelete: Restrict)
+  @@unique([organizationId, userId])
+  @@index([userId])
+}
+
+model Initiative {
+  id             String @id @default(uuid())
+  organizationId String
+  createdById    String
+  title          String
+  slug           String @unique
+  summary        String
+  description    String
+  state          String
+  district       String?
+  status         String @default("draft") // draft, published, paused, completed, cancelled
+  startDate      DateTime?
+  targetDate     DateTime?
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  createdBy      User @relation("InitiativeCreator", fields: [createdById], references: [id], onDelete: Restrict)
+  issues         InitiativeIssue[]
+  @@index([organizationId, status, createdAt])
+  @@index([status, state, district])
+}
+
+model InitiativeIssue {
+  id           String @id @default(uuid())
+  initiativeId String
+  postId       String
+  linkedById   String
+  createdAt    DateTime @default(now())
+  initiative   Initiative @relation(fields: [initiativeId], references: [id], onDelete: Cascade)
+  post         Post @relation(fields: [postId], references: [id], onDelete: Cascade)
+  linkedBy     User @relation(fields: [linkedById], references: [id], onDelete: Restrict)
+  @@unique([initiativeId, postId])
+  @@index([postId])
+}

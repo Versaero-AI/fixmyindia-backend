@@ -194,3 +194,54 @@ router.post('/users/:id/jurisdiction', async (req, res) => {
 });
 
 module.exports = router;
+
+
+// GET /admin/organizations?verificationStatus=pending&limit=&offset=
+router.get('/organizations', async (req, res) => {
+  const page = parsePagination(req.query, { defaultLimit: 30 });
+  if (!page.ok) return res.status(400).json({ error: page.error });
+  const verificationStatus = req.query.verificationStatus || 'pending';
+  if (!['pending', 'verified', 'rejected', 'all'].includes(verificationStatus)) return res.status(400).json({ error: 'Invalid verificationStatus' });
+  try {
+    const rows = await prisma.organization.findMany({
+      where: verificationStatus === 'all' ? {} : { verificationStatus },
+      orderBy: { createdAt: 'asc' }, take: page.limit, skip: page.offset,
+      include: { owner: { select: { id: true, username: true, displayName: true } } }
+    });
+    return res.json(rows);
+  } catch (err) {
+    log.error({ mod: 'admin', reqId: req.id }, 'Error listing organisations:', err);
+    return res.status(500).json({ error: 'Server error' });
+  }
+});
+
+// POST /admin/organizations/:id/verification { status: verified|rejected, note? }
+router.post('/organizations/:id/verification', async (req, res) => {
+  const { status, note } = req.body || {};
+  if (!['verified', 'rejected'].includes(status)) return res.status(400).json({ error: 'status must be verified or rejected' });
+  if (note != null && (typeof note !== 'string' || note.trim().length > 1000)) return res.status(400).json({ error: 'note must be at most 1000 characters' });
+  try {
+    const existing = await prisma.organization.findUnique({ where: { id: req.params.id }, select: { id: true, verificationStatus: true } });
+    if (!existing) return res.status(404).json({ error: 'Organisation not found' });
+    const updated = await prisma.$transaction(async (tx) => {
+      const organization = await tx.organization.update({
+        where: { id: req.params.id },
+        data: { verificationStatus: status, verificationNote: note ? note.trim() : null, verifiedById: req.user.id, verifiedAt: status === 'verified' ? new Date() : null }
+      });
+      await tx.notification.create({
+        data: {
+          userId: organization.ownerId,
+          type: 'organization_verification',
+          message: status === 'verified' ? `Your organisation "${organization.name}" has been verified.` : `Your organisation "${organization.name}" was not verified. Review the note and contact support if you need help.`,
+          data: { organizationId: organization.id, verificationStatus: status, note: note ? note.trim() : null }
+        }
+      });
+      return organization;
+    });
+    return res.json(updated);
+  } catch (err) {
+    if (isRecordMissing(err)) return res.status(404).json({ error: 'Organisation not found' });
+    log.error({ mod: 'admin', reqId: req.id }, 'Error verifying organisation:', err);
+    return res.status(500).json({ error: 'Server error' });
+  }
+});

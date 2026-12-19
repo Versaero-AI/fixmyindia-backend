@@ -2281,3 +2281,18 @@ deployment-owner scope — no server was accessed or modified.
 
 **Documentation End**  
 *This API documentation is maintained by the FixMyIndia Platform Team. For inquiries, contact: api-support@fixmyindia.in*
+## Organisation and initiative API (initial release)
+
+The initiative module adds a first NGO action workflow. All endpoints use the existing bearer-token authentication. Organisation submission and initiative authoring require a KYC-verified user. A submitted organisation remains `pending` until an administrator verifies it.
+
+- `POST /initiatives/organizations` — submit organisation profile, service geography and focus areas for review.
+- `GET /initiatives/organizations/me` — list organisations where the caller is a member.
+- `GET /admin/organizations?verificationStatus=pending` — administrator review queue (`pending`, `verified`, `rejected`, or `all`).
+- `POST /admin/organizations/:id/verification` — administrator verifies or rejects an organisation; accepts `{ "status": "verified"|"rejected", "note": "..." }`.
+- `POST /initiatives` — create a draft or published initiative for a verified organisation owned/administered by the caller.
+- `GET /initiatives` and `GET /initiatives/:id` — public discovery of published initiatives from verified organisations.
+- `PATCH /initiatives/:id/status` — organisation owner/admin changes initiative lifecycle (`draft`, `published`, `paused`, `completed`, `cancelled`). Completed and cancelled are terminal states.
+- `POST /initiatives/:id/issues/:postId` and `DELETE /initiatives/:id/issues/:postId` — link/unlink an active civic issue. The relationship is many-to-many.
+- `GET /initiatives/:id/issues` — public active issues linked to a published initiative. Anonymous-post identity and location privacy rules are retained.
+
+An initiative marked `completed` is an organisation-reported initiative status only. It does **not** mean any linked civic issue has been independently verified as resolved. Independent outcome verification and evidence review are separate future milestones.

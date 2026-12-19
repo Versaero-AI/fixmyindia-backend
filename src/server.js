@@ -35,6 +35,7 @@ const notificationRoutes = require('./modules/notifications/notification.routes'
 const whatsapp = require('./services/whatsapp');
 const whatsappRoutes = require('./modules/whatsapp/whatsapp.routes');
 const deviceRoutes = require('./modules/devices/device.routes');
+const initiativeRoutes = require('./modules/initiatives/initiative.routes');
 
 const app = express();
 
@@ -126,6 +127,7 @@ app.use('/auth', authLimiter, authRoutes);
 
 // Core app
 app.use('/posts', postRoutes);
+app.use('/initiatives', initiativeRoutes);
 // `/users` is light-limit per IP (300/min — covers the unauthenticated
 // username oracle, PRIV-08); the write budgets for votes/comments/follow/chat
 // are per-USER and live inside their route files, after authRequired (API-07).
