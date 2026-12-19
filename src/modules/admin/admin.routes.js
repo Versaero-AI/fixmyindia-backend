@@ -7,6 +7,7 @@ const { parsePagination } = require('../../lib/pagination');
 const { isRecordMissing } = require('../../lib/prismaErrors');
 const { publishUserRevocation } = require('../../lib/redis');
 const log = require('../../lib/logger');
+const { resolveKycAppeal } = require('../../lib/kycAppealLifecycle');
 
 // All routes here are admin-only
 router.use(authRequired, requireRole('admin'));
@@ -193,7 +194,6 @@ router.post('/users/:id/jurisdiction', async (req, res) => {
   }
 });
 
-module.exports = router;
 
 
 // GET /admin/organizations?verificationStatus=pending&limit=&offset=
@@ -245,3 +245,105 @@ router.post('/organizations/:id/verification', async (req, res) => {
     return res.status(500).json({ error: 'Server error' });
   }
 });
+
+// GET /admin/kyc/appeals?status=pending&limit=&offset=
+router.get('/kyc/appeals', async (req, res) => {
+  const page = parsePagination(req.query, { defaultLimit: 30 });
+  if (!page.ok) return res.status(400).json({ error: page.error });
+  const status = req.query.status || 'pending';
+  if (!['pending', 'approved', 'rejected', 'all'].includes(status)) {
+    return res.status(400).json({ error: 'Invalid appeal status' });
+  }
+  try {
+    const appeals = await prisma.kycAppeal.findMany({
+      where: status === 'all' ? {} : { status },
+      orderBy: { createdAt: 'asc' },
+      take: page.limit,
+      skip: page.offset,
+      select: {
+        id: true, reason: true, status: true, reviewNote: true,
+        reviewedAt: true, createdAt: true,
+        user: { select: { id: true, username: true, displayName: true } },
+        kyc: {
+          select: {
+            id: true, docType: true, fullName: true, nameOnDoc: true,
+            maskedDocNumber: true, status: true, rejectionReason: true, createdAt: true,
+          },
+        },
+      },
+    });
+    return res.json(appeals);
+  } catch (err) {
+    log.error({ mod: 'admin', reqId: req.id }, 'Error listing KYC appeals:', err);
+    return res.status(500).json({ error: 'Server error' });
+  }
+});
+
+// POST /admin/kyc/appeals/:id/review { decision: approve|reject, note? }
+router.post('/kyc/appeals/:id/review', async (req, res) => {
+  const { decision, note } = req.body || {};
+  if (!['approve', 'reject'].includes(decision)) {
+    return res.status(400).json({ error: 'decision must be approve or reject' });
+  }
+  if (note != null && (typeof note !== 'string' || note.trim().length > 1000)) {
+    return res.status(400).json({ error: 'note must be at most 1000 characters' });
+  }
+  const transition = resolveKycAppeal(decision);
+  const now = new Date();
+
+  try {
+    const result = await prisma.$transaction(async (tx) => {
+      const current = await tx.kycAppeal.findUnique({
+        where: { id: req.params.id },
+        select: { id: true, kycId: true, userId: true, status: true },
+      });
+      if (!current) return { kind: 'missing' };
+
+      const claimed = await tx.kycAppeal.updateMany({
+        where: { id: current.id, status: 'pending' },
+        data: {
+          status: transition.appealStatus,
+          pendingKey: null,
+          reviewNote: note ? note.trim() : null,
+          reviewedById: req.user.id,
+          reviewedAt: now,
+        },
+      });
+      if (claimed.count !== 1) return { kind: 'conflict' };
+
+      const kyc = await tx.userKyc.update({
+        where: { id: current.kycId },
+        data: {
+          status: transition.kycStatus,
+          verifiedAt: transition.verifiedAt,
+          rejectionReason: transition.rejectionReason,
+          reviewedById: req.user.id,
+          reviewedAt: now,
+        },
+        select: { id: true, status: true, verifiedAt: true, rejectionReason: true },
+      });
+
+      await tx.notification.create({
+        data: {
+          userId: current.userId,
+          type: 'kyc_appeal_review',
+          message: decision === 'approve'
+            ? 'Your KYC appeal was approved. Your identity is now verified.'
+            : 'Your KYC appeal was reviewed and not approved. Please review the decision note.',
+          data: { appealId: current.id, decision, note: note ? note.trim() : null },
+        },
+      });
+      return { kind: 'updated', appealId: current.id, status: transition.appealStatus, kyc };
+    });
+
+    if (result.kind === 'missing') return res.status(404).json({ error: 'KYC appeal not found' });
+    if (result.kind === 'conflict') return res.status(409).json({ error: 'KYC appeal has already been reviewed' });
+    return res.json(result);
+  } catch (err) {
+    if (isRecordMissing(err)) return res.status(404).json({ error: 'KYC appeal not found' });
+    log.error({ mod: 'admin', reqId: req.id }, 'Error reviewing KYC appeal:', err);
+    return res.status(500).json({ error: 'Server error' });
+  }
+});
+
+module.exports = router;

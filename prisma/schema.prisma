@@ -37,7 +37,8 @@ model User {
   handledReports    Report[]           @relation("ReportHandledBy")
 
   // NEW: KYCs this user has reviewed (as admin/mod)
-  kycsReviewed UserKyc[] @relation("KycReviewedBy")
+  kycsReviewed       UserKyc[]   @relation("KycReviewedBy")
+  kycAppealsReviewed KycAppeal[] @relation("KycAppealReviewer")
 
   following Follow[] @relation("UserFollows")
   followers Follow[] @relation("UserFollowedBy")
@@ -89,6 +90,7 @@ model User {
   // Devices & message deliveries
   devices           Device[] // 1:N devices for this user
   messageDeliveries MessageDelivery[] // delivery receipts referencing this user
+  kycAppeals        KycAppeal[]
 }
 
 model UserKyc {
@@ -122,8 +124,9 @@ model UserKyc {
 
   // Manual review (optional)
   reviewedById String?
-  reviewedBy   User?     @relation("KycReviewedBy", fields: [reviewedById], references: [id])
+  reviewedBy   User?       @relation("KycReviewedBy", fields: [reviewedById], references: [id])
   reviewedAt   DateTime?
+  appeals      KycAppeal[]
 
   @@unique([docType, docHash])
 }
@@ -699,4 +702,27 @@ model VolunteerApplication {
   @@unique([initiativeId, applicantId])
   @@index([applicantId, status, createdAt])
   @@index([initiativeId, status, createdAt])
+}
+
+// KYC appeal requests retain their review history after each decision.
+model KycAppeal {
+  id           String    @id @default(uuid())
+  kycId        String
+  userId       String
+  reason       String
+  status       String    @default("pending") // pending, approved, rejected
+  pendingKey   String?   @unique
+  reviewNote   String?
+  reviewedById String?
+  reviewedAt   DateTime?
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+
+  kyc        UserKyc @relation(fields: [kycId], references: [id], onDelete: Cascade)
+  user       User    @relation(fields: [userId], references: [id], onDelete: Restrict)
+  reviewedBy User?   @relation("KycAppealReviewer", fields: [reviewedById], references: [id], onDelete: SetNull)
+
+  @@index([status, createdAt])
+  @@index([userId, status, createdAt])
+  @@index([kycId, status, createdAt])
 }

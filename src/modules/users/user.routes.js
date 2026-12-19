@@ -6,12 +6,13 @@ const prisma = require('../../config/prisma');
 const { authRequired, optionalAuth } = require('../../middleware/auth');
 const { canViewProfile } = require('../../lib/profilePrivacy');
 const { isUniqueViolation } = require('../../lib/prismaErrors');
-const { sensitiveLimiter, wsTicketLimiter } = require('../../middleware/rateLimit');
+const { sensitiveLimiter, wsTicketLimiter, postWriteLimiter } = require('../../middleware/rateLimit');
 const { hashDoc, docHashLookupCandidates, normalizeDocNumber, validateDocNumber } = require('../../lib/docHash');
 const { validateUpload } = require('../../lib/fileType');
 const { describeProviderError } = require('../../lib/providerLog');
 const { redisFailFast, withTimeout } = require('../../lib/redis');
 const { parsePagination } = require('../../lib/pagination');
+const { canRequestKycAppeal } = require('../../lib/kycAppealLifecycle');
 const { boundedText, matchesIfPresent, oneOf, LIMITS } = require('../../lib/validators');
 
 const axios = require('axios');
@@ -450,6 +451,20 @@ router.post(
     const { docType, docNumber, fullName } = req.body;
     const file = req.file;
 
+    let pendingAppeal;
+    try {
+      pendingAppeal = await prisma.kycAppeal.findFirst({
+        where: { userId, status: 'pending' },
+        select: { id: true },
+      });
+    } catch (err) {
+      log.error({ mod: 'user', reqId: req.id }, 'Error checking pending KYC appeal:', err);
+      return res.status(500).json({ error: 'Server error' });
+    }
+    if (pendingAppeal) {
+      return res.status(409).json({ error: 'A KYC appeal is already pending review' });
+    }
+
     if (!docType || !docNumber || !fullName || !file) {
       return res.status(400).json({
         error: 'docType, docNumber, fullName and file are required',
@@ -716,6 +731,8 @@ router.post(
           status,
           rejectionReason,
           verifiedAt: status === 'verified' ? now : null,
+          reviewedById: null,
+          reviewedAt: null,
           method: 'smart_ocr',
           provider: 'cashfree',
           providerVerificationId: verificationId,
@@ -791,7 +808,14 @@ router.get('/kyc', authRequired, async (req, res) => {
 
   try {
     const kyc = await prisma.userKyc.findUnique({
-      where: { userId }
+      where: { userId },
+      include: {
+        appeals: {
+          orderBy: { createdAt: 'desc' },
+          take: 1,
+          select: { id: true, status: true, reason: true, reviewNote: true, reviewedAt: true, createdAt: true },
+        },
+      },
     });
 
     if (!kyc) {
@@ -813,7 +837,8 @@ router.get('/kyc', authRequired, async (req, res) => {
       dob: kyc.dob,
       addressSummary: kyc.addressSummary,
       maskedDocNumber: kyc.maskedDocNumber,
-      createdAt: kyc.createdAt
+      createdAt: kyc.createdAt,
+      appeal: kyc.appeals[0] || null,
     });
   } catch (err) {
     log.error({ mod: 'user' }, 'Error fetching KYC:', err);
@@ -822,6 +847,42 @@ router.get('/kyc', authRequired, async (req, res) => {
 });
 
 // ---------- E2EE Public Keys ----------
+
+// POST /users/kyc/appeal { reason }
+router.post('/kyc/appeal', authRequired, postWriteLimiter, async (req, res) => {
+  const reason = typeof req.body?.reason === 'string' ? req.body.reason.trim() : '';
+  if (reason.length < 10 || reason.length > 1000) {
+    return res.status(400).json({ error: 'reason must be between 10 and 1000 characters' });
+  }
+
+  try {
+    const kyc = await prisma.userKyc.findUnique({
+      where: { userId: req.user.id },
+      select: { id: true, status: true },
+    });
+    if (!kyc) return res.status(404).json({ error: 'No KYC found' });
+
+    const pending = await prisma.kycAppeal.findFirst({
+      where: { userId: req.user.id, status: 'pending' },
+      select: { id: true },
+    });
+    if (!canRequestKycAppeal(kyc.status, Boolean(pending))) {
+      return res.status(409).json({ error: 'A KYC appeal is only available for rejected KYC with no pending appeal' });
+    }
+
+    const appeal = await prisma.kycAppeal.create({
+      data: { kycId: kyc.id, userId: req.user.id, pendingKey: kyc.id, reason },
+      select: { id: true, status: true, createdAt: true },
+    });
+    return res.status(201).json({ success: true, appeal });
+  } catch (err) {
+    if (isUniqueViolation(err)) {
+      return res.status(409).json({ error: 'A KYC appeal is already pending review' });
+    }
+    log.error({ mod: 'user', reqId: req.id }, 'Error creating KYC appeal:', err);
+    return res.status(500).json({ error: 'Server error' });
+  }
+});
 
 // POST /users/keys
 // { publicKey, algorithm, deviceId? }

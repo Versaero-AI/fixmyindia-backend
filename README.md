@@ -542,6 +542,19 @@ GET /users/check-username?username=shakti_01
 ```
 **Authorization:** User  
 
+#### 7.4.3 Appeal a Rejected KYC Decision
+**Endpoint:** `/users/kyc/appeal`
+**Method:** `POST`
+**Description:** Request a manual review when automated KYC is rejected. The reason must be 10–1000 characters. Only one pending appeal per KYC record is allowed. A new OCR submission is blocked while an appeal is pending; after a decision, the user may submit a new appeal if KYC remains rejected.
+**Headers:** `Authorization: Bearer <token>`, `Content-Type: application/json`
+**Request Body:**
+```json
+{ "reason": "The document image was clear and the OCR result appears incorrect." }
+```
+**Success:** `201` with `{ success: true, appeal: { id, status: "pending", createdAt } }`. Missing KYC returns `404`; non-rejected KYC or an existing pending appeal returns `409`.
+**Admin review:** `GET /admin/kyc/appeals?status=pending&limit=30&offset=0` lists the queue without exposing document hashes. `POST /admin/kyc/appeals/:id/review` accepts `{ "decision": "approve" | "reject", "note": "..." }`. Review is single-shot and transactional. Approval sets KYC to `verified`; rejection keeps it `rejected`. Each appeal remains in the database as review history, and the user receives a notification. The latest appeal status and review note are included in `GET /users/kyc`.
+**Authorization:** Authenticated user for appeal; admin only for queue and decision.
+
 ---
 
 ### 7.5 Consent Management  

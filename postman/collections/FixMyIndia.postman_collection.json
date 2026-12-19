@@ -2081,6 +2081,130 @@
         }
       },
       "response": []
+    },
+    {
+      "name": "Submit KYC Appeal",
+      "id": "1e57e06e-3a9f-4e6a-8d70-2e4bfc6bca01",
+      "request": {
+        "auth": {
+          "type": "bearer",
+          "bearer": [
+            {
+              "key": "token",
+              "value": "{{userToken}}",
+              "type": "string"
+            }
+          ]
+        },
+        "method": "POST",
+        "header": [],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"reason\": \"The OCR did not capture the full document details. Please review it manually.\"\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        },
+        "url": {
+          "raw": "{{baseUrl}}/users/kyc/appeal",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "users",
+            "kyc",
+            "appeal"
+          ]
+        }
+      },
+      "response": []
+    },
+    {
+      "name": "Admin KYC Appeal Queue",
+      "id": "1e57e06e-3a9f-4e6a-8d70-2e4bfc6bca02",
+      "request": {
+        "auth": {
+          "type": "bearer",
+          "bearer": [
+            {
+              "key": "token",
+              "value": "{{adminToken}}",
+              "type": "string"
+            }
+          ]
+        },
+        "method": "GET",
+        "header": [],
+        "url": {
+          "raw": "{{baseUrl}}/admin/kyc/appeals?status=pending&limit=30&offset=0",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "admin",
+            "kyc",
+            "appeals"
+          ],
+          "query": [
+            {
+              "key": "status",
+              "value": "pending"
+            },
+            {
+              "key": "limit",
+              "value": "30"
+            },
+            {
+              "key": "offset",
+              "value": "0"
+            }
+          ]
+        }
+      },
+      "response": []
+    },
+    {
+      "name": "Admin Review KYC Appeal",
+      "id": "1e57e06e-3a9f-4e6a-8d70-2e4bfc6bca03",
+      "request": {
+        "auth": {
+          "type": "bearer",
+          "bearer": [
+            {
+              "key": "token",
+              "value": "{{adminToken}}",
+              "type": "string"
+            }
+          ]
+        },
+        "method": "POST",
+        "header": [],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"decision\": \"approve\",\n  \"note\": \"Manual review confirmed the submitted identity.\"\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        },
+        "url": {
+          "raw": "{{baseUrl}}/admin/kyc/appeals/{{appealId}}/review",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "admin",
+            "kyc",
+            "appeals",
+            "{{appealId}}",
+            "review"
+          ]
+        }
+      },
+      "response": []
     }
   ],
   "variable": [
