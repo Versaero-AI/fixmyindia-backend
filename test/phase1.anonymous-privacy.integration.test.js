@@ -847,21 +847,20 @@ test('S-7: moderator resolve of an anonymous post report does not expose the aut
   assert.equal(t.description, POST_BODY(true).description, 'issue content preserved');
   assert.equal(t.reasonRemoved, null, 'approve clears reasonRemoved');
 
-  // 4) REPORT IDENTITY — document exactly what is returned, unchanged:
-  //    the scalar reporterId stays visible (policy decision, see report §7),
-  //    there is NO nested reporter object (no phone/displayName leak).
+  // 4) REPORT IDENTITY — the moderator response is a minimal projection.
+  // Reporter identity and internal handling attribution remain in the database
+  // and privileged audit log, but are not echoed in the mutation response.
   const reportKeys = Object.keys(r.body.report).sort();
   assert.deepEqual(
     reportKeys,
-    ['actionTaken', 'createdAt', 'handledAt', 'handledById', 'id', 'reasonCode',
-     'reasonText', 'reporterId', 'status', 'targetId', 'targetType'],
-    'report field set documented and unchanged'
+    ['createdAt', 'id', 'reasonCode', 'reasonText', 'status', 'targetId', 'targetType'],
+    'report mutation response uses the documented minimal projection'
   );
-  assert.equal(r.body.report.reporterId, U.reporter.id, 'reporter visibility unchanged');
+  assert.equal(r.body.report.reporterId, undefined, 'reporter id is not echoed');
   assert.equal(r.body.report.reporter, undefined, 'no nested reporter object');
+  assert.equal(r.body.report.handledById, undefined, 'internal moderator attribution is not echoed');
+  assert.equal(r.body.report.actionTaken, undefined, 'internal action detail is not echoed');
   assert.equal(r.body.report.status, 'action_taken');
-  assert.equal(r.body.report.handledById, U.mod.id);
-  assert.equal(r.body.report.actionTaken, 'approve_post');
   assert.equal(r.body.report.targetType, 'post');
   assert.equal(r.body.report.targetId, U.postAnon.id);
 });
@@ -959,7 +958,7 @@ test('S-7: non-anonymous post report preserves the author information (compatibi
   assert.equal(t.isAnonymous, false);
   assert.equal(t.id, U.postNamed.id);
   assert.equal(t.status, 'active');
-  assert.equal(r.body.report.reporterId, U.reporter.id, 'reporter visibility unchanged');
+  assert.equal(r.body.report.reporterId, undefined, 'reporter id is not echoed by the minimal report projection');
 });
 
 test('S-7 negative control: WITHOUT the sanitizer the raw row WOULD leak the author id', { skip: SKIP }, async () => {
