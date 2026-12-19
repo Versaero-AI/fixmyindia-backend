@@ -19,3 +19,14 @@ test('volunteer application review and withdrawal return explicit projections', 
   assert.ok(withdrawal, 'withdrawal update should exist');
   assert.match(withdrawal[0], /select:\s*\{\s*id: true, status: true, updatedAt: true\s*\}/);
 });
+
+
+test('initiative status transition is atomically guarded by the previously read status', () => {
+  const start = source.indexOf("router.patch('/:id/status'");
+  const end = source.indexOf("router.post('/:id/issues/:postId'", start);
+  const block = source.slice(start, end);
+  assert.match(block, /updateMany\(\{\s*where:\s*\{\s*id:\s*current\.id,\s*status:\s*current\.status\s*\}/);
+  assert.match(block, /if \(claimed\.count !== 1\) return res\.status\(409\)/);
+  assert.match(block, /findUnique\(\{\s*where:\s*\{ id: current\.id \}/);
+  assert.doesNotMatch(block, /prisma\.initiative\.update\(/);
+});

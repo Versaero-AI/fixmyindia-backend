@@ -440,7 +440,19 @@ router.patch('/:id/status', authRequired, requireKycVerified, postWriteLimiter, 
     if (!current) return res.status(404).json({ error: 'Initiative not found' });
     if (!await managedOrganization(req.user.id, current.organizationId)) return res.status(403).json({ error: 'Only verified organisation owners or admins may update an initiative' });
     if (!canTransitionInitiativeStatus(current.status, nextStatus)) return res.status(409).json({ error: `Cannot change initiative status from ${current.status} to ${nextStatus}` });
-    const updated = await prisma.initiative.update({ where: { id: current.id }, data: { status: nextStatus }, include: { organization: { select: { id: true, name: true, slug: true } }, _count: { select: { issues: true } } } });
+    // Claim the transition against the status we just validated. Without the
+    // status predicate, two concurrent requests could both pass the lifecycle
+    // check and overwrite one another (for example publish and cancel).
+    const claimed = await prisma.initiative.updateMany({
+      where: { id: current.id, status: current.status },
+      data: { status: nextStatus },
+    });
+    if (claimed.count !== 1) return res.status(409).json({ error: 'Initiative status changed; refresh and retry' });
+    const updated = await prisma.initiative.findUnique({
+      where: { id: current.id },
+      include: { organization: { select: { id: true, name: true, slug: true } }, _count: { select: { issues: true } } },
+    });
+    if (!updated) return res.status(404).json({ error: 'Initiative not found' });
     return res.json(publicInitiativeView(updated));
   } catch (err) { log.error({ mod: 'initiatives', reqId: req.id }, 'Initiative status update failed:', err); return res.status(500).json({ error: 'Server error' }); }
 });
