@@ -24,8 +24,8 @@ router.post('/:postId', authRequired, requireKycVerified, voteWriteLimiter, asyn
     // postId used to reach the upsert, violate the FK (P2003) and surface as
     // a 500. It is a 404 — same semantics as commenting on a missing post
     // (Phase 2 finding API-01).
-    const post = await prisma.post.findUnique({
-      where: { id: postId },
+    const post = await prisma.post.findFirst({
+      where: { id: postId, status: 'active' },
       select: { id: true }
     });
     if (!post) {

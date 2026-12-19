@@ -191,6 +191,21 @@ router.get('/', async (req, res) => {
   }
 });
 
+// DELETE /posts/:id — owner-only soft delete. Non-active states stay hidden from feed/detail.
+router.delete('/:id', authRequired, postWriteLimiter, async (req, res) => {
+  try {
+    const result = await prisma.post.updateMany({
+      where: { id: req.params.id, userId: req.user.id, status: 'active' },
+      data: { status: 'deleted' },
+    });
+    if (result.count !== 1) return res.status(404).json({ error: 'Post not found' });
+    return res.json({ success: true, id: req.params.id, status: 'deleted' });
+  } catch (err) {
+    log.error({ mod: 'post', reqId: req.id }, 'Error deleting post:', err);
+    return res.status(500).json({ error: 'Server error' });
+  }
+});
+
 // GET /posts/:id
 // Same visibility rule as the public feed (GET /posts): only active posts
 // are retrievable. Removed posts must 404 here exactly as they are absent

@@ -43,6 +43,10 @@ const fakePrisma = {
       if (k === 'reset' || k.startsWith('__') || k.startsWith('$')) continue;
       delete this[k];
     }
+    this.block = {
+      findFirst: async () => null,
+      findMany: async () => [],
+    };
   }
 };
 
@@ -97,6 +101,8 @@ const commentRoutes = require('../src/modules/comments/comment.routes');
 const chatRoutes = require('../src/modules/chat/chat.routes');
 const supportRoutes = require('../src/modules/support/support.routes');
 const userRoutes = require('../src/modules/users/user.routes');
+const notificationRoutes = require('../src/modules/notifications/notification.routes');
+const postRoutes = require('../src/modules/posts/post.routes');
 const voteRoutes = require('../src/modules/votes/vote.routes');
 const adminRoutes = require('../src/modules/admin/admin.routes');
 
@@ -112,7 +118,7 @@ describe('DB-01: multi-step writes are atomic; side effects never fail the respo
 
     const created = { id: 'c-1', postId: 'p-1', userId: 'commenter', text: 'hello there' };
     fakePrisma.post = {
-      findUnique: async () => ({ id: 'p-1', userId: 'owner', description: 'issue' })
+      findFirst: async () => ({ id: 'p-1', userId: 'owner', description: 'issue' })
     };
     fakePrisma.comment = { create: async () => created };
     fakePrisma.user = { findUnique: async () => ({ displayName: 'Rita', username: 'rita' }) };
@@ -136,7 +142,7 @@ describe('DB-01: multi-step writes are atomic; side effects never fail the respo
 
     const created = { id: 'c-2', postId: 'p-1', userId: 'commenter', text: 'fine text' };
     fakePrisma.post = {
-      findUnique: async () => ({ id: 'p-1', userId: 'owner', description: 'issue' })
+      findFirst: async () => ({ id: 'p-1', userId: 'owner', description: 'issue' })
     };
     fakePrisma.comment = { create: async () => created };
     fakePrisma.user = { findUnique: async () => ({ displayName: 'Rita', username: 'rita' }) };
@@ -524,7 +530,7 @@ describe('documented status codes under simulated failure', () => {
   test('API-01: vote on a missing post → 404 and the upsert is never attempted', async () => {
     fakePrisma.reset();
     let upsertCalled = false;
-    fakePrisma.post = { findUnique: async () => null };
+    fakePrisma.post = { findFirst: async () => null };
     fakePrisma.postVote = {
       upsert: async () => {
         upsertCalled = true;
@@ -547,7 +553,7 @@ describe('documented status codes under simulated failure', () => {
 
   test('API-01: vote on an existing post keeps the documented {postId, score} response', async () => {
     fakePrisma.reset();
-    fakePrisma.post = { findUnique: async () => ({ id: 'p-1' }) };
+    fakePrisma.post = { findFirst: async () => ({ id: 'p-1' }) };
     fakePrisma.postVote = {
       upsert: async () => ({ postId: 'p-1', userId: 'u-1', voteType: 1 }),
       aggregate: async () => ({ _sum: { voteType: 2 } })
@@ -566,7 +572,7 @@ describe('documented status codes under simulated failure', () => {
 
   test('API-01: post deleted between check and upsert (P2003) → 404, not 500', async () => {
     fakePrisma.reset();
-    fakePrisma.post = { findUnique: async () => ({ id: 'p-1' }) };
+    fakePrisma.post = { findFirst: async () => ({ id: 'p-1' }) };
     fakePrisma.postVote = {
       upsert: async () => {
         throw prismaErr('P2003');
@@ -737,5 +743,293 @@ describe('OBS-03: src/ uses the structured logger exclusively', () => {
       }
     }
     assert.deepEqual(missing, [], `files logging without requiring the logger: ${missing.join(', ')}`);
+  });
+});
+
+// ===========================================================================
+// M5 — symmetric block policy and participant-scoped conversation mutes
+// ===========================================================================
+describe('M5 privacy controls', () => {
+  test('blocked pair cannot create a comment on the other user\'s post', async () => {
+    fakePrisma.reset();
+    fakePrisma.post = { findFirst: async () => ({ id: 'p-blocked', userId: 'post-owner' }) };
+    fakePrisma.block.findFirst = async () => ({ id: 'block-1' });
+    fakePrisma.comment = { create: async () => { throw new Error('comment must not be created'); } };
+
+    const handler = routeHandler(commentRoutes, 'post', '/:postId');
+    const res = mockRes();
+    await handler(mockReq({
+      method: 'POST',
+      params: { postId: 'p-blocked' },
+      body: { text: 'This should be denied' },
+      user: { id: 'commenter' },
+    }), res);
+
+    assert.equal(res.statusCode, 403);
+  });
+
+  test('blocked pair cannot read a public profile', async () => {
+    fakePrisma.reset();
+    fakePrisma.user = {
+      findUnique: async () => ({
+        id: 'profile-owner', profileVisibility: 'public', status: 'active',
+      }),
+    };
+    fakePrisma.block.findFirst = async () => ({ id: 'block-2' });
+
+    const handler = routeHandler(userRoutes, 'get', '/:id');
+    const res = mockRes();
+    await handler(mockReq({
+      method: 'GET',
+      params: { id: 'profile-owner' },
+      user: { id: 'viewer', role: 'user' },
+    }), res);
+
+    assert.equal(res.statusCode, 404, 'blocked relationship is not disclosed');
+  });
+
+  test('blocked pair cannot read public E2EE keys', async () => {
+    fakePrisma.reset();
+    fakePrisma.user = {
+      findUnique: async () => ({ id: 'key-owner', profileVisibility: 'public' }),
+    };
+    fakePrisma.block.findFirst = async () => ({ id: 'block-3' });
+
+    const handler = routeHandler(userRoutes, 'get', '/keys/:userId');
+    const res = mockRes();
+    await handler(mockReq({
+      method: 'GET',
+      params: { userId: 'key-owner' },
+      user: { id: 'viewer', role: 'user' },
+    }), res);
+
+    assert.equal(res.statusCode, 404);
+  });
+
+  test('conversation mute is participant-scoped and defaults to indefinite', async () => {
+    fakePrisma.reset();
+    fakePrisma.conversationParticipant = { findFirst: async () => ({ id: 'participant-1' }) };
+    let upsertArgs;
+    fakePrisma.conversationMute = {
+      upsert: async (args) => {
+        upsertArgs = args;
+        return { conversationId: 'conv-mute', mutedUntil: null, createdAt: new Date() };
+      },
+    };
+
+    const handler = routeHandler(chatRoutes, 'post', '/conversations/:id/mute');
+    const res = mockRes();
+    await handler(mockReq({
+      method: 'POST',
+      params: { id: 'conv-mute' },
+      body: {},
+      user: { id: 'participant-user', role: 'user' },
+    }), res);
+
+    assert.equal(res.statusCode, 200);
+    assert.equal(res.body.muted, true);
+    assert.equal(upsertArgs.create.mutedUntil, null);
+    assert.equal(upsertArgs.create.userId, 'participant-user');
+  });
+
+  test('non-participant cannot mute a conversation', async () => {
+    fakePrisma.reset();
+    fakePrisma.conversationParticipant = { findFirst: async () => null };
+    fakePrisma.conversationMute = {
+      upsert: async () => { throw new Error('must not write mute'); },
+    };
+
+    const handler = routeHandler(chatRoutes, 'post', '/conversations/:id/mute');
+    const res = mockRes();
+    await handler(mockReq({
+      method: 'POST',
+      params: { id: 'conv-private' },
+      body: {},
+      user: { id: 'outsider', role: 'user' },
+    }), res);
+
+    assert.equal(res.statusCode, 404);
+  });
+
+  test('participant can read mute state and unmute their own conversation', async () => {
+    fakePrisma.reset();
+    fakePrisma.conversationParticipant = { findFirst: async () => ({ id: 'participant-2' }) };
+    const until = new Date(Date.now() + 60_000);
+    let deleteWhere;
+    fakePrisma.conversationMute = {
+      findUnique: async () => ({ mutedUntil: until, createdAt: new Date() }),
+      deleteMany: async ({ where }) => { deleteWhere = where; return { count: 1 }; },
+    };
+
+    const get = routeHandler(chatRoutes, 'get', '/conversations/:id/mute');
+    const getRes = mockRes();
+    await get(mockReq({
+      method: 'GET',
+      params: { id: 'conv-mute' },
+      user: { id: 'participant-user', role: 'user' },
+    }), getRes);
+    assert.equal(getRes.statusCode, 200);
+    assert.equal(getRes.body.muted, true);
+    assert.equal(getRes.body.mutedUntil, until);
+
+    const del = routeHandler(chatRoutes, 'delete', '/conversations/:id/mute');
+    const delRes = mockRes();
+    await del(mockReq({
+      method: 'DELETE',
+      params: { id: 'conv-mute' },
+      user: { id: 'participant-user', role: 'user' },
+    }), delRes);
+    assert.equal(delRes.statusCode, 200);
+    assert.equal(delRes.body.muted, false);
+    assert.deepEqual(deleteWhere, { conversationId: 'conv-mute', userId: 'participant-user' });
+  });
+
+  test('mute rejects invalid and expired timestamps', async () => {
+    fakePrisma.reset();
+    const handler = routeHandler(chatRoutes, 'post', '/conversations/:id/mute');
+    for (const mutedUntil of ['not-a-date', new Date(Date.now() - 60_000).toISOString()]) {
+      const res = mockRes();
+      await handler(mockReq({
+        method: 'POST',
+        params: { id: 'conv-mute' },
+        body: { mutedUntil },
+        user: { id: 'participant-user', role: 'user' },
+      }), res);
+      assert.equal(res.statusCode, 400);
+    }
+  });
+
+  test('notification mark-read caps and validates explicit ID lists', async () => {
+    fakePrisma.reset();
+    let updateCalled = false;
+    fakePrisma.notification = {
+      updateMany: async () => { updateCalled = true; return { count: 0 }; },
+    };
+    const handler = routeHandler(notificationRoutes, 'post', '/mark-read');
+    for (const ids of [[], 'not-an-array', Array.from({ length: 501 }, (_, i) => 'id-' + i), ['valid', 42]]) {
+      updateCalled = false;
+      const res = mockRes();
+      await handler(mockReq({
+        method: 'POST', body: { ids }, user: { id: 'reader', role: 'user' },
+      }), res);
+      assert.equal(res.statusCode, 400);
+      assert.equal(updateCalled, false);
+    }
+    for (const body of [[], 'not-an-object']) {
+      updateCalled = false;
+      const res = mockRes();
+      await handler(mockReq({ method: 'POST', body, user: { id: 'reader', role: 'user' } }), res);
+      assert.equal(res.statusCode, 400);
+      assert.equal(updateCalled, false);
+    }
+  });
+
+  test('notification mark-read deduplicates explicit IDs and scopes updates to the owner', async () => {
+    fakePrisma.reset();
+    let captured;
+    fakePrisma.notification = {
+      updateMany: async ({ where, data }) => { captured = { where, data }; return { count: 2 }; },
+    };
+    const handler = routeHandler(notificationRoutes, 'post', '/mark-read');
+    const res = mockRes();
+    await handler(mockReq({
+      method: 'POST', body: { ids: ['n-1', 'n-1', 'n-2'] }, user: { id: 'reader', role: 'user' },
+    }), res);
+    assert.equal(res.statusCode, 200);
+    assert.equal(res.body.updated, 2);
+    assert.deepEqual(captured.where, { userId: 'reader', isRead: false, id: { in: ['n-1', 'n-2'] } });
+    assert.equal(captured.data.isRead, true);
+    assert.ok(captured.data.readAt instanceof Date);
+  });
+
+  test('post owner can soft-delete; another user cannot', async () => {
+    fakePrisma.reset();
+    let where;
+    let data;
+    fakePrisma.post = {
+      updateMany: async (args) => { where = args.where; data = args.data; return { count: 1 }; },
+    };
+    const handler = routeHandler(postRoutes, 'delete', '/:id');
+    const res = mockRes();
+    await handler(mockReq({ method: 'DELETE', params: { id: 'post-1' }, user: { id: 'owner', role: 'user' } }), res);
+    assert.equal(res.statusCode, 200);
+    assert.deepEqual(where, { id: 'post-1', userId: 'owner', status: 'active' });
+    assert.deepEqual(data, { status: 'deleted' });
+
+    fakePrisma.post.updateMany = async () => ({ count: 0 });
+    const denied = mockRes();
+    await handler(mockReq({ method: 'DELETE', params: { id: 'post-1' }, user: { id: 'other', role: 'user' } }), denied);
+    assert.equal(denied.statusCode, 404);
+  });
+
+  test('comment owner can soft-delete; another user cannot', async () => {
+    fakePrisma.reset();
+    let where;
+    let data;
+    fakePrisma.comment = {
+      updateMany: async (args) => { where = args.where; data = args.data; return { count: 1 }; },
+    };
+    const handler = routeHandler(commentRoutes, 'delete', '/:id');
+    const res = mockRes();
+    await handler(mockReq({ method: 'DELETE', params: { id: 'comment-1' }, user: { id: 'owner', role: 'user' } }), res);
+    assert.equal(res.statusCode, 200);
+    assert.deepEqual(where, { id: 'comment-1', userId: 'owner', status: 'active' });
+    assert.deepEqual(data, { status: 'removed' });
+
+    fakePrisma.comment.updateMany = async () => ({ count: 0 });
+    const denied = mockRes();
+    await handler(mockReq({ method: 'DELETE', params: { id: 'comment-1' }, user: { id: 'other', role: 'user' } }), denied);
+    assert.equal(denied.statusCode, 404);
+  });
+
+  test('comment listing also hides comments on a deleted post', async () => {
+    fakePrisma.reset();
+    let query;
+    fakePrisma.comment = { findMany: async (args) => { query = args; return []; } };
+    const handler = routeHandler(commentRoutes, 'get', '/post/:postId');
+    const res = mockRes();
+    await handler(mockReq({ method: 'GET', params: { postId: 'deleted-post' }, query: {} }), res);
+    assert.equal(res.statusCode, 200);
+    assert.deepEqual(query.where, { postId: 'deleted-post', status: 'active', post: { status: 'active' } });
+  });
+
+  test('staff support reply writes a structured audit row in the same transaction', async () => {
+    fakePrisma.reset();
+    let auditData;
+    fakePrisma.supportTicket = { findUnique: async () => ({ id: 'ticket-1', userId: 'requester', assignedToId: 'staff', status: 'open' }) };
+    fakePrisma.supportMessage = { create: async () => ({ id: 'message-1', ticketId: 'ticket-1', internal: false }) };
+    fakePrisma.notification = { create: async () => ({ id: 'notification-1' }) };
+    fakePrisma.moderationAction = { create: async ({ data }) => { auditData = data; return { id: 'audit-1', ...data }; } };
+    fakePrisma.$transaction = async (ops) => Promise.all(ops);
+
+    const handler = routeHandler(supportRoutes, 'post', '/tickets/:id/messages');
+    const res = mockRes();
+    await handler(mockReq({
+      method: 'POST', params: { id: 'ticket-1' }, body: { text: 'We are following up on your issue.' },
+      user: { id: 'staff', role: 'support' },
+    }), res);
+    assert.equal(res.statusCode, 200);
+    assert.equal(auditData.action, 'support_ticket_staff_reply');
+    assert.equal(auditData.sourceModule, 'support');
+    assert.equal(auditData.targetId, 'ticket-1');
+  });
+
+  test('internal support note writes a structured audit row in the same transaction', async () => {
+    fakePrisma.reset();
+    let auditData;
+    fakePrisma.supportMessage = { create: async () => ({ id: 'note-1', internal: true }) };
+    fakePrisma.moderationAction = { create: async ({ data }) => { auditData = data; return { id: 'audit-2', ...data }; } };
+    fakePrisma.$transaction = async (work) => work(fakePrisma);
+
+    const handler = routeHandler(supportRoutes, 'post', '/tickets/:id/internal-note');
+    const res = mockRes();
+    await handler(mockReq({
+      method: 'POST', params: { id: 'ticket-1' }, body: { text: 'Internal follow-up for this ticket.' },
+      user: { id: 'staff', role: 'support' },
+    }), res);
+    assert.equal(res.statusCode, 200);
+    assert.equal(auditData.action, 'support_ticket_internal_note');
+    assert.equal(auditData.sourceModule, 'support');
+    assert.equal(auditData.targetId, 'ticket-1');
   });
 });

@@ -4,6 +4,7 @@ const { redis, publishUserEvent } = require('../../lib/redis');
 const { publishUserPush } = require('../../lib/mqtt');
 const log = require('../../lib/logger');
 const metrics = require('../../lib/metrics');
+const { filterBlockedRecipients, filterMutedRecipients } = require('../../lib/blocks');
 
 // OBS-02 (Phase 2 M3): `notify_failures_total{stage}` — every stage of the
 // fan-out reports its own failures so a delivery gap is a rate on a
@@ -52,33 +53,15 @@ async function createAndPushNotifications(opts = {}) {
     return { created: 0 };
   }
 
-  // dedupe + remove actor (don't notify self)
-  const uniqueRecipients = Array.from(new Set(recipients)).filter(id => id !== actorId);
-  if (uniqueRecipients.length === 0) return { created: 0 };
-
-  // Basic block check: remove recipients who blocked actor or whom actor blocked
-  const blocks = actorId
-    ? await prisma.block.findMany({
-        where: {
-          OR: [
-            { blockerId: actorId, blockedId: { in: uniqueRecipients } },
-            { blockerId: { in: uniqueRecipients }, blockedId: actorId }
-          ]
-        }
-      })
-    : [];
-
-  const blockedSet = new Set();
-  for (const b of blocks) {
-    if (b.blockerId === actorId) blockedSet.add(b.blockedId);
-    else blockedSet.add(b.blockerId);
-  }
-  const toNotify = uniqueRecipients.filter(id => !blockedSet.has(id));
+  // Shared symmetric block policy: neither side receives activity from the other.
+  let toNotify = await filterBlockedRecipients(prisma, actorId, recipients);
   if (toNotify.length === 0) return { created: 0 };
 
-  // TODO: check user preferences / mutes here (skipIfMuted)
-
   const now = new Date();
+  if (conversationId && skipIfMuted) {
+    toNotify = await filterMutedRecipients(prisma, conversationId, toNotify, now);
+  }
+  if (toNotify.length === 0) return { created: 0 };
 
   // 1) Create Notification rows (batched with createMany for performance)
   const notificationData = toNotify.map(uId => ({

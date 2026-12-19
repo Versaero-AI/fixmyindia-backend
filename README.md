@@ -725,6 +725,13 @@ GET /posts?offset=0&limit=20&state=Odisha
 ```
 **Authorization:** None (public)  
 
+#### 7.6.4 Delete Own Post
+**Endpoint:** `/posts/{postId}`
+**Method:** `DELETE`
+**Description:** Soft-delete an active post owned by the authenticated user. The post is removed from the public feed and detail endpoint; its underlying row remains for report/audit references.
+**Success:** `200` with `{ success: true, id, status: "deleted" }`. Missing, inactive or non-owned posts return `404`.
+**Authorization:** Post owner
+
 ---
 
 ### 7.7 Voting  
@@ -807,6 +814,13 @@ GET /posts?offset=0&limit=20&state=Odisha
 ]
 ```
 **Authorization:** None (public)  
+
+#### 7.8.3 Delete Own Comment
+**Endpoint:** `/comments/{commentId}`
+**Method:** `DELETE`
+**Description:** Soft-delete an active comment owned by the authenticated user. The comment is excluded from subsequent comment lists; the row remains for report/audit references. Comments on a deleted post are also hidden.
+**Success:** `200` with `{ success: true, id, status: "removed" }`. Missing, inactive or non-owned comments return `404`.
+**Authorization:** Comment owner
 
 ---
 
@@ -940,6 +954,8 @@ GET /posts?offset=0&limit=20&state=Odisha
 ```
 **Authorization:** User  
 
+**Block policy:** A block in either direction prevents new follows and conversations, comments on the other user's posts, access to the other user's public profile and E2EE public keys, and notification fan-out between the pair. Blocked profile/key lookups return 404 so the relationship is not disclosed. Existing conversation history is not deleted by blocking.
+
 ---
 
 ### 7.11 Notifications  
@@ -1001,7 +1017,7 @@ GET /posts?offset=0&limit=20&state=Odisha
   "updated": 2
 }
 ```
-**Notes:** With no `ids`, all unread notifications for the user are marked read. Rate-limited: **120 mark-read requests per minute per user** (§6).
+**Notes:** With no `ids`, all unread notifications for the user are marked read. When supplied, `ids` must be a non-empty array of at most **500** strings (each 1–128 characters); duplicates are collapsed. Rate-limited: **120 mark-read requests per minute per user** (§6).
 
 **Authorization:** User  
 
@@ -1128,6 +1144,30 @@ GET /posts?offset=0&limit=20&state=Odisha
 ```
 **Notes:** `ciphertext` is required and capped at **64 KB**; `type` must be one of `text` | `image` | `file` | `audio` | `video`; `mediaUrl`, when present, must be a `/files/<name>` path produced by the upload endpoint **by the sender** (absolute URLs, `..` and uploads owned by someone else are refused with **400** — upload chat attachments with `?visibility=private`). A block in either direction between sender and any participant returns **403** and nothing is stored. Other participants are notified in real time over WebSocket / MQTT.  
 **Authorization:** User  
+
+#### 7.12.5 Get Conversation Mute State
+**Endpoint:** `/chat/conversations/{conversationId}/mute`
+**Method:** `GET`
+**Description:** Read the authenticated participant's mute state for this conversation.
+**Success:** `200` with `{ muted: boolean, mutedUntil: ISO-8601 | null }`. An indefinite mute returns `mutedUntil: null`; an expired timed mute returns `muted: false`. Non-participants receive `404`.
+**Authorization:** Conversation participant
+
+#### 7.12.6 Mute Conversation
+**Endpoint:** `/chat/conversations/{conversationId}/mute`
+**Method:** `POST`
+**Request Body:** Omit `mutedUntil` or set it to `null` for an indefinite mute; supply a future ISO-8601 timestamp for a timed mute.
+```json
+{ "mutedUntil": "2027-01-01T00:00:00.000Z" }
+```
+**Success:** `200` with `{ muted: true, conversationId, mutedUntil, createdAt }`. Invalid or past dates return `400`; non-participants receive `404`. Repeating the request updates the existing mute.
+**Notes:** Muting suppresses future DM notification rows and push events for this participant only. It does not block message delivery or hide messages in the conversation.
+**Authorization:** Conversation participant
+
+#### 7.12.7 Unmute Conversation
+**Endpoint:** `/chat/conversations/{conversationId}/mute`
+**Method:** `DELETE`
+**Success:** `200` with `{ success: true, muted: false }`. Non-participants receive `404`.
+**Authorization:** Conversation participant
 
 ---
 
@@ -1520,7 +1560,7 @@ GET /posts?offset=0&limit=20&state=Odisha
   ]
 }
 ```
-**Notes:** Non-staff callers see only their own tickets (403 otherwise) and internal messages are filtered out.  
+**Notes:** Non-staff callers see only their own tickets (403 otherwise) and internal messages are filtered out. Staff ticket payloads intentionally omit the requester's phone number; use the ticket conversation for follow-up. Staff replies and internal notes are recorded in the privileged audit log without copying message text into the audit reason.
 **Authorization:** User (own tickets) or Support  
 
 #### 7.17.4 Reply to Ticket  

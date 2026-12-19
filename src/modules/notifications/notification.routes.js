@@ -7,6 +7,8 @@ const { parsePagination } = require('../../lib/pagination');
 const { notificationWriteLimiter } = require('../../middleware/rateLimit');
 const log = require('../../lib/logger');
 
+const MAX_MARK_READ_IDS = 500;
+
 // GET /notifications?unreadOnly=true&limit=&offset=
 router.get('/', authRequired, async (req, res) => {
   const userId = req.user.id;
@@ -56,11 +58,24 @@ router.get('/count', authRequired, async (req, res) => {
 // auth (keyed by account).
 router.post('/mark-read', authRequired, notificationWriteLimiter, async (req, res) => {
   const userId = req.user.id;
-  const { ids } = req.body || {};  // ✅ safe destructure if body is undefined
+  if (req.body !== undefined && req.body !== null &&
+      (typeof req.body !== 'object' || Array.isArray(req.body))) {
+    return res.status(400).json({ error: 'Request body must be a JSON object' });
+  }
+  const { ids } = req.body || {};
 
   const where = { userId, isRead: false };
-  if (Array.isArray(ids) && ids.length > 0) {
-    where.id = { in: ids };
+  if (ids !== undefined) {
+    if (!Array.isArray(ids) || ids.length === 0) {
+      return res.status(400).json({ error: 'ids must be a non-empty array when provided' });
+    }
+    if (ids.length > MAX_MARK_READ_IDS) {
+      return res.status(400).json({ error: 'Too many notification IDs; maximum is 500' });
+    }
+    if (ids.some((id) => typeof id !== 'string' || id.length < 1 || id.length > 128)) {
+      return res.status(400).json({ error: 'Each notification ID must be a string of 1–128 characters' });
+    }
+    where.id = { in: Array.from(new Set(ids)) };
   }
 
   try {

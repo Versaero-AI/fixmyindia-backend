@@ -860,7 +860,23 @@ Existing test suite covers all changes (no new test files needed — M4 is optim
 
 ## M5 — Privacy & Lifecycle
 
-*Pending — not started.*
+### Progress update (2026-12-19)
+
+**Implemented in the current working tree; awaiting final M5 verification and commit:**
+
+- **PRIV-02 block matrix:** extracted a shared symmetric block policy (src/lib/blocks.js). Follow, conversation creation, comment creation, public profile reads, E2EE key reads and notification fan-out now use the same either-direction rule. Blocked profile/key reads return 404 to avoid disclosing the relationship.
+- **PRIV-05 conversation mutes:** participant-scoped GET/POST/DELETE /chat/conversations/:id/mute routes support indefinite and timed mutes. DM notification fan-out now skips active mutes, including both notification rows and push delivery; expired timed mutes stop suppressing notifications. Mutes do not block message delivery or hide conversation history.
+- **Documentation and Postman:** added all three mute operations and documented block semantics. Postman lint passes.
+- **API-06 owner deletion:** added owner-scoped soft-delete routes for posts and comments. Deleted posts disappear from feed/detail; their comments are hidden. Deleted comments are excluded from comment lists. Rows remain for report/audit references.
+- **API-06 notification ID cap:** mark-read accepts either no ID list (mark all unread) or a non-empty list capped at 500 valid string IDs. Duplicate IDs are collapsed and updates remain scoped to the authenticated owner.
+- **PRIV-09 phone minimisation:** removed requester phone numbers from moderator report queues and support ticket list/detail payloads. Support follow-up stays in the ticket conversation; staff public replies and internal notes now create structured audit rows in the same transaction, without copying message text into the audit reason.
+- **PRIV-04 support coverage:** staff replies and internal notes are now audited as privileged support actions; assignment and status changes were already audited. The message/note write and audit row commit atomically.
+- **Regression coverage:** five shared-policy helper tests and fourteen route-level M5 unit tests cover symmetric blocking, notification filtering, comment/profile/key denial, participant-only mute/unmute, timestamp validation, notification ID validation, owner-scoped soft deletion, and audited support replies/notes.
+
+**Verification so far:** the full unit suite passes **364/364**. The full integration suite passed **77/77** after the block/mute and phone-minimisation changes. Owner-delete and support-reply audit additions have focused route-level coverage; a final full integration rerun remains outstanding. Postman lint passes with 75 requests. No purge/anonymisation job has been implemented: DB-08 remains gated on a written retention policy and owner sign-off (PRIV-10). Production databases have not been touched.
+
+**Remaining M5 items:** public status-field review (client usage check first), API response-shape normalization, government anonymous-user visibility decision, written retention policy, and (only after approval) purge/retention jobs.
+
 
 ---
 

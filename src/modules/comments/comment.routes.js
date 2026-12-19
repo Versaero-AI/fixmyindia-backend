@@ -8,6 +8,7 @@ const { commentWriteLimiter } = require('../../middleware/rateLimit');
 const { parsePagination } = require('../../lib/pagination');
 const { boundedText, LIMITS } = require('../../lib/validators');
 const log = require('../../lib/logger');
+const { hasBlockBetween } = require('../../lib/blocks');
 
 // simple username pattern: @username
 const MENTION_REGEX = /@([a-z0-9_]{3,20})/gi;
@@ -28,13 +29,16 @@ router.post('/:postId', authRequired, requireKycVerified, commentWriteLimiter, a
   }
 
   try {
-    const post = await prisma.post.findUnique({
-      where: { id: postId },
+    const post = await prisma.post.findFirst({
+      where: { id: postId, status: 'active' },
       select: { id: true, userId: true, description: true }
     });
 
     if (!post) {
       return res.status(404).json({ error: 'Post not found' });
+    }
+    if (post.userId && await hasBlockBetween(prisma, userId, post.userId)) {
+      return res.status(403).json({ error: 'Commenting is not allowed due to a block between users' });
     }
 
     const comment = await prisma.comment.create({
@@ -125,6 +129,21 @@ router.post('/:postId', authRequired, requireKycVerified, commentWriteLimiter, a
   }
 });
 
+// DELETE /comments/:id — owner-only soft delete; the row remains for audit/report references.
+router.delete('/:id', authRequired, commentWriteLimiter, async (req, res) => {
+  try {
+    const result = await prisma.comment.updateMany({
+      where: { id: req.params.id, userId: req.user.id, status: 'active' },
+      data: { status: 'removed' },
+    });
+    if (result.count !== 1) return res.status(404).json({ error: 'Comment not found' });
+    return res.json({ success: true, id: req.params.id, status: 'removed' });
+  } catch (err) {
+    log.error({ mod: 'comment', reqId: req.id }, 'Error deleting comment:', err);
+    return res.status(500).json({ error: 'Server error' });
+  }
+});
+
 // GET /comments/post/:postId
 // API-02: paginated (default 50, cap 100) — the list was previously
 // unbounded, so a post with thousands of comments could not be paged at all.
@@ -140,7 +159,8 @@ router.get('/post/:postId', async (req, res) => {
     const comments = await prisma.comment.findMany({
       where: {
         postId,
-        status: 'active'
+        status: 'active',
+        post: { status: 'active' },
       },
       orderBy: { createdAt: 'asc' },
       take: page.limit,

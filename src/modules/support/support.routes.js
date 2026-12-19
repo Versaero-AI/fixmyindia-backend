@@ -223,6 +223,15 @@ router.post('/tickets/:id/messages', authRequired, async (req, res) => {
                     }
                 }
             }));
+            ops.push(createPrivilegedAudit(prisma, req, {
+                sourceModule: 'support',
+                targetType: 'support_ticket',
+                targetId: ticket.id,
+                action: 'support_ticket_staff_reply',
+                reason: 'Staff sent a public reply through the support ticket',
+                before: { internal: false },
+                after: { internal: false },
+            }));
         } else if (ticket.assignedToId) {
             ops.push(prisma.notification.create({
                 data: {
@@ -431,13 +440,25 @@ router.post('/tickets/:id/internal-note', authRequired, staffOnly, async (req, r
     if (noteErr) return res.status(400).json({ error: noteErr });
 
     try {
-        const msg = await prisma.supportMessage.create({
-            data: {
-                ticketId,
-                senderId: staffId,
-                text,
-                internal: true
-            }
+        const msg = await prisma.$transaction(async (tx) => {
+            const created = await tx.supportMessage.create({
+                data: {
+                    ticketId,
+                    senderId: staffId,
+                    text,
+                    internal: true
+                }
+            });
+            await createPrivilegedAudit(tx, req, {
+                sourceModule: 'support',
+                targetType: 'support_ticket',
+                targetId: ticketId,
+                action: 'support_ticket_internal_note',
+                reason: 'Staff added an internal support note',
+                before: { internalNoteAdded: false },
+                after: { internalNoteAdded: true },
+            });
+            return created;
         });
 
         res.json(msg);

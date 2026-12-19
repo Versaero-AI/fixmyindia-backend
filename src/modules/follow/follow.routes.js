@@ -7,6 +7,7 @@ const { canViewProfile } = require('../../lib/profilePrivacy');
 const { followWriteLimiter } = require('../../middleware/rateLimit');
 const { parsePagination } = require('../../lib/pagination');
 const log = require('../../lib/logger');
+const { hasBlockBetween } = require('../../lib/blocks');
 
 // POST /follow/:userId  → follow a user
 // followWriteLimiter: per-USER write budget (API-07) — POST and DELETE share
@@ -30,17 +31,8 @@ router.post('/:userId', authRequired, requireKycVerified, followWriteLimiter, as
       return res.status(403).json({ error: 'Cannot follow this user' });
     }
 
-    // Check for existing block either way
-    const block = await prisma.block.findFirst({
-      where: {
-        OR: [
-          { blockerId: followerId, blockedId: followingId },
-          { blockerId: followingId, blockedId: followerId },
-        ],
-      },
-    });
-
-    if (block) {
+    // A block in either direction prevents a new follow.
+    if (await hasBlockBetween(prisma, followerId, followingId)) {
       return res
         .status(403)
         .json({ error: 'Follow not allowed due to block between users' });

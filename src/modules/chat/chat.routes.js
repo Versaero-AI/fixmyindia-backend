@@ -7,6 +7,7 @@ const { notifyRecipients } = require('./notify'); // adjust path if needed
 const { parsePagination } = require('../../lib/pagination');
 const { chatWriteLimiter } = require('../../middleware/rateLimit');
 const log = require('../../lib/logger');
+const { hasBlockBetween } = require('../../lib/blocks');
 
 // Message types a client may send (schema: text, image, file, etc.).
 const MESSAGE_TYPES = ['text', 'image', 'file', 'audio', 'video'];
@@ -33,19 +34,6 @@ async function ensureParticipant(conversationId, userId) {
   return !!participant;
 }
 
-// True when EITHER user has blocked the other (same rule as follow).
-async function isBlockedBetween(aId, bId) {
-  const block = await prisma.block.findFirst({
-    where: {
-      OR: [
-        { blockerId: aId, blockedId: bId },
-        { blockerId: bId, blockedId: aId }
-      ]
-    }
-  });
-  return !!block;
-}
-
 // POST /chat/conversations
 // { userId: "<other_user_id>" }
 // Creates (or returns existing) 1-1 conversation between me and other user
@@ -66,7 +54,7 @@ router.post('/conversations', authRequired, requireKycVerified, chatWriteLimiter
   // returning an already-existing one, so a blocked pair cannot resume a
   // thread through this endpoint.
   try {
-    if (await isBlockedBetween(meId, userId)) {
+    if (await hasBlockBetween(prisma, meId, userId)) {
       return res.status(403).json({ error: 'Conversation not allowed due to block between users' });
     }
   } catch (err) {
@@ -187,6 +175,70 @@ router.get('/conversations', authRequired, async (req, res) => {
   } catch (err) {
     log.error({ mod: 'chat' }, 'Error listing conversations:', err);
     res.status(500).json({ error: 'Server error' });
+  }
+});
+
+// GET /chat/conversations/:id/mute — only a conversation participant can inspect their own mute.
+router.get('/conversations/:id/mute', authRequired, async (req, res) => {
+  try {
+    if (!await ensureParticipant(req.params.id, req.user.id)) {
+      return res.status(404).json({ error: 'Conversation not found' });
+    }
+    const mute = await prisma.conversationMute.findUnique({
+      where: { conversationId_userId: { conversationId: req.params.id, userId: req.user.id } },
+      select: { mutedUntil: true, createdAt: true },
+    });
+    return res.json({ muted: Boolean(mute && (!mute.mutedUntil || mute.mutedUntil > new Date())), mutedUntil: mute?.mutedUntil || null });
+  } catch (err) {
+    log.error({ mod: 'chat', reqId: req.id }, 'Error reading conversation mute:', err);
+    return res.status(500).json({ error: 'Server error' });
+  }
+});
+
+// POST /chat/conversations/:id/mute { mutedUntil?: ISO-8601 }
+// Omit mutedUntil for an indefinite mute.
+router.post('/conversations/:id/mute', authRequired, chatWriteLimiter, async (req, res) => {
+  const rawUntil = req.body?.mutedUntil;
+  let mutedUntil = null;
+  if (rawUntil !== undefined && rawUntil !== null) {
+    if (typeof rawUntil !== 'string' || !Number.isFinite(Date.parse(rawUntil))) {
+      return res.status(400).json({ error: 'mutedUntil must be a valid ISO-8601 date or null' });
+    }
+    mutedUntil = new Date(rawUntil);
+    if (mutedUntil <= new Date()) {
+      return res.status(400).json({ error: 'mutedUntil must be in the future' });
+    }
+  }
+  try {
+    if (!await ensureParticipant(req.params.id, req.user.id)) {
+      return res.status(404).json({ error: 'Conversation not found' });
+    }
+    const mute = await prisma.conversationMute.upsert({
+      where: { conversationId_userId: { conversationId: req.params.id, userId: req.user.id } },
+      update: { mutedUntil },
+      create: { conversationId: req.params.id, userId: req.user.id, mutedUntil },
+      select: { conversationId: true, mutedUntil: true, createdAt: true },
+    });
+    return res.status(200).json({ muted: true, ...mute });
+  } catch (err) {
+    log.error({ mod: 'chat', reqId: req.id }, 'Error muting conversation:', err);
+    return res.status(500).json({ error: 'Server error' });
+  }
+});
+
+// DELETE /chat/conversations/:id/mute
+router.delete('/conversations/:id/mute', authRequired, chatWriteLimiter, async (req, res) => {
+  try {
+    if (!await ensureParticipant(req.params.id, req.user.id)) {
+      return res.status(404).json({ error: 'Conversation not found' });
+    }
+    await prisma.conversationMute.deleteMany({
+      where: { conversationId: req.params.id, userId: req.user.id },
+    });
+    return res.json({ success: true, muted: false });
+  } catch (err) {
+    log.error({ mod: 'chat', reqId: req.id }, 'Error unmuting conversation:', err);
+    return res.status(500).json({ error: 'Server error' });
   }
 });
 

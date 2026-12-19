@@ -19,6 +19,7 @@ const axios = require('axios');
 const multer = require('multer');
 const FormData = require('form-data');
 const log = require('../../lib/logger');
+const { hasBlockBetween } = require('../../lib/blocks');
 const upload = multer({ limits: { fileSize: 10 * 1024 * 1024 } }); // in-memory upload, 10MB max (README §6)
 
 // ---------- Cashfree config ----------
@@ -985,6 +986,9 @@ router.get('/keys/:userId', optionalAuth, async (req, res) => {
     if (!owner) {
       return res.status(404).json({ error: 'User not found' });
     }
+    if (req.user && await hasBlockBetween(prisma, req.user.id, userId)) {
+      return res.status(404).json({ error: 'User not found' });
+    }
     if (!canViewProfile(req.user, owner)) {
       return res.status(403).json({ error: 'Private profile' });
     }
@@ -1227,6 +1231,9 @@ router.get('/:id', optionalAuth, async (req, res) => {
     });
 
     if (!user) return res.status(404).json({ error: 'User not found' });
+    if (req.user && await hasBlockBetween(prisma, req.user.id, userId)) {
+      return res.status(404).json({ error: 'User not found' });
+    }
 
     if (!canViewProfile(req.user, user)) {
       return res.status(403).json({ error: 'Private profile' });
