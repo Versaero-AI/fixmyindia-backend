@@ -8,6 +8,7 @@ const { parsePagination } = require('../../lib/pagination');
 const { chatWriteLimiter } = require('../../middleware/rateLimit');
 const log = require('../../lib/logger');
 const { hasBlockBetween } = require('../../lib/blocks');
+const { matchesIfPresent, intInRange, LIMITS } = require('../../lib/validators');
 
 // Message types a client may send (schema: text, image, file, etc.).
 const MESSAGE_TYPES = ['text', 'image', 'file', 'audio', 'video'];
@@ -334,6 +335,10 @@ router.post('/conversations/:id/messages', authRequired, chatWriteLimiter, async
   if (!MESSAGE_TYPES.includes(type)) {
     return res.status(400).json({ error: `Invalid type (allowed: ${MESSAGE_TYPES.join(', ')})` });
   }
+  const mimeError = matchesIfPresent(mediaMimeType, LIMITS.mediaMimeType, 'mediaMimeType');
+  if (mimeError) return res.status(400).json({ error: mimeError });
+  const sizeError = intInRange(mediaSizeBytes, { min: 0, max: LIMITS.mediaSizeMax, name: 'mediaSizeBytes' });
+  if (sizeError) return res.status(400).json({ error: sizeError });
   if (Buffer.byteLength(ciphertext, 'utf8') > MAX_CIPHERTEXT_BYTES) {
     return res.status(400).json({ error: `ciphertext must be at most ${MAX_CIPHERTEXT_BYTES} bytes` });
   }
