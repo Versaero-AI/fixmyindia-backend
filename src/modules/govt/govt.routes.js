@@ -281,8 +281,24 @@ router.post('/posts/:id/events', authRequired, govtWriteLimiter, govtOnly, async
       if (has('delivery_recorded')) return res.status(409).json({ error: 'Delivery has already been recorded; use a separate follow-up workflow for another attempt' });
       uploadId = upload.id;
     }
-    const row = await prisma.governmentCaseEvent.create({ data: { postId: post.id, actorId: req.user.id, eventType: b.eventType, authorityName: b.authorityName ? b.authorityName.trim() : null, channel: b.channel ? b.channel.trim() : null, reference: b.reference ? b.reference.trim() : null, note: b.note ? b.note.trim() : null, uploadId }, select: { id: true, eventType: true, authorityName: true, channel: true, reference: true, note: true, createdAt: true } });
-    return res.status(201).json(row);
+    // Serialize event creation on the parent post. The lifecycle is append-only,
+    // but its preconditions must be re-read under a row lock or concurrent
+    // acknowledgement/no-response requests could both succeed.
+    const result = await prisma.$transaction(async tx => {
+      await tx.$queryRaw`SELECT "id" FROM "Post" WHERE "id" = ${post.id} FOR UPDATE`;
+      const latestEvents = await tx.governmentCaseEvent.findMany({ where: { postId: post.id }, orderBy: { createdAt: 'asc' }, select: { eventType: true, createdAt: true } });
+      if (!canCreateGovernmentCaseEvent(b.eventType, latestEvents)) return { conflict: true };
+      if (b.eventType === 'delivery_recorded') {
+        const upload = await tx.upload.findFirst({ where: { id: b.uploadId, ownerId: req.user.id, visibility: 'private' }, select: { id: true } });
+        if (!upload) return { missingUpload: true };
+        uploadId = upload.id;
+      }
+      const row = await tx.governmentCaseEvent.create({ data: { postId: post.id, actorId: req.user.id, eventType: b.eventType, authorityName: b.authorityName ? b.authorityName.trim() : null, channel: b.channel ? b.channel.trim() : null, reference: b.reference ? b.reference.trim() : null, note: b.note ? b.note.trim() : null, uploadId }, select: { id: true, eventType: true, authorityName: true, channel: true, reference: true, note: true, createdAt: true } });
+      return { row };
+    });
+    if (result.missingUpload) return res.status(404).json({ error: 'Owned private delivery evidence upload not found' });
+    if (result.conflict) return res.status(409).json({ error: 'The required preceding government case event is missing or this event already exists' });
+    return res.status(201).json(result.row);
   } catch (err) {
     if (err.code === 'P2002') return res.status(409).json({ error: 'This government case event has already been recorded' });
     log.error({ mod: 'govt', reqId: req.id }, 'Government event creation failed:', err); return res.status(500).json({ error: 'Server error' });

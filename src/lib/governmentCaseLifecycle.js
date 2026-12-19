@@ -3,7 +3,7 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 function canCreateGovernmentCaseEvent(next, events, now = new Date()) {
   const has = type => events.some(event => event.eventType === type);
   if (next === 'delivery_recorded') return !has('delivery_recorded');
-  if (next === 'acknowledged') return has('delivery_recorded');
+  if (next === 'acknowledged') return has('delivery_recorded') && !has('acknowledged') && !has('no_response_recorded');
   if (next === 'assigned') return has('acknowledged');
   if (next === 'action_reported') return has('assigned');
   if (next === 'resolution_reported') return has('action_reported');

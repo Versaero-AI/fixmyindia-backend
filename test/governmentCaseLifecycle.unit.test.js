@@ -25,3 +25,9 @@ test('resolution verification is independent and cannot be repeated', () => {
   assert.equal(canIndependentlyVerifyResolution(report, 'moderator', true), false);
   assert.equal(canIndependentlyVerifyResolution(ev('action_reported'), 'moderator', false), false);
 });
+test('acknowledgement is single-use and mutually exclusive with no-response', () => {
+  const delivery = ev('delivery_recorded', new Date(0));
+  assert.equal(canCreateGovernmentCaseEvent('acknowledged', [delivery]), true);
+  assert.equal(canCreateGovernmentCaseEvent('acknowledged', [delivery, ev('acknowledged')]), false);
+  assert.equal(canCreateGovernmentCaseEvent('acknowledged', [delivery, ev('no_response_recorded')]), false);
+});
