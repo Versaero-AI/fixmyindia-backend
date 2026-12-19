@@ -1,4 +1,3 @@
-# FixMyIndia — Product Functional Completeness Audit
 
 **Type:** Independent, READ-ONLY product-functional audit.
 **Repository:** `Versaero-AI/fixmyindia-backend`
@@ -628,3 +627,26 @@ The only filesystem write performed by this audit is the creation of this report
 
 **STOP — audit only.** No implementation, no migration, no checklist update,
 no commit. Awaiting explicit human review and approval before any further work.
+
+
+## 15. Remediation update — 2026-12-19
+
+This section records implementation work completed after the original audit snapshot. It supersedes the earlier open/partial status for the findings listed below; the original evidence and counts above remain historical.
+
+| Finding | Current status | Implementation evidence |
+|---|---|---|
+| S-1 anonymous author leak on post creation | **RESOLVED** | The create response uses `publicPostView()`, which masks the author identifier and applies anonymous-location approximation. |
+| S-2 anonymous author leak in government queue | **RESOLVED** | Government queue and status responses use the same public post sanitizer. |
+| S-3 missing privileged audit trail | **RESOLVED** | Structured `ModerationAction` snapshots now record actor, role, module, request ID, target, action, reason and before/after state. Admins can query `GET /admin/audit-log`. |
+| S-4 KYC review dead end | **RESOLVED** | Users can submit a rejected-KYC appeal; admins can list and decide appeals; users can read the latest decision. Review updates and audit records are transactional. |
+| S-5 reporter phone in moderation queue | **RESOLVED** | Reporter phone is no longer selected or returned by the moderator queue. |
+| S-6 requester phone in support views | **RESOLVED** | Requester phone is no longer selected or returned by support ticket list/detail responses. |
+| S-7 unbounded notification ID list | **RESOLVED** | Mark-read accepts at most 500 IDs, validates each ID and de-duplicates the list before the database update. |
+| S-8 arbitrary government status transitions | **OPEN** | A transition state machine is still required. |
+| S-9 account retention/purge design | **OPEN** | Soft deletion remains; no purge job should be added before a retention policy and owner approval. |
+| S-10 duplicate conversation race | **OPEN / REVIEW** | Verify whether the current conversation creation path has a database-backed uniqueness guarantee before closing. |
+| S-12 unused ConversationMute table | **IN PROGRESS** | Block/mute integration is present in the current working tree but is not yet committed as of this update. |
+| S-14 government resolution basis | **OPEN** | A recorded evidence/attribution basis is still required before a government user can assert resolution. |
+| Owner-scoped post/comment deletion | **OPEN** | The audit found no owner delete endpoints; implement only with explicit soft-delete and visibility semantics. |
+
+**Next security priorities:** define the government status transition and resolution-basis rules; design owner-scoped post/comment soft deletion; agree the account-retention policy before any purge/anonymisation worker. The in-progress block/mute work should be committed and regression-tested separately before its status is changed to resolved.
