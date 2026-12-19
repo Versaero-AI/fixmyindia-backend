@@ -265,6 +265,10 @@ async function createFixtures() {
     description: 'Phase 1 admin-location responder lifecycle fixture',
     isAnonymous: true
   });
+  await makePost('postAdminStatus', {
+    description: 'Phase 1 admin-location admin status response fixture',
+    isAnonymous: true
+  });
   // A second state: the admin may act on it, an Odisha responder may not.
   await makePost('postKerala', {
     description: 'Phase 1 admin-location cross-state fixture',
@@ -531,7 +535,8 @@ test('ADM-3: every surface an ADMIN can reach (feed, detail, listing, status) st
   assert.equal(list.status, 200);
   surfaces.push(['admin: govt listing row', list.body.find((p) => p.id === U.postAnon.id)]);
 
-  const status = await api(`/govt/posts/${U.postAnon.id}/status`, {
+  await prepareAcknowledgement(U.postAdminStatus.id, U.admin);
+  const status = await api(`/govt/posts/${U.postAdminStatus.id}/status`, {
     method: 'POST',
     token: mintToken(U.admin),
     body: { govtStatus: 'acknowledged' }

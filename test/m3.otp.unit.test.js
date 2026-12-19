@@ -16,6 +16,8 @@ process.env.OTP_SEND_TIMEOUT_MS = '250';
 process.env.JWT_SECRET = process.env.JWT_SECRET || 'm3-otp-unit-test-secret-'.repeat(3);
 
 const { test } = require('node:test');
+const otpTestKeepAlive = setInterval(() => {}, 1000);
+test.after(() => clearInterval(otpTestKeepAlive));
 const assert = require('node:assert/strict');
 const jwt = require('jsonwebtoken');
 

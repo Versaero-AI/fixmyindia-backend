@@ -320,6 +320,9 @@ after(async () => {
     if (created.devices.length) {
       await prisma.device.deleteMany({ where: { id: { in: created.devices } } }).catch(() => {});
     }
+    if (created.users.length) {
+      await prisma.moderationAction.deleteMany({ where: { moderatorId: { in: created.users } } }).catch(() => {});
+    }
     for (const id of created.users) {
       await redis.del(`user:events:${id}`).catch(() => {});
       await redis.del(`user:sockets:${id}`).catch(() => {});
