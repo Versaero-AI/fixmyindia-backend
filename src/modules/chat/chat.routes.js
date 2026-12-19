@@ -105,7 +105,7 @@ router.post('/conversations', authRequired, requireKycVerified, chatWriteLimiter
         },
         select: selectConversation,
       });
-      return res.status(201).json(conversation);
+      return res.json(conversation);
     } catch (createErr) {
       // Concurrent creator won the unique pairKey race. Return that canonical
       // row rather than surfacing a 500 or creating a second thread.
