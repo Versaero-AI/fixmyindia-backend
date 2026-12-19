@@ -37,18 +37,52 @@ const EXT_TYPES = {
   '.pdf': 'application/pdf'
 };
 
-// Create the layout with least-privilege permissions:
-//   public  0755 (served by the app user only anyway; the HTTP layer is the
-//                  access control, this is defence in depth)
+// Create the layout with least-privilege permissions AND re-assert them on
+// every boot (README §9.11):
+//   root    0755
+//   public  0755, its files 0644 (served by the app user only anyway; the
+//                   HTTP layer is the access control, this is defence in depth)
 //   private 0700, its files 0600 — even a local shell user without the app
-//                  account cannot read restricted files.
+//                   account cannot read restricted files.
+//
+// Why chmod and not just mkdir's `mode`: mkdir's mode is (a) masked by the
+// process umask and (b) IGNORED entirely for a directory that already exists,
+// so neither a restored volume (README §9.8), a container recreation with a
+// pre-seeded volume, nor manual tampering would ever be corrected by mkdir
+// alone. chmod is what actually guarantees the posture at startup. Every
+// chmod is best-effort (an exotic filesystem or a foreign-owned file must
+// never prevent boot) and file modes are only re-asserted inside public/ and
+// private/ — legacy root files are deliberately left untouched because their
+// visibility is not yet classified by the backfill (§9.12).
 function ensureUploadDirs() {
   fs.mkdirSync(UPLOADS_ROOT, { recursive: true, mode: 0o755 });
   fs.mkdirSync(PUBLIC_DIR, { recursive: true, mode: 0o755 });
   fs.mkdirSync(PRIVATE_DIR, { recursive: true, mode: 0o700 });
+  chmodBestEffort(UPLOADS_ROOT, 0o755);
+  chmodBestEffort(PUBLIC_DIR, 0o755);
+  chmodBestEffort(PRIVATE_DIR, 0o700);
+  reassertFileModes(PUBLIC_DIR, 0o644);
+  reassertFileModes(PRIVATE_DIR, 0o600);
+}
+
+function chmodBestEffort(target, mode) {
   try {
-    fs.chmodSync(PRIVATE_DIR, 0o700);
-  } catch { /* best effort on exotic filesystems */ }
+    fs.chmodSync(target, mode);
+  } catch { /* best effort on exotic filesystems / foreign-owned files */ }
+}
+
+// Re-assert the documented mode for every REGULAR file directly inside dir.
+// Symlinks are never touched (chmod would follow them out of the tree) and a
+// directory we cannot read is skipped rather than fatal.
+function reassertFileModes(dir, mode) {
+  let entries;
+  try {
+    entries = fs.readdirSync(dir, { withFileTypes: true });
+  } catch { return; }
+  for (const entry of entries) {
+    if (!entry.isFile()) continue;
+    chmodBestEffort(path.join(dir, entry.name), mode);
+  }
 }
 
 function isValidName(name) {

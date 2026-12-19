@@ -2,10 +2,11 @@
 const express = require('express');
 const router = express.Router();
 const prisma = require('../../config/prisma');
-const { authRequired, requireKycVerified } = require('../../middleware/auth');
+const { authRequired, requireKycVerified, optionalAuth } = require('../../middleware/auth');
 const { postWriteLimiter } = require('../../middleware/rateLimit');
 const { parsePagination } = require('../../lib/pagination');
 const { boundedText, matchesIfPresent, LIMITS } = require('../../lib/validators');
+const { publicPostView, ownerPostView } = require('../../lib/locationPrivacy');
 const log = require('../../lib/logger');
 
 // India bounds (approx)
@@ -113,7 +114,18 @@ router.post('/', authRequired, requireKycVerified, postWriteLimiter, async (req,
       },
     });
 
-    res.json(post);
+    // S-1 (Phase 1 audit): the create response MUST apply the same anonymous
+    // masking as the feed and detail endpoints. The raw row carries `userId`,
+    // which handed the author's identity back to the caller — including to
+    // the author themselves on a shared device, and to anyone who can read
+    // the response. The database row is untouched.
+    //
+    // LOC-1 (location privacy): the coordinates are APPROXIMATED for an
+    // anonymous post even though this caller is the author — response bodies
+    // get logged, cached and screenshotted, so the precise point is not
+    // echoed here. The author retrieves the original coordinates on demand
+    // from GET /posts/:id as the authenticated owner (ownerPostView).
+    res.json(publicPostView(post));
   } catch (err) {
     log.error({ mod: 'post' }, 'Error creating post:', err);
     res.status(500).json({ error: 'Server error' });
@@ -161,18 +173,16 @@ router.get('/', async (req, res) => {
       },
     });
 
-    // Mask author info for anonymous posts (and avoid leaking userId)
-    const safePosts = posts.map((p) => {
-      const { userId, ...rest } = p;
-      if (p.isAnonymous) {
-        return {
-          ...rest,
-          user: null,
-          userId: null,
-        };
-      }
-      return p;
-    });
+    // Mask author info for anonymous posts (and avoid leaking userId).
+    // Shared helper (src/lib/postSanitizer.js) — identical behaviour to the
+    // previous inline version, now also used by the create response and the
+    // government listing so the paths cannot drift apart.
+    //
+    // LOC-2 (location privacy): the public feed additionally receives
+    // APPROXIMATE coordinates for anonymous posts (src/lib/locationPrivacy.js)
+    // so the precise point of an anonymous report is never world-readable.
+    // Non-anonymous posts are byte-identical to before.
+    const safePosts = posts.map(publicPostView);
 
     res.json(safePosts);
   } catch (err) {
@@ -185,7 +195,15 @@ router.get('/', async (req, res) => {
 // Same visibility rule as the public feed (GET /posts): only active posts
 // are retrievable. Removed posts must 404 here exactly as they are absent
 // from the feed — previously any status was returned to anyone.
-router.get('/:id', async (req, res) => {
+//
+// optionalAuth (LOC-3): the caller's identity can only GRANT access, never
+// take it away — no token, an invalid token or a banned account all degrade
+// to the ordinary anonymous view exactly as before, so public reads are
+// unaffected. When a valid token IS present and belongs to the post's owner,
+// the original coordinates of their own anonymous report are returned
+// (approved policy §B). Ownership is derived exclusively from the verified
+// token (`req.user.id`) — no query parameter or body field is consulted.
+router.get('/:id', optionalAuth, async (req, res) => {
   try {
     const id = req.params.id;
 
@@ -208,13 +226,16 @@ router.get('/:id', async (req, res) => {
 
     if (!post) return res.status(404).json({ error: 'Not found' });
 
-    const { userId, ...rest } = post;
-
-    const safePost = post.isAnonymous
-      ? { ...rest, user: null, userId: null }
-      : post;
-
-    res.json(safePost);
+    // Shared helper (src/lib/postSanitizer.js) — same anonymous masking as
+    // the feed, the create response and the government listing.
+    //
+    // LOC-4 (location privacy): identity is masked for EVERYONE (including
+    // the owner — knowing you authored a post must not be re-derivable from
+    // the payload), while the coordinates are exact ONLY for the authenticated
+    // owner of this very post. Everyone else sees the 2-dp approximation.
+    // Non-anonymous posts are identical on both branches.
+    const isOwner = !!(req.user && req.user.id === post.userId);
+    res.json(isOwner ? ownerPostView(post) : publicPostView(post));
   } catch (err) {
     log.error({ mod: 'post' }, 'Error fetching post:', err);
     res.status(500).json({ error: 'Server error' });

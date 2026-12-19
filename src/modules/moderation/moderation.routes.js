@@ -7,6 +7,7 @@ const { reportLimiter } = require('../../middleware/rateLimit');
 const { parsePagination } = require('../../lib/pagination');
 const { boundedText, LIMITS } = require('../../lib/validators');
 const { isUniqueViolation, isRecordMissing } = require('../../lib/prismaErrors');
+const { publicPostView } = require('../../lib/locationPrivacy');
 const log = require('../../lib/logger');
 
 // PRIV-03: the reported target must actually exist. targetId is a bare
@@ -232,9 +233,28 @@ router.post('/reports/:id/resolve', authRequired, requireRole('MODERATOR'), asyn
         .json({ error: 'Report has already been resolved' });
     }
 
+    // S-7 (Phase 1 follow-up): for a POST target, `targetUpdated` is the
+    // FULL raw Prisma Post row — including the author's `userId`. A moderator
+    // resolving a report on an anonymous post would be handed the author's
+    // identity, defeating the masking applied on every other Post response.
+    // publicPostView() removes it from the RESPONSE ONLY: the row returned by
+    // the transaction is untouched, the DB relationship, the report claim, the
+    // moderation-action audit row and the approve/remove behaviour are all
+    // unchanged. Non-anonymous posts come back byte-identical, and comment /
+    // user targets are deliberately NOT routed through the helper so their
+    // response behaviour cannot change.
+    //
+    // LOC-5 (location privacy): publicPostView() ALSO approximates the
+    // coordinates of an anonymous post. Ordinary moderation does not carry an
+    // operational need for the precise point (approved policy §E), so the
+    // moderator panel sees the 2-dp location like any other public reader.
+    // Exact coordinates for an anonymous post are NOT revealed here.
+    const safeTarget =
+      report.targetType === 'post' ? publicPostView(outcome.targetUpdated) : outcome.targetUpdated;
+
     res.json({
       report: outcome.report,
-      targetUpdated: outcome.targetUpdated
+      targetUpdated: safeTarget
     });
   } catch (err) {
     if (err && err.code === 'P2025') {

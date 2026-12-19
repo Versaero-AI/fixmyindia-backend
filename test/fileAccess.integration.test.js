@@ -750,13 +750,20 @@ test('legacy root files: backfill classifies them and public media keeps working
   });
   created.posts.push(post.id);
 
-  const run = spawnSync(process.execPath, ['scripts/backfill-uploads.js'], {
+  // Dry run is the default; executing the classification needs both gates
+  // (--apply --confirm) plus the script's own environment safety check.
+  const run = spawnSync(process.execPath, ['scripts/backfill-uploads.js', '--apply', '--confirm'], {
     cwd: REPO_ROOT,
     env: { ...process.env, DATABASE_URL: TEST_DATABASE_URL },
     encoding: 'utf8'
   });
   assert.equal(run.status, 0, 'backfill must succeed:\n' + run.stdout + run.stderr);
-  assert.match(run.stdout, /Upload rows created\s+: [1-9]\d*/);
+  assert.match(
+    run.stdout,
+    /planned publish-clean\s+: [1-9]\d*/,
+    'the clean legacy PNG is planned for byte-identical publication:\n' + run.stdout
+  );
+  assert.match(run.stdout, /completed\s+: [1-9]\d*/, 'the apply reports the completed publication');
 
   // Referenced → classified public → moved into uploads/public/ → served.
   const row = await prisma.upload.findUnique({ where: { storageName: legacyName } });

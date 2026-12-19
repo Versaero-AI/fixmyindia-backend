@@ -303,10 +303,16 @@ async function createFixtures() {
 // ---------------------------------------------------------------------------
 // Upload / KYC helpers
 // ---------------------------------------------------------------------------
-const PNG_BYTES = Buffer.concat([
-  Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
-  Buffer.from('0123456789abcdef')
-]);
+// A GENUINE metadata-free 1x1 PNG (IHDR/IDAT/IEND). This used to be a
+// magic-byte stub (signature + ASCII) which the pre-sanitisation upload path
+// accepted on sniffing alone; the public-image sanitisation layer (final
+// correction 2) walks the real container, so the fixture must be a real
+// image. Every assertion in this file is unchanged — the stub contradicted
+// this very test's own name ("accepts a genuine PNG").
+const PNG_BYTES = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+  'base64'
+);
 const JPEG_BYTES = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.from('0123456789abcdef')]);
 const PDF_BYTES = Buffer.from('%PDF-1.4\n1 0 obj\nfixture');
 const TEXT_BYTES = Buffer.from('hello world, this is definitely not a document');

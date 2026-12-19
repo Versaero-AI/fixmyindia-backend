@@ -2152,9 +2152,11 @@ docker compose pull && docker compose build
 # 3. Apply the schema change (adds the Upload table — additive, §9.4).
 docker compose run --rm api npx prisma migrate deploy
 
-# 4. Classify + move legacy files (preview first, then apply).
-docker compose run --rm api node scripts/backfill-uploads.js --dry-run
+# 4. Classify + move legacy files. The DRY RUN is the default (read-only):
+#    review its report, then execute with the two safety gates. (--apply
+#    alone is refused with exit 2; the environment is also checked.)
 docker compose run --rm api node scripts/backfill-uploads.js
+docker compose run --rm api node scripts/backfill-uploads.js --apply --confirm
 
 # 5. Start the new stack.
 docker compose up -d
@@ -2168,9 +2170,11 @@ docker compose up -d
 
 - Referenced by ≥1 chat message → `visibility='private'`; referenced only by posts/avatars → `visibility='public'`.
 - `ownerId` = the single unique owner among post authors / avatar owners / message senders; ambiguous or missing → `null` (access is then granted only through conversation participation, never invented).
-- Moves each referenced file from `uploads/` into `uploads/public/` or `uploads/private/` and fixes its mode (`0644` / `0600`).
+- Moves each referenced file from `uploads/` into `uploads/public/` or `uploads/private/` and fixes its mode (`0644` / `0600`). Restricted evidence is moved **byte-intact** — private files are never rewritten.
+- **Public evidence is sanitised before it is published** (same sanitizer as new uploads, §9.11): EXIF/GPS, PNG text chunks, WebP EXIF/XMP and GIF comment/XMP extensions are stripped, and the ORIGINAL is preserved first at `uploads/private/<name>.orig<ext>` (mode `0600`) with a matching PRIVATE `Upload` row. Content is verified against the extension — a `.jpg` holding PNG bytes is never moved — and anything that cannot be published safely (PDFs, whose public publication is restricted, and malformed images) is reported for manual review and gets **no row** (fail closed: 404).
+- No clobber, no guessing: the destination is checked before every rename; one failing file never stops the run; a failure is either rolled back with the restore verified by read-back, or reported CRITICAL with every retained copy listed (the preserved original is never lost); an interrupted run resumes on the next run, and a publish killed between publication and source cleanup is finished automatically when — and only when — every byte proves that history. A name found in two directories without provable history is reported as `duplicate_copies` for manual review, never auto-merged.
 - Files that nothing references (**orphans**) are only **listed**: they get no row and are therefore never served (404) — access permissions are never invented from missing metadata. Review them and re-upload or classify manually if they are legitimate.
-- Rows that already exist are skipped; a legacy file whose bytes still sit in the root is moved into place on re-run.
+- Rows that already exist and **agree** with the classification are kept (the file is verified, its mode fixed); rows that **disagree** (`row_conflict:visibility|owner|mime|size`) are reported and left untouched.
 
 **Until the backfill runs, legacy files are deliberately not served** (fail-safe 404 — an unclassified file has no proven visibility). This is why step 4 is part of the upgrade, not optional. **Rolling back to the previous image** restores the old `express.static` behaviour — the entire `uploads/` directory becomes world-readable again; prefer rolling forward, and remove any `Upload` rows you no longer want the new code to enforce only if you also accept that exposure.
 

@@ -6,6 +6,7 @@ const path = require('path');
 const fs = require('fs');
 const { authRequired } = require('../../middleware/auth');
 const { isAllowedMime, validateUpload } = require('../../lib/fileType');
+const { isSanitizableImage, sanitizeImage } = require('../../lib/imageSanitizer');
 const prisma = require('../../config/prisma');
 const log = require('../../lib/logger');
 const {
@@ -107,6 +108,30 @@ router.post('/upload', authRequired, upload.single('file'), async (req, res) => 
     return res.status(415).json({ error: 'Unsupported file type', reason: check.reason });
   }
 
+  // ---------------------------------------------------------------------------
+  // PDF publication restriction (evidence privacy remediation §3).
+  //
+  // A PDF carries metadata that cannot be removed byte-safely without a
+  // maintained PDF library (none is a dependency): an XMP packet, the /Info
+  // document dictionary (Author, Title, Producer, CreationDate), GPS /
+  // identity fields, embedded-file streams and incremental-update history
+  // that keeps earlier revisions of every edited document. Naive string
+  // replacement or byte deletion corrupts cross-reference tables and can
+  // silently keep metadata reachable in the remaining revisions.
+  //
+  // So public PDF uploads are RESTRICTED rather than sanitised: the staged
+  // file is discarded and nothing is published. PDFs remain fully available
+  // as PRIVATE evidence through the existing authorisation path — the
+  // restriction removes only world-readable publication.
+  // ---------------------------------------------------------------------------
+  if (visibility === 'public' && check.mime === 'application/pdf') {
+    await discard(req.file.path);
+    return res.status(415).json({
+      error: 'Unsupported file type',
+      reason: 'pdf_publication_restricted'
+    });
+  }
+
   let filePath = req.file.path;
   let filename = req.file.filename;
 
@@ -126,48 +151,181 @@ router.post('/upload', authRequired, upload.single('file'), async (req, res) => 
     }
   }
 
+  // ---------------------------------------------------------------------------
+  // Public-image sanitisation (final location-privacy correction 2).
+  //
+  // A PUBLIC image is served world-readable at GET /files/<name>, so its OWN
+  // EXIF is part of the public surface: GPS coordinates, Make/Model, body
+  // serial numbers and the embedded thumbnail would re-identify the exact
+  // incident location and defeat every API rounding rule
+  // (src/lib/locationPrivacy.js). Masking the lat/lng columns is not enough —
+  // the photograph carries its own location inside the file.
+  //
+  // Before anything is placed in uploads/public/:
+  //   * the container is walked and every metadata region is dropped
+  //     (LOSSLESS: scan data / IDAT / image chunks are copied byte-for-byte,
+  //     so visual content and quality are provably untouched);
+  //   * sanitised bytes -> uploads/public/<name>   (0644, world-readable)
+  //   * ORIGINAL bytes   -> uploads/private/<name> (0600, never published)
+  //     plus its own PRIVATE Upload row, so the uploader keeps retrieval
+  //     through the EXISTING /files/:name permission path (owner, or a
+  //     conversation participant — in practice owner only, since no message
+  //     ever references the ".orig" name). No new endpoint, no schema change.
+  //   * if the container cannot be walked with confidence the upload is
+  //     REJECTED (415) and nothing at all is published — a processing failure
+  //     must never fall back to serving the original bytes.
+  //
+  // Private uploads are untouched (they are never world-readable), and a
+  // public image with NO removable metadata keeps the original code path
+  // byte-for-byte — `sanitised` stays null, so existing behaviour for clean
+  // files is unchanged.
+  // ---------------------------------------------------------------------------
+  let sanitised = null;
+  let originalName = null;
+  if (visibility === 'public' && isSanitizableImage(check.mime)) {
+    // Fail closed on a sanitizer EXCEPTION too: a thrown error must behave
+    // exactly like {ok:false} — discard the staged file, publish nothing,
+    // answer with an error. It must never fall through to the placement
+    // branch below, which would move the UNSANITISED bytes into public/.
+    let result;
+    try {
+      result = sanitizeImage(buffer, check.mime);
+    } catch (err) {
+      log.error({ mod: 'storage' }, 'image sanitiser threw:', err);
+      await discard(filePath);
+      return res.status(415).json({
+        error: 'Unsupported file type',
+        reason: 'image_sanitization_failed:exception'
+      });
+    }
+    if (!result.ok) {
+      log.warn(
+        { mod: 'storage' },
+        `image sanitisation refused this upload (${result.reason}) — nothing published`
+      );
+      await discard(filePath);
+      return res.status(415).json({
+        error: 'Unsupported file type',
+        reason: `image_sanitization_failed:${result.reason}`
+      });
+    }
+    if (result.changed) {
+      const ext = path.extname(filename);
+      sanitised = result.buffer;
+      originalName = filename.slice(0, filename.length - ext.length) + '.orig' + ext;
+    }
+  }
+
   // Final placement: public files move out of the private staging dir.
   const finalDir = visibility === 'public' ? PUBLIC_DIR : PRIVATE_DIR;
   const finalPath = path.join(finalDir, filename);
-  try {
-    if (filePath !== finalPath) {
-      await fs.promises.rename(filePath, finalPath);
+  const originalPath = originalName ? path.join(PRIVATE_DIR, originalName) : null;
+
+  if (sanitised) {
+    // Two files now exist: the preserved original (private, 0600) and the
+    // sanitised derivative (public, 0644). All-or-nothing — any failure here
+    // removes BOTH, so a half-published pair is never left addressable.
+    try {
+      if (filePath !== originalPath) {
+        await fs.promises.rename(filePath, originalPath);
+      }
+      await fs.promises.chmod(originalPath, 0o600);
+      await fs.promises.writeFile(finalPath, sanitised, { mode: 0o644 });
+      await fs.promises.chmod(finalPath, 0o644);
+    } catch (err) {
+      log.error({ mod: 'storage' }, 'Error placing sanitised upload:', err);
+      await discard(filePath);
+      await discard(originalPath);
+      await discard(finalPath);
+      return res.status(500).json({ error: 'Server error' });
     }
-    // Least-privilege file modes (defence in depth alongside the HTTP layer).
-    await fs.promises.chmod(finalPath, visibility === 'public' ? 0o644 : 0o600);
-  } catch (err) {
-    log.error({ mod: 'storage' }, 'Error placing uploaded file:', err);
-    await discard(filePath);
-    return res.status(500).json({ error: 'Server error' });
+  } else {
+    try {
+      if (filePath !== finalPath) {
+        await fs.promises.rename(filePath, finalPath);
+      }
+      // Least-privilege file modes (defence in depth alongside the HTTP layer).
+      await fs.promises.chmod(finalPath, visibility === 'public' ? 0o644 : 0o600);
+    } catch (err) {
+      log.error({ mod: 'storage' }, 'Error placing uploaded file:', err);
+      await discard(filePath);
+      return res.status(500).json({ error: 'Server error' });
+    }
   }
 
   // The Upload row is the source of truth for every later read. If it cannot
   // be written the file must not remain addressable — delete it and fail.
   try {
-    await prisma.upload.create({
-      data: {
-        storageName: filename,
-        visibility,
-        ownerId: req.user.id,
-        mimeType: check.mime, // verified content type, not client claim
-        sizeBytes: req.file.size
-      }
-    });
+    if (sanitised) {
+      // Both rows commit together: the public derivative and the preserved
+      // original must never end up half-recorded (bytes without an
+      // authorisation row, or a row without its bytes).
+      await prisma.$transaction([
+        prisma.upload.create({
+          data: {
+            storageName: filename,
+            visibility,
+            ownerId: req.user.id,
+            mimeType: check.mime, // verified content type, not client claim
+            sizeBytes: sanitised.length
+          }
+        }),
+        prisma.upload.create({
+          data: {
+            storageName: originalName,
+            visibility: 'private', // owner-only through the existing path
+            ownerId: req.user.id,
+            mimeType: check.mime,
+            sizeBytes: buffer.length
+          }
+        })
+      ]);
+    } else {
+      await prisma.upload.create({
+        data: {
+          storageName: filename,
+          visibility,
+          ownerId: req.user.id,
+          mimeType: check.mime, // verified content type, not client claim
+          sizeBytes: req.file.size
+        }
+      });
+    }
   } catch (err) {
     log.error({ mod: 'storage' }, 'Error recording upload:', err);
-    await discard(finalPath);
+    if (sanitised) {
+      // Belt and braces: $transaction already rolls back, but never leave a
+      // name addressable if a row somehow landed.
+      await prisma.upload
+        .deleteMany({ where: { storageName: { in: [filename, originalName] } } })
+        .catch(() => {});
+      await discard(filePath);
+      await discard(originalPath);
+      await discard(finalPath);
+    } else {
+      await discard(finalPath);
+    }
     return res.status(500).json({ error: 'Server error' });
   }
 
   const relativePath = '/files/' + filename;
 
-  res.json({
+  const body = {
     path: relativePath,               // store this in DB (imageUrl / mediaUrl)
     visibility,                       // "public" | "private" — how it will be served
     originalName: req.file.originalname,
-    size: req.file.size,
+    size: sanitised ? sanitised.length : req.file.size, // bytes actually at `path`
     mimeType: check.mime              // verified content type, not client claim
-  });
+  };
+  if (sanitised) {
+    // The public copy was stripped of its EXIF; the untouched original is
+    // kept behind its own PRIVATE row. Only the uploader can read it — this
+    // response (sent to that uploader alone) is the sole place its name is
+    // disclosed. The public URL never resolves to the original bytes.
+    body.sanitized = true;
+    body.originalPath = '/files/' + originalName;
+  }
+  res.json(body);
 });
 
 module.exports = router;

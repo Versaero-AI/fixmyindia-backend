@@ -166,6 +166,16 @@ app.use((err, req, res, next) => {
   log.error({ mod: 'http', reqId: req.id, method: req.method, path: req.path }, err);
   metrics.inc('http_errors_total', {}, 1);
   if (res.headersSent) return next(err);
+  // multer's size-limit error carries no HTTP status of its own (it would
+  // surface as a bare 500). Map it to 413: the upload was rejected mid-body,
+  // multer removes its own partial file, and nothing is ever published.
+  if (err.name === 'MulterError' && err.code === 'LIMIT_FILE_SIZE') {
+    return res.status(413).json({
+      error: 'PAYLOAD_TOO_LARGE',
+      message: 'Uploaded file exceeds the 10MB limit (README §6).',
+      reqId: req.id
+    });
+  }
   res.status(err.status || 500).json({
     error: err.code || 'INTERNAL_ERROR',
     message: process.env.NODE_ENV === 'production' ? 'Internal server error.' : err.message,
