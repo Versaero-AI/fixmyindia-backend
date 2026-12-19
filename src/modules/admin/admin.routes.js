@@ -266,7 +266,14 @@ router.get('/organizations', async (req, res) => {
     const rows = await prisma.organization.findMany({
       where: verificationStatus === 'all' ? {} : { verificationStatus },
       orderBy: { createdAt: 'asc' }, take: page.limit, skip: page.offset,
-      include: { owner: { select: { id: true, username: true, displayName: true } } }
+      select: {
+        id: true, name: true, slug: true, description: true,
+        registrationNumber: true, website: true, contactEmail: true,
+        contactPhone: true, state: true, district: true, focusAreas: true,
+        verificationStatus: true, verificationNote: true, ownerId: true,
+        verifiedAt: true, createdAt: true, updatedAt: true,
+        owner: { select: { id: true, username: true, displayName: true } }
+      }
     });
     return res.json(rows);
   } catch (err) {
