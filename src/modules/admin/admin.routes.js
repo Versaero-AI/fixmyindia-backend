@@ -84,6 +84,9 @@ router.post('/users/:id/role', async (req, res) => {
       const user = await tx.user.update({
         where: { id: userId },
         data: { role },
+        // Admins need confirmation of the role change, not private account,
+        // KYC or lifecycle diagnostics from the full Prisma row.
+        select: { id: true, username: true, displayName: true, role: true, status: true },
       });
       if (current.role !== role) {
         await createPrivilegedAudit(tx, req, {
@@ -134,7 +137,10 @@ router.post('/users/:id/status', async (req, res) => {
           status,
           disabledAt: status === 'disabled' ? new Date() : null,
           deletedAt: status === 'deleted' ? new Date() : null
-        }
+        },
+        // Keep operational timestamps and private account data out of the
+        // status-change response; the status itself is the required outcome.
+        select: { id: true, username: true, displayName: true, role: true, status: true },
       });
       if (current.status !== status) {
         await createPrivilegedAudit(tx, req, {
