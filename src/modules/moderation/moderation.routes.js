@@ -204,9 +204,20 @@ router.post('/reports/:id/resolve', authRequired, requireRole('MODERATOR'), asyn
           data: { status: 'removed' }
         });
       } else if (report.targetType === 'user') {
+        // Moderators need the ban outcome, not the target's account record.
+        // An unrestricted Prisma update returned phone, KYC and other private
+        // columns to the moderation client. Keep this response explicit.
         targetUpdated = await tx.user.update({
           where: { id: report.targetId },
-          data: { status: 'banned' }
+          data: { status: 'banned' },
+          select: {
+            id: true,
+            username: true,
+            displayName: true,
+            role: true,
+            status: true,
+            createdAt: true,
+          },
         });
       }
 
