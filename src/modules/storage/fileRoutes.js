@@ -153,7 +153,7 @@ async function outcomeReviewerAllowed(storageName, userId) {
   const reviewer = await prisma.user.findUnique({ where: { id: userId }, select: { role: true, status: true } });
   if (!reviewer || !['moderator', 'admin'].includes(reviewer.role) || reviewer.status !== 'active') return false;
   const evidence = await prisma.initiativeMilestoneEvidence.findFirst({
-    where: { upload: { storageName }, milestone: { outcomeVerification: { status: 'pending' } } },
+    where: { upload: { storageName }, milestone: { outcomeVerifications: { some: { status: 'pending' } } } },
     select: { milestone: { select: { initiative: { select: { organizationId: true } } } } }
   });
   if (!evidence) return false;

@@ -559,20 +559,20 @@ model InitiativeIssue {
 // Organisation-reported delivery milestones. Completion here is self-reported;
 // independent outcome verification is a separate workflow and model.
 model InitiativeMilestone {
-  id                  String                         @id @default(uuid())
-  initiativeId        String
-  createdById         String
-  title               String
-  description         String?
-  status              String                         @default("planned") // planned, in_progress, completed
-  targetDate          DateTime?
-  completedAt         DateTime?
-  createdAt           DateTime                       @default(now())
-  updatedAt           DateTime                       @updatedAt
-  initiative          Initiative                     @relation(fields: [initiativeId], references: [id], onDelete: Cascade)
-  createdBy           User                           @relation("InitiativeMilestoneCreator", fields: [createdById], references: [id], onDelete: Restrict)
-  evidence            InitiativeMilestoneEvidence[]
-  outcomeVerification InitiativeOutcomeVerification?
+  id                   String                          @id @default(uuid())
+  initiativeId         String
+  createdById          String
+  title                String
+  description          String?
+  status               String                          @default("planned") // planned, in_progress, completed
+  targetDate           DateTime?
+  completedAt          DateTime?
+  createdAt            DateTime                        @default(now())
+  updatedAt            DateTime                        @updatedAt
+  initiative           Initiative                      @relation(fields: [initiativeId], references: [id], onDelete: Cascade)
+  createdBy            User                            @relation("InitiativeMilestoneCreator", fields: [createdById], references: [id], onDelete: Restrict)
+  evidence             InitiativeMilestoneEvidence[]
+  outcomeVerifications InitiativeOutcomeVerification[]
 
   @@index([initiativeId, status, createdAt])
 }
@@ -597,7 +597,7 @@ model InitiativeMilestoneEvidence {
 // reviewer must be a moderator/admin outside the initiative organisation.
 model InitiativeOutcomeVerification {
   id            String              @id @default(uuid())
-  milestoneId   String              @unique
+  milestoneId   String
   requestedById String
   reviewedById  String?
   status        String              @default("pending") // pending, verified, rejected, needs_more_evidence
@@ -610,6 +610,7 @@ model InitiativeOutcomeVerification {
   reviewedBy    User?               @relation("OutcomeVerificationReviewer", fields: [reviewedById], references: [id], onDelete: SetNull)
 
   @@index([status, createdAt])
+  @@index([milestoneId, status, createdAt])
 }
 
 // Contribution attribution is a claim by the initiative owner. A linked

@@ -11,7 +11,7 @@ const { publicPostView } = require('../../lib/locationPrivacy');
 const { canTransitionInitiativeStatus } = require('../../lib/initiativeLifecycle');
 const { canTransitionVolunteerStatus } = require('../../lib/volunteerLifecycle');
 const { canTransitionMilestoneStatus } = require('../../lib/initiativeMilestoneLifecycle');
-const { canReviewOutcomeVerification } = require('../../lib/initiativeOutcomeVerificationLifecycle');
+const { canReviewOutcomeVerification, canRequestOutcomeVerification } = require('../../lib/initiativeOutcomeVerificationLifecycle');
 
 const slug = (value) => `${String(value).toLowerCase().normalize('NFKD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 60) || 'initiative'}-${crypto.randomBytes(4).toString('hex')}`;
 const optional = (value) => value == null || value === '' ? null : String(value).trim();
@@ -256,10 +256,14 @@ router.post('/:id/milestones/:milestoneId/verification', authRequired, requireKy
     if (milestone.status !== 'completed') return res.status(409).json({ error: 'Only organisation-reported completed milestones can be submitted for verification' });
     const evidenceCount = await prisma.initiativeMilestoneEvidence.count({ where: { milestoneId: milestone.id } });
     if (!evidenceCount) return res.status(409).json({ error: 'Attach at least one private evidence upload before requesting verification' });
+    const previousRequests = await prisma.initiativeOutcomeVerification.findMany({ where: { milestoneId: milestone.id }, select: { status: true } });
+    const previousStatuses = previousRequests.map(request => request.status);
+    if (previousStatuses.includes('verified')) return res.status(409).json({ error: 'This milestone already has an independently verified outcome' });
+    if (!canRequestOutcomeVerification(previousStatuses)) return res.status(409).json({ error: 'A verification request is already pending for this milestone' });
     const row = await prisma.initiativeOutcomeVerification.create({ data: { milestoneId: milestone.id, requestedById: req.user.id, requestNote }, select: { id: true, milestoneId: true, status: true, requestNote: true, createdAt: true } });
     return res.status(201).json(row);
   } catch (err) {
-    if (err.code === 'P2002') return res.status(409).json({ error: 'A verification request already exists for this milestone' });
+    if (err.code === 'P2002') return res.status(409).json({ error: 'A verification request is already pending for this milestone' });
     log.error({ mod: 'initiatives', reqId: req.id }, 'Outcome verification request failed:', err); return res.status(500).json({ error: 'Server error' });
   }
 });
@@ -267,7 +271,7 @@ router.post('/:id/milestones/:milestoneId/verification', authRequired, requireKy
 // Public status exposes the independent decision, not private evidence or reviewer identity.
 router.get('/:id/milestones/:milestoneId/verification', async (req, res) => {
   try {
-    const row = await prisma.initiativeOutcomeVerification.findFirst({ where: { milestoneId: req.params.milestoneId, milestone: { initiativeId: req.params.id, initiative: { status: 'published', organization: { verificationStatus: 'verified' } } } }, select: { status: true, createdAt: true, reviewedAt: true } });
+    const row = await prisma.initiativeOutcomeVerification.findFirst({ where: { milestoneId: req.params.milestoneId, milestone: { initiativeId: req.params.id, initiative: { status: 'published', organization: { verificationStatus: 'verified' } } } }, orderBy: { createdAt: 'desc' }, select: { status: true, createdAt: true, reviewedAt: true } });
     if (!row) return res.status(404).json({ error: 'Verification record not found' });
     return res.json(row);
   } catch (err) { log.error({ mod: 'initiatives', reqId: req.id }, 'Outcome verification status lookup failed:', err); return res.status(500).json({ error: 'Server error' }); }
