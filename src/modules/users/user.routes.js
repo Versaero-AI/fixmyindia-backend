@@ -811,11 +811,18 @@ router.get('/kyc', authRequired, async (req, res) => {
   try {
     const kyc = await prisma.userKyc.findUnique({
       where: { userId },
-      include: {
+      select: {
+        id: true, status: true, docType: true, fullName: true,
+        method: true, provider: true, verifiedAt: true, rejectionReason: true,
+        aadhaarLast4: true, nameOnDoc: true, dob: true, addressSummary: true,
+        maskedDocNumber: true, createdAt: true,
         appeals: {
           orderBy: { createdAt: 'desc' },
           take: 1,
-          select: { id: true, status: true, reason: true, reviewNote: true, reviewedAt: true, createdAt: true },
+          select: {
+            id: true, status: true, reason: true, reviewNote: true,
+            reviewedAt: true, createdAt: true,
+          },
         },
       },
     });
