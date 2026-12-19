@@ -28,7 +28,6 @@ function withTimeout(promise, ms, label = 'redis') {
       err.code = 'ETIMEDOUT';
       reject(err);
     }, ms);
-    if (typeof timer.unref === 'function') timer.unref();
   });
   // Promise.race attaches handlers to both inputs, so the loser settling later
   // can never surface as an unhandled rejection.

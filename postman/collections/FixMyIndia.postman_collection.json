@@ -2835,6 +2835,114 @@
         }
       },
       "response": []
+    },
+    {
+      "name": "Delta Sync",
+      "id": "8366c1e1-22e3-4d29-9c83-dc2bde10c0ec",
+      "request": {
+        "auth": {
+          "type": "bearer",
+          "bearer": [
+            {
+              "key": "token",
+              "value": "{{token}}",
+              "type": "string"
+            }
+          ]
+        },
+        "method": "GET",
+        "header": [],
+        "url": {
+          "raw": "{{baseUrl}}/sync?limit=50",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "sync"
+          ],
+          "query": [
+            {
+              "key": "limit",
+              "value": "50",
+              "disabled": false
+            }
+          ]
+        }
+      },
+      "response": []
+    },
+    {
+      "name": "Admin Dead Notification Jobs",
+      "id": "d2d18ca7-86ce-47ff-ab2f-09e006fcd0ff",
+      "request": {
+        "auth": {
+          "type": "bearer",
+          "bearer": [
+            {
+              "key": "token",
+              "value": "{{token}}",
+              "type": "string"
+            }
+          ]
+        },
+        "method": "GET",
+        "header": [],
+        "url": {
+          "raw": "{{baseUrl}}/admin/notification-outbox/dead?limit=50&offset=0",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "admin",
+            "notification-outbox",
+            "dead"
+          ],
+          "query": [
+            {
+              "key": "limit",
+              "value": "50",
+              "disabled": false
+            },
+            {
+              "key": "offset",
+              "value": "0",
+              "disabled": false
+            }
+          ]
+        }
+      },
+      "response": []
+    },
+    {
+      "name": "Admin Retry Dead Notification Job",
+      "id": "63d03b3e-38d7-452a-b2d5-d1169ec8838c",
+      "request": {
+        "auth": {
+          "type": "bearer",
+          "bearer": [
+            {
+              "key": "token",
+              "value": "{{token}}",
+              "type": "string"
+            }
+          ]
+        },
+        "method": "POST",
+        "header": [],
+        "url": {
+          "raw": "{{baseUrl}}/admin/notification-outbox/{{outboxId}}/retry",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "admin",
+            "notification-outbox",
+            "{{outboxId}}",
+            "retry"
+          ]
+        }
+      },
+      "response": []
     }
   ],
   "variable": [
