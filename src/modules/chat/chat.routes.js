@@ -65,7 +65,7 @@ router.post('/conversations', authRequired, requireKycVerified, chatWriteLimiter
 
   try {
     // ensure target exists
-    const target = await prisma.user.findUnique({ where: { id: userId } });
+    const target = await prisma.user.findUnique({ where: { id: userId }, select: { id: true } });
     if (!target) {
       return res.status(404).json({ error: 'User not found' });
     }

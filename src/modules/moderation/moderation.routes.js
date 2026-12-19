@@ -119,13 +119,11 @@ router.get('/reports', authRequired, requireRole('MODERATOR'), async (req, res) 
       orderBy: { createdAt: 'asc' },
       take: page.limit,
       skip: page.offset,
-      include: {
-        reporter: {
-          select: { id: true, displayName: true }
-        },
-        handledBy: {
-          select: { id: true, displayName: true }
-        }
+      select: {
+        id: true, targetType: true, targetId: true, reasonCode: true,
+        reasonText: true, status: true, createdAt: true,
+        reporter: { select: { id: true, displayName: true } },
+        handledBy: { select: { id: true, displayName: true } },
       }
     });
 
@@ -159,7 +157,8 @@ router.post('/reports/:id/resolve', authRequired, requireRole('MODERATOR'), asyn
 
   try {
     const report = await prisma.report.findUnique({
-      where: { id: reportId }
+      where: { id: reportId },
+      select: { id: true, targetType: true, targetId: true, status: true },
     });
 
     if (!report) {
@@ -245,7 +244,11 @@ router.post('/reports/:id/resolve', authRequired, requireRole('MODERATOR'), asyn
       });
 
       const updatedReport = await tx.report.findUnique({
-        where: { id: reportId }
+        where: { id: reportId },
+        select: {
+          id: true, targetType: true, targetId: true, reasonCode: true,
+          reasonText: true, status: true, createdAt: true,
+        },
       });
 
       return { report: updatedReport, targetUpdated };

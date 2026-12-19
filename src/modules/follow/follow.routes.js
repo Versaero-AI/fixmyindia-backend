@@ -158,7 +158,7 @@ router.get('/following/:userId', optionalAuth, async (req, res) => {
   const userId = req.params.userId;
 
   try {
-    const exists = await prisma.user.findUnique({ where: { id: userId } });
+    const exists = await prisma.user.findUnique({ where: { id: userId }, select: { id: true, profileVisibility: true } });
     if (!exists) {
       return res.status(404).json({ error: 'User not found' });
     }
@@ -203,7 +203,7 @@ router.get('/followers/:userId', optionalAuth, async (req, res) => {
   const userId = req.params.userId;
 
   try {
-    const exists = await prisma.user.findUnique({ where: { id: userId } });
+    const exists = await prisma.user.findUnique({ where: { id: userId }, select: { id: true, profileVisibility: true } });
     if (!exists) {
       return res.status(404).json({ error: 'User not found' });
     }
