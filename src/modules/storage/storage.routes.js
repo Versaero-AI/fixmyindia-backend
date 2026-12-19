@@ -255,12 +255,14 @@ router.post('/upload', authRequired, upload.single('file'), async (req, res) => 
 
   // The Upload row is the source of truth for every later read. If it cannot
   // be written the file must not remain addressable — delete it and fail.
+  let uploadId = null;
+  let originalUploadId = null;
   try {
     if (sanitised) {
       // Both rows commit together: the public derivative and the preserved
       // original must never end up half-recorded (bytes without an
       // authorisation row, or a row without its bytes).
-      await prisma.$transaction([
+      const [publicRecord, originalRecord] = await prisma.$transaction([
         prisma.upload.create({
           data: {
             storageName: filename,
@@ -268,7 +270,8 @@ router.post('/upload', authRequired, upload.single('file'), async (req, res) => 
             ownerId: req.user.id,
             mimeType: check.mime, // verified content type, not client claim
             sizeBytes: sanitised.length
-          }
+          },
+          select: { id: true }
         }),
         prisma.upload.create({
           data: {
@@ -277,19 +280,24 @@ router.post('/upload', authRequired, upload.single('file'), async (req, res) => 
             ownerId: req.user.id,
             mimeType: check.mime,
             sizeBytes: buffer.length
-          }
+          },
+          select: { id: true }
         })
       ]);
+      uploadId = publicRecord.id;
+      originalUploadId = originalRecord.id;
     } else {
-      await prisma.upload.create({
+      const record = await prisma.upload.create({
         data: {
           storageName: filename,
           visibility,
           ownerId: req.user.id,
           mimeType: check.mime, // verified content type, not client claim
           sizeBytes: req.file.size
-        }
+        },
+        select: { id: true }
       });
+      uploadId = record.id;
     }
   } catch (err) {
     log.error({ mod: 'storage' }, 'Error recording upload:', err);
@@ -311,6 +319,7 @@ router.post('/upload', authRequired, upload.single('file'), async (req, res) => 
   const relativePath = '/files/' + filename;
 
   const body = {
+    uploadId,                        // opaque row id used by authorised attachment APIs
     path: relativePath,               // store this in DB (imageUrl / mediaUrl)
     visibility,                       // "public" | "private" — how it will be served
     originalName: req.file.originalname,
@@ -323,6 +332,7 @@ router.post('/upload', authRequired, upload.single('file'), async (req, res) => 
     // response (sent to that uploader alone) is the sole place its name is
     // disclosed. The public URL never resolves to the original bytes.
     body.sanitized = true;
+    body.originalUploadId = originalUploadId; // private original is the attachable evidence upload
     body.originalPath = '/files/' + originalName;
   }
   res.json(body);
