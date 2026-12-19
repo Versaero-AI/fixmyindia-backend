@@ -69,7 +69,11 @@ router.post('/report', authRequired, requireKycVerified, reportLimiter, async (r
         targetId,
         reasonCode,
         reasonText: reasonText || null
-      }
+      },
+      select: {
+        id: true, targetType: true, targetId: true, reasonCode: true,
+        reasonText: true, status: true, createdAt: true,
+      },
     });
 
     res.json(report);
@@ -80,7 +84,11 @@ router.post('/report', authRequired, requireKycVerified, reportLimiter, async (r
     // error: retrying a report must never create a second row nor fail.
     if (isUniqueViolation(err)) {
       const existing = await prisma.report.findFirst({
-        where: { reporterId, targetType, targetId }
+        where: { reporterId, targetType, targetId },
+        select: {
+          id: true, targetType: true, targetId: true, reasonCode: true,
+          reasonText: true, status: true, createdAt: true,
+        },
       });
       if (existing) {
         return res.json(existing);
