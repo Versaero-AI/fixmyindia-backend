@@ -66,7 +66,8 @@ router.post('/', authRequired, requireKycVerified, postWriteLimiter, async (req,
         .json({ error: 'imageUrl must be a /files/<name> upload path' });
     }
     const imageUpload = await prisma.upload.findUnique({
-      where: { storageName: imageUrl.slice(7) }
+      where: { storageName: imageUrl.slice(7) },
+      select: { visibility: true }
     });
     if (!imageUpload || imageUpload.visibility !== 'public') {
       return res.status(400).json({
