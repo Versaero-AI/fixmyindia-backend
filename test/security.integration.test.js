@@ -435,6 +435,9 @@ after(async () => {
     if (created.posts.length) {
       await prisma.post.deleteMany({ where: { id: { in: created.posts } } });
     }
+    if (created.users.length) {
+      await prisma.moderationAction.deleteMany({ where: { moderatorId: { in: created.users } } });
+    }
     await prisma.user.deleteMany({ where: { id: { in: created.users } } });
     for (const f of created.files) {
       // Files live in uploads/{public,private}/ after the split; try all
