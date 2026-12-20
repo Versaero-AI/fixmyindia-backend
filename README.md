@@ -709,6 +709,13 @@ GET /posts?offset=0&limit=20&state=Odisha
 **Notes:** Only posts with `status: "active"` are returned. For `isAnonymous` posts, `user` and `userId` are `null`. `limit` / `offset` must be non-negative integers and `limit` ≤ 100 — malformed or out-of-range values return **400** (the same rule applies to every list endpoint, §6).  
 **Authorization:** None (public)  
 
+#### 7.6.2.1 Following Feed
+**Endpoint:** `/posts/following`
+**Method:** `GET`
+**Description:** Retrieve active reports published by accounts followed by the authenticated caller. Uses the same pagination limits and public post serializer as the main feed, including anonymous-author masking and approximate public coordinates.
+**Query Parameters:** `offset` (default 0), `limit` (default 20, max 100).
+**Authorization:** Bearer token required. An account that follows nobody receives an empty array.
+
 #### 7.6.3 Get Specific Post  
 **Endpoint:** `/posts/{postId}`  
 **Method:** `GET`  
