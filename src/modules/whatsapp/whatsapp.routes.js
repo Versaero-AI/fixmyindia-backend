@@ -3,6 +3,7 @@ const express = require('express');
 const router = express.Router();
 const { authRequired, requireRole } = require('../../middleware/auth');
 const wa = require('../../services/whatsapp');
+const log = require('../../lib/logger');
 
 // GET /whatsapp/admin/status
 router.get(
@@ -25,7 +26,7 @@ router.post(
       await wa.resetSession(req.user.id);
       return res.json({ success: true });
     } catch (err) {
-      console.error('Error resetting WA session:', err);
+      log.error({ mod: 'whatsapp' }, 'Error resetting WA session:', err);
       return res.status(500).json({ error: 'Failed to reset WA session' });
     }
   }

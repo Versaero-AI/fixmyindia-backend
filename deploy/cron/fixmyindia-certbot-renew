@@ -1,0 +1,3 @@
+# Let's Encrypt IP certificates last 160 hours. Check every six hours and
+# reload Nginx only when Certbot successfully renews a certificate.
+17 */6 * * * root /usr/local/sbin/renew-ip-certificates.sh

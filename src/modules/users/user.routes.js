@@ -1,14 +1,26 @@
 // src/modules/users/user.routes.js
 const express = require('express');
-const crypto = require('crypto');
 const router = express.Router();
+const crypto = require('crypto');
 const prisma = require('../../config/prisma');
-const { authRequired } = require('../../middleware/auth');
-const { sensitiveLimiter } = require('../../middleware/rateLimit');
+const { authRequired, optionalAuth } = require('../../middleware/auth');
+const { canViewProfile } = require('../../lib/profilePrivacy');
+const { isUniqueViolation } = require('../../lib/prismaErrors');
+const { sensitiveLimiter, wsTicketLimiter, postWriteLimiter } = require('../../middleware/rateLimit');
+const { hashDoc, docHashLookupCandidates, normalizeDocNumber, validateDocNumber } = require('../../lib/docHash');
+const { validateUpload } = require('../../lib/fileType');
+const { describeProviderError } = require('../../lib/providerLog');
+const { redisFailFast, withTimeout } = require('../../lib/redis');
+const { parsePagination } = require('../../lib/pagination');
+const { canRequestKycAppeal } = require('../../lib/kycAppealLifecycle');
+const { boundedText, matchesIfPresent, oneOf, LIMITS } = require('../../lib/validators');
 
 const axios = require('axios');
 const multer = require('multer');
 const FormData = require('form-data');
+const log = require('../../lib/logger');
+const { hasBlockBetween } = require('../../lib/blocks');
+const { safeUserView } = require('../../lib/userView');
 const upload = multer({ limits: { fileSize: 10 * 1024 * 1024 } }); // in-memory upload, 10MB max (README §6)
 
 // ---------- Cashfree config ----------
@@ -18,11 +30,17 @@ const CF_CLIENT_ID = process.env.CASHFREE_CLIENT_ID;
 const CF_CLIENT_SECRET = process.env.CASHFREE_CLIENT_SECRET;
 const CF_API_VERSION = process.env.CASHFREE_API_VERSION || '2024-12-01';
 
-// ---------- Helpers ----------
+// Provider timeout (finding 2C): never leave a KYC request hanging
+// indefinitely. Exactly ONE attempt per submission — no automatic retries,
+// so a transient failure can never double-submit a document to the provider
+// (idempotency would otherwise depend solely on verification_id reuse).
+const CF_TIMEOUT_MS = (() => {
+  const n = Number.parseInt(process.env.CASHFREE_TIMEOUT_MS, 10);
+  return Number.isFinite(n) && n > 0 ? n : 15000;
+})();
 
-function hashDoc(value) {
-  return crypto.createHash('sha256').update(value).digest('hex');
-}
+// ---------- Helpers ----------
+// Document hashing lives in src/lib/docHash.js (keyed HMAC-SHA256).
 
 function normalizeUsername(username) {
   return username.trim().toLowerCase();
@@ -204,7 +222,30 @@ router.get('/me', authRequired, async (req, res) => {
     const user = await prisma.user.findUnique({
       where: { id: userId },
       include: {
-        kyc: true,
+        // Explicit allowlist (privacy finding 2A): the full UserKyc row used
+        // to be returned here, leaking docHash, providerVerificationId,
+        // docMeta and reviewer diagnostics. Mirror the sanitized
+        // GET /users/kyc field set instead — nothing the client does not
+        // legitimately need is selected.
+        kyc: {
+          select: {
+            id: true,
+            userId: true,
+            docType: true,
+            fullName: true,
+            nameOnDoc: true,
+            dob: true,
+            addressSummary: true,
+            maskedDocNumber: true,
+            aadhaarLast4: true,
+            method: true,
+            provider: true,
+            status: true,
+            rejectionReason: true,
+            verifiedAt: true,
+            createdAt: true,
+          },
+        },
         _count: {
           select: {
             posts: true,
@@ -219,9 +260,9 @@ router.get('/me', authRequired, async (req, res) => {
 
     if (!user) return res.status(404).json({ error: 'User not found' });
 
-    res.json(user);
+    res.json(safeUserView(user));
   } catch (err) {
-    console.error('Error fetching current user:', err);
+    log.error({ mod: 'user' }, 'Error fetching current user:', err);
     res.status(500).json({ error: 'Server error' });
   }
 });
@@ -271,6 +312,24 @@ router.patch('/me', authRequired, async (req, res) => {
   }
 
   if (avatarPath !== undefined) {
+    // Avatars are public profile data: only a generated upload path whose
+    // Upload row is PUBLIC may be stored (null clears the avatar). Anything
+    // else — absolute URLs, traversal, private files — is refused (README §7.3.3).
+    if (avatarPath !== null && avatarPath !== '') {
+      if (!/^\/files\/[A-Za-z0-9][A-Za-z0-9._-]*$/.test(avatarPath)) {
+        return res
+          .status(400)
+          .json({ error: 'avatarPath must be a /files/<name> upload path' });
+      }
+      const avatarUpload = await prisma.upload.findUnique({
+        where: { storageName: avatarPath.slice(7) }
+      });
+      if (!avatarUpload || avatarUpload.visibility !== 'public') {
+        return res.status(400).json({
+          error: 'avatarPath must reference a PUBLIC upload (POST /storage/upload?visibility=public)'
+        });
+      }
+    }
     data.avatarPath = avatarPath;
   }
 
@@ -291,11 +350,50 @@ router.patch('/me', authRequired, async (req, res) => {
       data
     });
 
-    res.json(updated);
+    res.json(safeUserView(updated));
   } catch (err) {
-    console.error('Error updating user:', err);
+    // Two concurrent PATCHes can both pass the uniqueness pre-check; the
+    // loser hits the @unique index (P2002). That is a 409 conflict, never a
+    // 500 (Phase 2 finding DB-07).
+    if (isUniqueViolation(err)) {
+      return res.status(409).json({ error: 'Username already taken' });
+    }
+    log.error({ mod: 'user', reqId: req.id }, 'Error updating user:', err);
     res.status(500).json({ error: 'Server error' });
   }
+});
+
+// POST /users/ws-ticket — short-lived, single-use WebSocket ticket.
+// Finding 3B: JWTs must never travel in query strings (URLs are recorded in
+// reverse-proxy and monitoring logs). The client exchanges its normal
+// Authorization-header JWT for a ticket that:
+//   - expires after WS_TICKET_TTL_SEC (Redis TTL),
+//   - is single-use (ws-server.js redeems it with an atomic GET+DEL),
+//   - is bound to this user (the stored value IS the user id),
+//   - is never logged.
+// ws-server.js accepts ONLY tickets — there is deliberately no `?token=`
+// JWT fallback. CLIENT CHANGE: call this endpoint before connecting.
+const WS_TICKET_TTL_SEC = 30;
+router.post('/ws-ticket', wsTicketLimiter, authRequired, async (req, res) => {
+  const userId = req.user.id;
+  // 24 random bytes → 32-char base64url string (unguessable, URL-safe)
+  const ticket = crypto.randomBytes(24).toString('base64url');
+  try {
+    // Fail-fast client + hard time bound: without Redis the WS server cannot
+    // verify tickets anyway, so a slow/dead Redis must surface as 503 here
+    // instead of hanging the request.
+    await withTimeout(
+      redisFailFast.set(`ws-ticket:${ticket}`, userId, 'EX', WS_TICKET_TTL_SEC),
+      1000,
+      'ws-ticket-issue'
+    );
+  } catch (err) {
+    // Fail CLOSED — without Redis the WS server cannot verify tickets anyway.
+    log.error({ mod: 'user' }, 'ws-ticket issue failed:', err && err.name, err && err.code);
+    return res.status(503).json({ error: 'Service temporarily unavailable' });
+  }
+  // The ticket value itself is never written to any log.
+  res.json({ ticket, expiresIn: WS_TICKET_TTL_SEC });
 });
 
 // GET /users/check-username?username=...
@@ -355,6 +453,20 @@ router.post(
     const { docType, docNumber, fullName } = req.body;
     const file = req.file;
 
+    let pendingAppeal;
+    try {
+      pendingAppeal = await prisma.kycAppeal.findFirst({
+        where: { userId, status: 'pending' },
+        select: { id: true },
+      });
+    } catch (err) {
+      log.error({ mod: 'user', reqId: req.id }, 'Error checking pending KYC appeal:', err);
+      return res.status(500).json({ error: 'Server error' });
+    }
+    if (pendingAppeal) {
+      return res.status(409).json({ error: 'A KYC appeal is already pending review' });
+    }
+
     if (!docType || !docNumber || !fullName || !file) {
       return res.status(400).json({
         error: 'docType, docNumber, fullName and file are required',
@@ -368,8 +480,34 @@ router.post(
       });
     }
 
+    // Validate + normalize the document identifier once, per document type,
+    // BEFORE hashing, duplicate lookup or any provider call: empty /
+    // whitespace-only input and malformed Aadhaar numbers are rejected with
+    // 400 here (see lib/docHash.validateDocNumber). The error text never
+    // echoes the submitted number.
+    const check = validateDocNumber(docType, docNumber);
+    if (!check.ok) {
+      return res.status(400).json({ error: check.error });
+    }
+    const normalizedDocNumber = check.normalized;
+
+    // Content validation: declared MIME + extension + actual bytes (magic
+    // numbers) must agree — the client-provided mimetype alone is never
+    // trusted. KYC documents are images or PDFs (README §7.x).
+    const fileCheck = validateUpload({
+      mimetype: file.mimetype,
+      originalname: file.originalname,
+      buffer: file.buffer,
+    });
+    if (!fileCheck.ok) {
+      return res.status(415).json({
+        error: 'Unsupported file type',
+        reason: fileCheck.reason,
+      });
+    }
+
     if (!CF_CLIENT_ID || !CF_CLIENT_SECRET) {
-      console.error('Cashfree config missing');
+      log.error({ mod: 'user' }, 'Cashfree config missing');
       return res.status(500).json({ error: 'KYC provider not configured' });
     }
 
@@ -394,11 +532,11 @@ router.post(
         'x-api-version': CF_API_VERSION,
       };
 
-      // 2) Call Cashfree Smart OCR API
+      // 2) Call Cashfree Smart OCR API — one attempt, bounded timeout
       const cfResp = await axios.post(
         `${CF_BASE_URL}/verification/bharat-ocr`,
         formData,
-        { headers }
+        { headers, timeout: CF_TIMEOUT_MS }
       );
 
       const data = cfResp.data || {};
@@ -492,6 +630,23 @@ router.post(
         }
       }
 
+      // FAIL CLOSED: required OCR fields must be present before any match
+      // check can pass. Previously a missing document number simply skipped
+      // the number-match branch (empty values were tolerated) and the KYC
+      // stayed "verified" with no name/number extracted at all.
+      if (status === 'verified') {
+        const nameMissing = !nameOnDoc || !String(nameOnDoc).trim();
+        const numberMissing =
+          docType === 'aadhaar'
+            ? !aadhaarLast4 || !String(aadhaarLast4).trim()
+            : !numberOnDoc || !String(numberOnDoc).trim();
+
+        if (nameMissing || numberMissing) {
+          status = 'rejected';
+          rejectionReason = 'missing_ocr_fields';
+        }
+      }
+
       // 4) Name & doc number match checks (only if still "verified")
       if (status === 'verified') {
         // Name match
@@ -504,14 +659,29 @@ router.post(
       if (status === 'verified') {
         // Doc number match
         if (docType === 'aadhaar') {
-          const userLast4 = last4(docNumber);
-          if (aadhaarLast4 && userLast4 && userLast4 !== aadhaarLast4) {
+          // The last-four comparison MUST be performable and valid before an
+          // Aadhaar KYC can stay "verified": the OCR value has to be exactly
+          // 4 digits and the supplied (normalized) number has to yield a last
+          // four. If either side is unusable the comparison cannot be done —
+          // fail closed, never verify.
+          const userLast4 = last4(normalizedDocNumber);
+          const ocrLast4 =
+            aadhaarLast4 && /^\d{4}$/.test(String(aadhaarLast4))
+              ? String(aadhaarLast4)
+              : null;
+
+          if (!ocrLast4 || !userLast4) {
+            status = 'rejected';
+            rejectionReason = 'missing_ocr_fields';
+          } else if (userLast4 !== ocrLast4) {
             status = 'rejected';
             rejectionReason = 'aadhaar_number_mismatch';
           }
         } else {
-          const userDocNorm = String(docNumber).trim().toUpperCase();
-          const docNorm = String(numberOnDoc || '').trim().toUpperCase();
+          // Same per-type normalization as hashing/duplicate lookup, so
+          // " abcde 1234f " typed by the user matches OCR "ABCDE1234F".
+          const userDocNorm = normalizeDocNumber(docType, docNumber);
+          const docNorm = normalizeDocNumber(docType, numberOnDoc);
           if (userDocNorm && docNorm && userDocNorm !== docNorm) {
             status = 'rejected';
             rejectionReason = 'document_number_mismatch';
@@ -519,8 +689,28 @@ router.post(
         }
       }
 
-      const docHash = hashDoc(String(docNumber).trim());
+      // Hash of the NORMALIZED identifier (see lib/docHash) — case and
+      // formatting variations of the same document hash identically.
+      const docHash = hashDoc(docType, docNumber);
       const now = new Date();
+
+      // Duplicate protection across accounts: current HMAC (+ previous key
+      // during rotation) AND every legacy unsalted SHA-256 form a historical
+      // submission could have produced, excluding this user's own row so
+      // resubmission still works.
+      const existingDoc = await prisma.userKyc.findFirst({
+        where: {
+          docType,
+          docHash: { in: docHashLookupCandidates(docType, docNumber) },
+          NOT: { userId },
+        },
+        select: { id: true },
+      });
+      if (existingDoc) {
+        return res.status(409).json({
+          error: 'This document is already linked to another account',
+        });
+      }
 
       // NEW: derived fields for long-term identity
       const dob = makeDob(docType, docFields, qr, verificationDetails);
@@ -543,6 +733,8 @@ router.post(
           status,
           rejectionReason,
           verifiedAt: status === 'verified' ? now : null,
+          reviewedById: null,
+          reviewedAt: null,
           method: 'smart_ocr',
           provider: 'cashfree',
           providerVerificationId: verificationId,
@@ -591,15 +783,22 @@ router.post(
         maskedDocNumber: kyc.maskedDocNumber,
       });
     } catch (err) {
-      if (err.response) {
-        console.error(
-          'Cashfree Smart OCR error:',
-          err.response.status,
-          err.response.data
-        );
-      } else {
-        console.error('Cashfree Smart OCR error:', err);
+      if (err && err.code === 'P2002') {
+        // Unique constraint (docType, docHash) lost a race — the same
+        // document was submitted by another account concurrently.
+        return res.status(409).json({
+          error: 'This document is already linked to another account',
+        });
       }
+      // Sanitized provider logging (finding 2B): HTTP status, safe error code
+      // and our own correlation id ONLY — never the response body (it echoes
+      // OCR'd Aadhaar/PAN fields), never headers (x-client-id/secret), never
+      // raw error objects. Timeouts get a distinct `kind` in the log (2C).
+      // The client response stays generic below.
+      log.error({ mod: 'user' }, '[kyc] provider request failed', describeProviderError(err, {
+        verificationId,
+        timeoutMs: CF_TIMEOUT_MS,
+      }));
       return res.status(502).json({ error: 'KYC provider error' });
     }
   }
@@ -611,7 +810,21 @@ router.get('/kyc', authRequired, async (req, res) => {
 
   try {
     const kyc = await prisma.userKyc.findUnique({
-      where: { userId }
+      where: { userId },
+      select: {
+        id: true, status: true, docType: true, fullName: true,
+        method: true, provider: true, verifiedAt: true, rejectionReason: true,
+        aadhaarLast4: true, nameOnDoc: true, dob: true, addressSummary: true,
+        maskedDocNumber: true, createdAt: true,
+        appeals: {
+          orderBy: { createdAt: 'desc' },
+          take: 1,
+          select: {
+            id: true, status: true, reason: true, reviewNote: true,
+            reviewedAt: true, createdAt: true,
+          },
+        },
+      },
     });
 
     if (!kyc) {
@@ -633,15 +846,52 @@ router.get('/kyc', authRequired, async (req, res) => {
       dob: kyc.dob,
       addressSummary: kyc.addressSummary,
       maskedDocNumber: kyc.maskedDocNumber,
-      createdAt: kyc.createdAt
+      createdAt: kyc.createdAt,
+      appeal: kyc.appeals[0] || null,
     });
   } catch (err) {
-    console.error('Error fetching KYC:', err);
+    log.error({ mod: 'user' }, 'Error fetching KYC:', err);
     res.status(500).json({ error: 'Server error' });
   }
 });
 
 // ---------- E2EE Public Keys ----------
+
+// POST /users/kyc/appeal { reason }
+router.post('/kyc/appeal', authRequired, postWriteLimiter, async (req, res) => {
+  const reason = typeof req.body?.reason === 'string' ? req.body.reason.trim() : '';
+  if (reason.length < 10 || reason.length > 1000) {
+    return res.status(400).json({ error: 'reason must be between 10 and 1000 characters' });
+  }
+
+  try {
+    const kyc = await prisma.userKyc.findUnique({
+      where: { userId: req.user.id },
+      select: { id: true, status: true },
+    });
+    if (!kyc) return res.status(404).json({ error: 'No KYC found' });
+
+    const pending = await prisma.kycAppeal.findFirst({
+      where: { userId: req.user.id, status: 'pending' },
+      select: { id: true },
+    });
+    if (!canRequestKycAppeal(kyc.status, Boolean(pending))) {
+      return res.status(409).json({ error: 'A KYC appeal is only available for rejected KYC with no pending appeal' });
+    }
+
+    const appeal = await prisma.kycAppeal.create({
+      data: { kycId: kyc.id, userId: req.user.id, pendingKey: kyc.id, reason },
+      select: { id: true, status: true, createdAt: true },
+    });
+    return res.status(201).json({ success: true, appeal });
+  } catch (err) {
+    if (isUniqueViolation(err)) {
+      return res.status(409).json({ error: 'A KYC appeal is already pending review' });
+    }
+    log.error({ mod: 'user', reqId: req.id }, 'Error creating KYC appeal:', err);
+    return res.status(500).json({ error: 'Server error' });
+  }
+});
 
 // POST /users/keys
 // { publicKey, algorithm, deviceId? }
@@ -654,62 +904,113 @@ router.post('/keys', authRequired, async (req, res) => {
       .status(400)
       .json({ error: 'publicKey and algorithm are required' });
   }
+  // API-03 caps: the key material is stored and served to chat peers, so it
+  // must be a bounded string of key-shaped text — not a megabyte blob.
+  const keyErr = boundedText(publicKey, { min: 1, max: LIMITS.publicKey, name: 'publicKey' });
+  if (keyErr) return res.status(400).json({ error: keyErr });
+  const algErr = matchesIfPresent(algorithm, LIMITS.algorithm, 'algorithm');
+  if (algErr) return res.status(400).json({ error: algErr });
+  const devErr = boundedText(deviceId, { max: LIMITS.deviceId, name: 'deviceId', required: false });
+  if (devErr) return res.status(400).json({ error: devErr });
 
   try {
-    if (deviceId) {
-      await prisma.userKey.updateMany({
-        where: { userId, deviceId },
-        data: { isActive: false }
-      });
-    }
+    // Deactivating the previous key and inserting the new one is ONE
+    // atomic unit (DB-01): a failure between them used to leave both keys
+    // active (or none), and a retry could produce duplicate active rows.
+    const ops = [
+      ...(deviceId
+        ? [prisma.userKey.updateMany({
+            where: { userId, deviceId },
+            data: { isActive: false }
+          })]
+        : []),
+      prisma.userKey.create({
+        data: {
+          userId,
+          publicKey,
+          algorithm,
+          deviceId: deviceId || null,
+          isActive: true
+        }
+      })
+    ];
 
-    const key = await prisma.userKey.create({
-      data: {
-        userId,
-        publicKey,
-        algorithm,
-        deviceId: deviceId || null,
-        isActive: true
-      }
-    });
+    // $transaction returns one result PER op, in order — the create is
+    // always the LAST op, so take the last result (not the first: with a
+    // deviceId the first op is the deactivation).
+    const results = await prisma.$transaction(ops);
+    const key = results[results.length - 1];
 
     res.json(key);
   } catch (err) {
-    console.error('Error saving public key:', err);
+    log.error({ mod: 'user', reqId: req.id }, 'Error saving public key:', err);
     res.status(500).json({ error: 'Server error' });
   }
 });
 
 // GET /users/keys/me
+// API-02: paginated (default 50, cap 100).
 router.get('/keys/me', authRequired, async (req, res) => {
   const userId = req.user.id;
+
+  const page = parsePagination(req.query, { defaultLimit: 50 });
+  if (!page.ok) {
+    return res.status(400).json({ error: page.error });
+  }
 
   try {
     const keys = await prisma.userKey.findMany({
       where: { userId, isActive: true },
-      orderBy: { createdAt: 'desc' }
+      orderBy: { createdAt: 'desc' },
+      take: page.limit,
+      skip: page.offset
     });
 
     res.json(keys);
   } catch (err) {
-    console.error('Error fetching my keys:', err);
+    log.error({ mod: 'user' }, 'Error fetching my keys:', err);
     res.status(500).json({ error: 'Server error' });
   }
 });
 
 // GET /users/keys/:userId
-router.get('/keys/:userId', async (req, res) => {
+// E2EE public keys are profile-derived data: keys of a profileVisibility
+// 'private' account are returned only to its owner and to staff (the same
+// rule as the profile page). optionalAuth because a token can only GRANT
+// access — anonymous callers keep reading public accounts unchanged.
+router.get('/keys/:userId', optionalAuth, async (req, res) => {
   const userId = req.params.userId;
 
+  const page = parsePagination(req.query, { defaultLimit: 50 });
+  if (!page.ok) {
+    return res.status(400).json({ error: page.error });
+  }
+
   try {
+    const owner = await prisma.user.findUnique({
+      where: { id: userId },
+      select: { id: true, profileVisibility: true }
+    });
+    if (!owner) {
+      return res.status(404).json({ error: 'User not found' });
+    }
+    if (req.user && await hasBlockBetween(prisma, req.user.id, userId)) {
+      return res.status(404).json({ error: 'User not found' });
+    }
+    if (!canViewProfile(req.user, owner)) {
+      return res.status(403).json({ error: 'Private profile' });
+    }
+
     const keys = await prisma.userKey.findMany({
       where: { userId, isActive: true },
-      orderBy: { createdAt: 'desc' }
+      orderBy: { createdAt: 'desc' },
+      take: page.limit,
+      skip: page.offset
     });
 
     res.json(keys);
   } catch (err) {
-    console.error('Error fetching user keys:', err);
+    log.error({ mod: 'user' }, 'Error fetching user keys:', err);
     res.status(500).json({ error: 'Server error' });
   }
 });
@@ -744,7 +1045,7 @@ router.post('/block/:userId', authRequired, async (req, res) => {
 
     res.json(block);
   } catch (err) {
-    console.error('Error blocking user:', err);
+    log.error({ mod: 'user' }, 'Error blocking user:', err);
     res.status(500).json({ error: 'Server error' });
   }
 });
@@ -761,18 +1062,26 @@ router.delete('/block/:userId', authRequired, async (req, res) => {
 
     res.json({ success: true });
   } catch (err) {
-    console.error('Error unblocking user:', err);
+    log.error({ mod: 'user' }, 'Error unblocking user:', err);
     res.status(500).json({ error: 'Server error' });
   }
 });
 
 // GET /users/blocked
+// API-02: paginated (default 100, cap 100).
 router.get('/blocked', authRequired, async (req, res) => {
   const userId = req.user.id;
+
+  const page = parsePagination(req.query, { defaultLimit: 100 });
+  if (!page.ok) {
+    return res.status(400).json({ error: page.error });
+  }
 
   try {
     const blocks = await prisma.block.findMany({
       where: { blockerId: userId },
+      take: page.limit,
+      skip: page.offset,
       include: {
         blocked: {
           select: { id: true, displayName: true, username: true }
@@ -782,7 +1091,7 @@ router.get('/blocked', authRequired, async (req, res) => {
 
     res.json(blocks.map(b => b.blocked));
   } catch (err) {
-    console.error('Error listing blocked users:', err);
+    log.error({ mod: 'user' }, 'Error listing blocked users:', err);
     res.status(500).json({ error: 'Server error' });
   }
 });
@@ -800,6 +1109,13 @@ router.post('/consent', authRequired, async (req, res) => {
       .status(400)
       .json({ error: 'type, version, accepted are required' });
   }
+  // API-03: `type` is a documented enum (README §7.5), `version` a bounded
+  // document-version string — free text here would let arbitrary rows into
+  // the consent record that backs account deletion/ToS disputes.
+  const typeErr = oneOf(type, LIMITS.consentType, 'type');
+  if (typeErr) return res.status(400).json({ error: typeErr });
+  const versionErr = matchesIfPresent(version, LIMITS.consentVersion, 'version');
+  if (versionErr) return res.status(400).json({ error: versionErr });
 
   try {
     const consent = await prisma.userConsent.create({
@@ -813,24 +1129,32 @@ router.post('/consent', authRequired, async (req, res) => {
 
     res.json(consent);
   } catch (err) {
-    console.error('Error saving consent:', err);
+    log.error({ mod: 'user' }, 'Error saving consent:', err);
     res.status(500).json({ error: 'Server error' });
   }
 });
 
 // GET /users/consent
+// API-02: paginated (default 50, cap 100).
 router.get('/consent', authRequired, async (req, res) => {
   const userId = req.user.id;
+
+  const page = parsePagination(req.query, { defaultLimit: 50 });
+  if (!page.ok) {
+    return res.status(400).json({ error: page.error });
+  }
 
   try {
     const consents = await prisma.userConsent.findMany({
       where: { userId },
-      orderBy: { acceptedAt: 'desc' }
+      orderBy: { acceptedAt: 'desc' },
+      take: page.limit,
+      skip: page.offset
     });
 
     res.json(consents);
   } catch (err) {
-    console.error('Error fetching consents:', err);
+    log.error({ mod: 'user' }, 'Error fetching consents:', err);
     res.status(500).json({ error: 'Server error' });
   }
 });
@@ -850,9 +1174,9 @@ router.post('/me/disable', authRequired, async (req, res) => {
       }
     });
 
-    res.json({ success: true, user });
+    res.json({ success: true, user: safeUserView(user) });
   } catch (err) {
-    console.error('Error disabling account:', err);
+    log.error({ mod: 'user' }, 'Error disabling account:', err);
     res.status(500).json({ error: 'Server error' });
   }
 });
@@ -875,9 +1199,9 @@ router.post('/me/delete-request', authRequired, async (req, res) => {
       }
     });
 
-    res.json({ success: true, user });
+    res.json({ success: true, user: safeUserView(user) });
   } catch (err) {
-    console.error('Error requesting delete:', err);
+    log.error({ mod: 'user' }, 'Error requesting delete:', err);
     res.status(500).json({ error: 'Server error' });
   }
 });
@@ -885,7 +1209,11 @@ router.post('/me/delete-request', authRequired, async (req, res) => {
 // ---------- Public profile (LAST) ----------
 
 // GET /users/:id
-router.get('/:id', async (req, res) => {
+// Public profile. profileVisibility='private' profiles are only returned to
+// the owner and to staff (moderator/support/admin); everyone else gets 403.
+// optionalAuth is used because the caller's identity can only GRANT access —
+// anonymous callers still read public profiles exactly as before.
+router.get('/:id', optionalAuth, async (req, res) => {
   const userId = req.params.id;
 
   try {
@@ -911,10 +1239,17 @@ router.get('/:id', async (req, res) => {
     });
 
     if (!user) return res.status(404).json({ error: 'User not found' });
+    if (req.user && await hasBlockBetween(prisma, req.user.id, userId)) {
+      return res.status(404).json({ error: 'User not found' });
+    }
+
+    if (!canViewProfile(req.user, user)) {
+      return res.status(403).json({ error: 'Private profile' });
+    }
 
     res.json(user);
   } catch (err) {
-    console.error('Error fetching user:', err);
+    log.error({ mod: 'user' }, 'Error fetching user:', err);
     res.status(500).json({ error: 'Server error' });
   }
 });

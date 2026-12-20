@@ -1,0 +1,441 @@
+# CI — Production readiness pipeline.
+#
+# Stages (in order):
+#   1. Node syntax check — every .js/.cjs file must parse.
+#   2. Dependency install (lockfile) + vulnerability scan (npm audit).
+#   3. Prisma generate / validate / migrate deploy + migrate status against an
+#      ISOLATED PostgreSQL service container.
+#   4. Unit + integration tests (never a silent skip — the suite hard-fails
+#      without an explicit TEST_DATABASE_URL, and the safety guard refuses any
+#      target that is not a loopback database whose name contains "test" and
+#      differs from DATABASE_URL, so this workflow can never touch production
+#      infrastructure).
+#   5. Docker image build (multi-stage, production deps + generated Prisma
+#      Client) with a check that no .env snuck into the image.
+#   6. Production config smoke tests: the image must boot to READY under full
+#      production configuration (healthz + readyz = DB and Redis reachable),
+#      the ws-server entrypoint must boot too, missing/invalid production
+#      secrets must fail fast with exit 1, and docker-compose.yml must refuse
+#      to render without its required variables.
+name: CI
+
+on:
+  push:
+    branches:
+      - feat/gap-closure-production-readiness
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  test:
+    name: Tests, audit, Docker build + production smoke
+    runs-on: ubuntu-latest
+
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          # Name must contain "test" for the safety guard to accept it.
+          POSTGRES_DB: fixmyindia_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+    env:
+      NODE_ENV: test
+      # Placeholder only: the integration suite redirects every connection to
+      # TEST_DATABASE_URL (and refuses if the two were ever the same URL).
+      DATABASE_URL: postgresql://postgres:postgres@localhost:5432/fixmyindia_ci
+      TEST_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/fixmyindia_test
+      REDIS_URL: redis://localhost:6379
+      # Safe, non-production test secrets (>= 32 chars). Override via repo
+      # secrets if desired — never real production values.
+      JWT_SECRET: ${{ secrets.JWT_SECRET || 'ci-only-jwt-secret-0123456789abcdef0123456789abcdef' }}
+      KYC_DOC_HMAC_KEY: ${{ secrets.KYC_DOC_HMAC_KEY || 'ci-only-kyc-doc-hmac-key-0123456789abcdef01234' }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Node syntax check (every JS file parses)
+        run: |
+          set -o pipefail
+          find . \( -name '*.js' -o -name '*.cjs' \) \
+            -not -path './node_modules/*' \
+            -not -path './uploads/*' \
+            -not -path './.git/*' \
+            -print0 | xargs -0 -n1 node --check
+          echo "All JS files parse."
+
+      - name: Install dependencies (lockfile)
+        run: npm ci
+
+      - name: Dependency vulnerability scan (high/critical fail the build)
+        # npm audit exits non-zero for any finding at/above the threshold.
+        # The package.json "overrides" entry pins effect to the patched 3.22.6
+        # (GHSA-7589-6fvf-x4pw) because npm audit fix --force would instead
+        # downgrade prisma to 6.x — a breaking change. Today's count is 0; any
+        # future high/critical advisory breaks CI until reviewed.
+        run: npm audit --audit-level=high
+
+      - name: Generate Prisma client
+        run: npx prisma generate
+
+      - name: Validate Prisma schema
+        run: npx prisma validate
+
+      - name: Apply migrations to the isolated CI test database
+        run: npx prisma migrate deploy
+        env:
+          DATABASE_URL: ${{ env.TEST_DATABASE_URL }}
+
+      - name: Prisma migration status (CI test database)
+        run: npx prisma migrate status
+        env:
+          DATABASE_URL: ${{ env.TEST_DATABASE_URL }}
+
+      - name: Run unit + integration tests
+        # TEST_DATABASE_URL is set above, so the integration suite executes;
+        # a missing/unsafe configuration would fail this step instead of
+        # silently skipping tests. pipefail keeps a failing `npm test`
+        # failing the step even though output is teed for the next check.
+        shell: bash
+        run: |
+          set -o pipefail
+          npm test 2>&1 | tee test-output.log
+
+      - name: Ensure the integration suite actually executed (no skips)
+        run: |
+          if grep -q "integration tests SKIPPED" test-output.log; then
+            echo "::error::Integration suite was skipped in CI — configuration is incomplete"
+            exit 1
+          fi
+          if ! grep -q "review1: Aadhaar happy path" test-output.log; then
+            echo "::error::Integration tests did not execute"
+            exit 1
+          fi
+
+      - name: Build production Docker image
+        # Multi-stage build: npm ci --omit=dev + prisma generate run at build
+        # time, so the exported image contains only production dependencies
+        # and a generated client (no DB needed during the build).
+        run: docker build --tag fixmyindia-backend:ci .
+
+      - name: Image hygiene — no secrets or local state baked into the image
+        run: |
+          set -euo pipefail
+          # .env must never be in the image (defence in depth for .dockerignore).
+          if docker run --rm --entrypoint sh fixmyindia-backend:ci -c 'test -f /app/.env'; then
+            echo "::error::.env was copied into the image"
+            exit 1
+          fi
+          # The uploads/wa-auth runtime dirs exist and are writable by app user.
+          docker run --rm --entrypoint sh fixmyindia-backend:ci -c 'test -d /app/uploads && test -w /app/uploads'
+          echo "Image contains no .env; runtime dirs OK."
+
+      - name: Production config smoke test (boot, readiness, fail-fast)
+        env:
+          # Non-production placeholder secrets (>= 32 chars) — never real values.
+          SMOKE_JWT_SECRET: ${{ secrets.JWT_SECRET || 'ci-only-jwt-secret-0123456789abcdef0123456789abcdef' }}
+          SMOKE_KYC_KEY: ${{ secrets.KYC_DOC_HMAC_KEY || 'ci-only-kyc-doc-hmac-key-0123456789abcdef01234' }}
+          # The smoke containers use host networking on the Linux runner,
+          # so they can reach the Actions service containers on loopback.
+          SMOKE_DB: postgresql://postgres:postgres@127.0.0.1:5432/fixmyindia_test
+          SMOKE_REDIS: redis://127.0.0.1:6379
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          # ---- 1) Full production configuration boots and becomes READY ----
+          # /readyz proves config validation passed, the server bound, and BOTH
+          # the database and Redis are reachable from inside the container.
+          docker run --detach --name smoke-api \
+            --network host \
+            --health-interval=3s \
+            --health-timeout=3s \
+            --health-start-period=10s \
+            --health-retries=5 \
+            --env NODE_ENV=production \
+            --env PORT=4599 \
+            --env BIND_HOST=0.0.0.0 \
+            --env JWT_SECRET="$SMOKE_JWT_SECRET" \
+            --env KYC_DOC_HMAC_KEY="$SMOKE_KYC_KEY" \
+            --env CORS_ORIGINS=https://ci.example.com \
+            --env OTP_STORE=redis \
+            --env DATABASE_URL="$SMOKE_DB" \
+            --env REDIS_URL="$SMOKE_REDIS" \
+            fixmyindia-backend:ci > /dev/null
+
+          ready=""
+          for i in $(seq 1 45); do
+            if curl -fsS http://127.0.0.1:4599/readyz > /tmp/ready.json 2>/dev/null; then
+              ready=1
+              break
+            fi
+            if [ "$(docker inspect -f '{{.State.Running}}' smoke-api)" != "true" ]; then
+              echo "::error::API container exited during production boot"
+              docker logs smoke-api
+              exit 1
+            fi
+            sleep 1
+          done
+          if [ -z "$ready" ]; then
+            echo "::error::/readyz never returned 200 within 45s"
+            docker logs smoke-api
+            exit 1
+          fi
+          echo "readyz: $(cat /tmp/ready.json)"
+          grep -q '"database":"ok"' /tmp/ready.json
+          grep -q '"redis":"ok"' /tmp/ready.json
+          curl -fsS http://127.0.0.1:4599/healthz | grep -q '"status":"ok"'
+          if docker logs smoke-api 2>&1 | grep -q "FATAL"; then
+            echo "::error::config FATAL in the boot log of a running container"
+            docker logs smoke-api
+            exit 1
+          fi
+
+          # ---- 1b) The image's own HEALTHCHECK must reach healthy ----
+          # `--health-*` above overrides only the TIMING; the probe COMMAND
+          # still comes from the Dockerfile, so this proves the built image
+          # really liveness-checks the API's GET /healthz (finding 1). A
+          # container with no healthcheck at all reports `none` and fails here.
+          api_health=""
+          for i in $(seq 1 20); do
+            status=$(docker inspect -f '{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}' smoke-api)
+            if [ "$status" = "healthy" ]; then api_health=1; break; fi
+            if [ "$status" = "unhealthy" ]; then
+              echo "::error::API image healthcheck reported unhealthy"
+              docker inspect smoke-api
+              docker logs smoke-api
+              exit 1
+            fi
+            sleep 2
+          done
+          if [ -z "$api_health" ]; then
+            echo "::error::API image healthcheck never reached healthy (last status: $status)"
+            docker inspect smoke-api
+            docker logs smoke-api
+            exit 1
+          fi
+          echo "api image healthcheck: healthy"
+
+          # ---- 1c) Prometheus exposition + cardinality, live ----
+          # finding 3: # HELP and # TYPE appear exactly once per family.
+          metrics=$(curl -fsS http://127.0.0.1:4599/metrics)
+          dup_type=$(printf '%s\n' "$metrics" | awk '/^# TYPE /{print $3}' | sort | uniq -d)
+          dup_help=$(printf '%s\n' "$metrics" | awk '/^# HELP /{print $3}' | sort | uniq -d)
+          if [ -n "$dup_type" ] || [ -n "$dup_help" ]; then
+            echo "::error::duplicate exposition metadata (TYPE: $dup_type / HELP: $dup_help)"
+            exit 1
+          fi
+          printf '%s\n' "$metrics" | grep -q '^# TYPE http_requests_total counter'
+          printf '%s\n' "$metrics" | grep -q '^# HELP http_requests_total '
+          # finding 2: an unmatched request path must never become a label.
+          curl -sS -o /dev/null "http://127.0.0.1:4599/ci-cardinality-probe-$RANDOM" || true
+          metrics=$(curl -fsS http://127.0.0.1:4599/metrics)
+          if printf '%s\n' "$metrics" | grep -q 'path="/ci-cardinality-probe'; then
+            echo "::error::an unmatched request path became a metric label value"
+            exit 1
+          fi
+          if ! printf '%s\n' "$metrics" | grep -q 'path="unmatched"'; then
+            echo "::error::unmatched traffic is not collapsed into path=\"unmatched\""
+            exit 1
+          fi
+          echo "exposition: one HELP/TYPE per family; unknown paths stay in unmatched."
+
+          docker rm --force smoke-api > /dev/null
+
+          # ---- 2) Missing production secret fails fast (exit 1 + FATAL) ----
+          # timeout guards the regression case: if config validation ever
+          # stopped failing, the container would start and 124 (timeout) is
+          # treated as a failure below.
+          set +e
+          out=$(timeout 30 docker run --name smoke-fail-secrets \
+            --add-host host.docker.internal:host-gateway \
+            --env NODE_ENV=production \
+            --env JWT_SECRET="$SMOKE_JWT_SECRET" \
+            --env CORS_ORIGINS=https://ci.example.com \
+            --env DATABASE_URL="$SMOKE_DB" \
+            fixmyindia-backend:ci 2>&1)
+          code=$?
+          set -e
+          echo "$out"
+          docker rm --force smoke-fail-secrets > /dev/null 2>&1 || true
+          if [ "$code" -eq 0 ] || [ "$code" -eq 124 ]; then
+            echo "::error::boot must fail fast without KYC_DOC_HMAC_KEY (exit code: $code)"
+            exit 1
+          fi
+          echo "$out" | grep -q "KYC_DOC_HMAC_KEY must be set in production"
+
+          # ---- 3) OTP_STORE=memory is refused in production ----
+          set +e
+          out=$(timeout 30 docker run --name smoke-fail-otp \
+            --add-host host.docker.internal:host-gateway \
+            --env NODE_ENV=production \
+            --env JWT_SECRET="$SMOKE_JWT_SECRET" \
+            --env KYC_DOC_HMAC_KEY="$SMOKE_KYC_KEY" \
+            --env CORS_ORIGINS=https://ci.example.com \
+            --env OTP_STORE=memory \
+            --env DATABASE_URL="$SMOKE_DB" \
+            fixmyindia-backend:ci 2>&1)
+          code=$?
+          set -e
+          echo "$out"
+          docker rm --force smoke-fail-otp > /dev/null 2>&1 || true
+          if [ "$code" -eq 0 ] || [ "$code" -eq 124 ]; then
+            echo "::error::production boot must refuse OTP_STORE=memory (exit code: $code)"
+            exit 1
+          fi
+          echo "$out" | grep -q "OTP_STORE=memory is not allowed in production"
+
+          # ---- 4) The WebSocket entrypoint boots under production config ----
+          docker run --detach --name smoke-ws \
+            --network host \
+            --health-interval=3s \
+            --health-timeout=3s \
+            --health-start-period=10s \
+            --health-retries=5 \
+            --env HEALTHCHECK_PATH=/metrics \
+            --env HEALTHCHECK_PORT=4601 \
+            --env NODE_ENV=production \
+            --env WS_PORT=4601 \
+            --env BIND_HOST=0.0.0.0 \
+            --env JWT_SECRET="$SMOKE_JWT_SECRET" \
+            --env KYC_DOC_HMAC_KEY="$SMOKE_KYC_KEY" \
+            --env CORS_ORIGINS=https://ci.example.com \
+            --env DATABASE_URL="$SMOKE_DB" \
+            --env REDIS_URL="$SMOKE_REDIS" \
+            fixmyindia-backend:ci node ws-server.js > /dev/null
+
+          ws_ready=""
+          for i in $(seq 1 30); do
+            if docker logs smoke-ws 2>&1 | grep -q "listening on ws://"; then
+              ws_ready=1
+              break
+            fi
+            if [ "$(docker inspect -f '{{.State.Running}}' smoke-ws)" != "true" ]; then
+              echo "::error::ws-server exited during production boot"
+              docker logs smoke-ws
+              exit 1
+            fi
+            sleep 1
+          done
+          if [ -z "$ws_ready" ]; then
+            echo "::error::ws-server never reported listening within 30s"
+            docker logs smoke-ws
+            exit 1
+          fi
+
+          # ---- 4b) The ws container's own healthcheck must reach healthy ----
+          # This is the finding-1 regression guard: the container runs the
+          # ws-server entrypoint, so the probe must be the Dockerfile's
+          # overridable healthcheck pointed at /metrics — a container whose
+          # probe still targeted :4000/healthz would stay `unhealthy` forever
+          # and fail here.
+          ws_health=""
+          for i in $(seq 1 20); do
+            status=$(docker inspect -f '{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}' smoke-ws)
+            if [ "$status" = "healthy" ]; then ws_health=1; break; fi
+            if [ "$status" = "unhealthy" ]; then
+              echo "::error::ws image healthcheck reported unhealthy (wrong port or wrong path?)"
+              docker inspect smoke-ws
+              docker logs smoke-ws
+              exit 1
+            fi
+            sleep 2
+          done
+          if [ -z "$ws_health" ]; then
+            echo "::error::ws image healthcheck never reached healthy (last status: $status)"
+            docker inspect smoke-ws
+            docker logs smoke-ws
+            exit 1
+          fi
+          echo "ws image healthcheck: healthy"
+
+          # …and /healthz really is a 404 on the ws port: it must never be
+          # readable as success, and /metrics (the probe target) must be 200.
+          docker exec smoke-ws node -e "fetch('http://127.0.0.1:4601/healthz').then(r=>process.exit(r.status===404?0:1)).catch(()=>process.exit(1))"
+          docker exec smoke-ws node -e "fetch('http://127.0.0.1:4601/metrics').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
+          echo "ws-server: /healthz -> 404, /metrics -> 2xx (probe target verified)."
+
+          docker rm --force smoke-ws > /dev/null
+          echo "Production smoke tests passed."
+
+      - name: Production compose config smoke test
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          # ---- compose must REFUSE to render without its required secrets ----
+          # --env-file /dev/null simulates CI (no repository .env exists here;
+          # locally the same command proves the guard too).
+          if docker compose --env-file /dev/null -f docker-compose.yml config > /dev/null 2>&1; then
+            echo "::error::docker-compose.yml must refuse to render when required variables are missing"
+            exit 1
+          fi
+          echo "compose correctly refuses to render without required variables."
+
+          # ---- …and renders cleanly when every required variable is present ----
+          # CI-only placeholder values (never real credentials).
+          export POSTGRES_USER=smoke
+          export POSTGRES_PASSWORD=ci-only-postgres-password
+          export REDIS_PASSWORD=ci-only-redis-password
+          export MQTT_PASSWORD=ci-only-mqtt-password
+          export JWT_SECRET="${SMOKE_JWT_SECRET:-ci-only-jwt-secret-0123456789abcdef0123456789abcdef}"
+          export KYC_DOC_HMAC_KEY="${SMOKE_KYC_KEY:-ci-only-kyc-doc-hmac-key-0123456789abcdef01234}"
+          export CORS_ORIGINS=https://ci.example.com
+          docker compose --env-file /dev/null -f docker-compose.yml config > /dev/null
+          echo "compose renders with the full variable set."
+
+          # ---- …and the rendered config carries SERVICE-SPECIFIC healthchecks ----
+          # Structural only (no container is started here): the live behaviour
+          # of these exact commands is covered by
+          # test/compose.healthcheck.unit.test.js, which executes them.
+          docker compose --env-file /dev/null -f docker-compose.yml config --format json > /tmp/compose.rendered.json
+          node -e '
+            const fs = require("fs");
+            const c = JSON.parse(fs.readFileSync("/tmp/compose.rendered.json", "utf8"));
+            const want = { api: "/healthz", ws: "/metrics", postgres: "pg_isready", redis: "redis-cli", mosquitto: "mosquitto_pub" };
+            for (const [svc, needle] of Object.entries(want)) {
+              const h = c.services[svc] && c.services[svc].healthcheck;
+              if (!h || !h.test) { console.error("missing healthcheck: " + svc); process.exit(1); }
+              const cmd = JSON.stringify(h.test);
+              if (!cmd.includes(needle)) { console.error(svc + " healthcheck does not probe " + needle + ": " + cmd); process.exit(1); }
+            }
+            const apiCmd = JSON.stringify(c.services.api.healthcheck.test);
+            const wsCmd = JSON.stringify(c.services.ws.healthcheck.test);
+            if (!apiCmd.includes("/healthz") || apiCmd.includes("/metrics")) { console.error("api probe must target /healthz only: " + apiCmd); process.exit(1); }
+            if (!wsCmd.includes("/metrics") || wsCmd.includes("/healthz")) { console.error("ws probe must target /metrics only — ws-server has no /healthz: " + wsCmd); process.exit(1); }
+            if (apiCmd === wsCmd) { console.error("api and ws must not share one probe"); process.exit(1); }
+            for (const svc of ["api", "ws"]) {
+              const dep = c.services[svc].depends_on || {};
+              if (!dep.mosquitto || dep.mosquitto.condition !== "service_started") { console.error(svc + " must not gate on a healthy broker"); process.exit(1); }
+              if (!dep.postgres || dep.postgres.condition !== "service_healthy") { console.error(svc + " must wait for postgres"); process.exit(1); }
+              if (!dep.redis || dep.redis.condition !== "service_healthy") { console.error(svc + " must wait for redis"); process.exit(1); }
+            }
+            for (const svc of ["postgres", "redis", "mosquitto"]) {
+              if (c.services[svc].ports && c.services[svc].ports.length) { console.error(svc + " must not publish a host port"); process.exit(1); }
+            }
+            console.log("compose healthchecks are service-specific; MQTT stays optional; no internal ports published.");
+          '

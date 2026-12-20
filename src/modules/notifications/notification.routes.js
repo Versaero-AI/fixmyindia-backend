@@ -3,11 +3,19 @@ const express = require('express');
 const router = express.Router();
 const prisma = require('../../config/prisma');
 const { authRequired } = require('../../middleware/auth');
+const { parsePagination } = require('../../lib/pagination');
+const { notificationWriteLimiter } = require('../../middleware/rateLimit');
+const log = require('../../lib/logger');
+
+const MAX_MARK_READ_IDS = 500;
 
 // GET /notifications?unreadOnly=true&limit=&offset=
 router.get('/', authRequired, async (req, res) => {
   const userId = req.user.id;
-  const { unreadOnly = 'false', limit = 50, offset = 0 } = req.query;
+  const { unreadOnly = 'false' } = req.query;
+
+  const page = parsePagination(req.query, { defaultLimit: 50 });
+  if (!page.ok) return res.status(400).json({ error: page.error });
 
   const where = { userId };
   if (String(unreadOnly).toLowerCase() === 'true') {
@@ -18,13 +26,13 @@ router.get('/', authRequired, async (req, res) => {
     const notifications = await prisma.notification.findMany({
       where,
       orderBy: { createdAt: 'desc' },
-      take: Number(limit),
-      skip: Number(offset),
+      take: page.limit,
+      skip: page.offset,
     });
 
     res.json(notifications);
   } catch (err) {
-    console.error('Error listing notifications:', err);
+    log.error({ mod: 'notification' }, 'Error listing notifications:', err);
     res.status(500).json({ error: 'Server error' });
   }
 });
@@ -40,19 +48,34 @@ router.get('/count', authRequired, async (req, res) => {
 
     res.json({ unread: count });
   } catch (err) {
-    console.error('Error counting notifications:', err);
+    log.error({ mod: 'notification' }, 'Error counting notifications:', err);
     res.status(500).json({ error: 'Server error' });
   }
 });
 
 // POST /notifications/mark-read  { ids?: [id1,id2,...] }
-router.post('/mark-read', authRequired, async (req, res) => {
+// notificationWriteLimiter: per-USER write budget (API-07) — 120/min, after
+// auth (keyed by account).
+router.post('/mark-read', authRequired, notificationWriteLimiter, async (req, res) => {
   const userId = req.user.id;
-  const { ids } = req.body || {};  // ✅ safe destructure if body is undefined
+  if (req.body !== undefined && req.body !== null &&
+      (typeof req.body !== 'object' || Array.isArray(req.body))) {
+    return res.status(400).json({ error: 'Request body must be a JSON object' });
+  }
+  const { ids } = req.body || {};
 
   const where = { userId, isRead: false };
-  if (Array.isArray(ids) && ids.length > 0) {
-    where.id = { in: ids };
+  if (ids !== undefined) {
+    if (!Array.isArray(ids) || ids.length === 0) {
+      return res.status(400).json({ error: 'ids must be a non-empty array when provided' });
+    }
+    if (ids.length > MAX_MARK_READ_IDS) {
+      return res.status(400).json({ error: 'Too many notification IDs; maximum is 500' });
+    }
+    if (ids.some((id) => typeof id !== 'string' || id.length < 1 || id.length > 128)) {
+      return res.status(400).json({ error: 'Each notification ID must be a string of 1–128 characters' });
+    }
+    where.id = { in: Array.from(new Set(ids)) };
   }
 
   try {
@@ -66,7 +89,7 @@ router.post('/mark-read', authRequired, async (req, res) => {
 
     res.json({ updated: result.count });
   } catch (err) {
-    console.error('Error marking notifications read:', err);
+    log.error({ mod: 'notification' }, 'Error marking notifications read:', err);
     res.status(500).json({ error: 'Server error' });
   }
 });

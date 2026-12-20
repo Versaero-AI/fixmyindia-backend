@@ -2,7 +2,26 @@
 const prisma = require('../../config/prisma');
 const { redis, publishUserEvent } = require('../../lib/redis');
 const { publishUserPush } = require('../../lib/mqtt');
+const { sendUserPush } = require('../../lib/fcmPush');
 const log = require('../../lib/logger');
+const metrics = require('../../lib/metrics');
+const { filterBlockedRecipients, filterMutedRecipients } = require('../../lib/blocks');
+
+// OBS-02 (Phase 2 M3): `notify_failures_total{stage}` — every stage of the
+// fan-out reports its own failures so a delivery gap is a rate on a
+// dashboard, not a silent drop. The series are PRE-REGISTERED at 0 at load
+// time: an alert must not depend on having observed a first failure, and a
+// scrape right after boot must show the stage exists. Stage values are
+// bounded to this set (C-19).
+const NOTIFY_STAGES = ['create', 'publish', 'registry', 'mqtt', 'fcm'];
+
+function countNotifyFailure(stage) {
+  metrics.inc('notify_failures_total', { stage: metrics.bounded(stage, NOTIFY_STAGES) }, 1);
+}
+
+for (const stage of NOTIFY_STAGES) {
+  metrics.inc('notify_failures_total', { stage }, 0); // pre-register at 0
+}
 
 /**
  * createAndPushNotifications(opts)
@@ -35,99 +54,80 @@ async function createAndPushNotifications(opts = {}) {
     return { created: 0 };
   }
 
-  // dedupe + remove actor (don't notify self)
-  const uniqueRecipients = Array.from(new Set(recipients)).filter(id => id !== actorId);
-  if (uniqueRecipients.length === 0) return { created: 0 };
+  // A recipient can appear more than once when a notification is assembled
+  // from overlapping relationship/query results (for example, multiple
+  // matching mention or follower paths). Deduplicate before preference
+  // filtering so one logical event creates at most one row per user.
+  const uniqueRecipients = Array.from(new Set(recipients));
 
-  // Basic block check: remove recipients who blocked actor or whom actor blocked
-  const blocks = actorId
-    ? await prisma.block.findMany({
-        where: {
-          OR: [
-            { blockerId: actorId, blockedId: { in: uniqueRecipients } },
-            { blockerId: { in: uniqueRecipients }, blockedId: actorId }
-          ]
-        }
-      })
-    : [];
-
-  const blockedSet = new Set();
-  for (const b of blocks) {
-    if (b.blockerId === actorId) blockedSet.add(b.blockedId);
-    else blockedSet.add(b.blockerId);
-  }
-  const toNotify = uniqueRecipients.filter(id => !blockedSet.has(id));
+  // Shared symmetric block policy: neither side receives activity from the other.
+  let toNotify = await filterBlockedRecipients(prisma, actorId, uniqueRecipients);
   if (toNotify.length === 0) return { created: 0 };
 
-  // TODO: check user preferences / mutes here (skipIfMuted)
-
   const now = new Date();
+  if (conversationId && skipIfMuted) {
+    toNotify = await filterMutedRecipients(prisma, conversationId, toNotify, now);
+  }
+  if (toNotify.length === 0) return { created: 0 };
 
-  // 1) Create Notification rows (per-row so we can attach JSON)
-  const createPromises = toNotify.map(async (uId) => {
-    const messageString = body || title || null;
-    const dataJson = Object.assign({}, data || {}, {
+  // 1) Create Notification rows (batched with createMany for performance)
+  const notificationData = toNotify.map(uId => ({
+    userId: uId,
+    type,
+    message: body || title || null,
+    data: Object.assign({}, data || {}, {
       actorId: actorId || null,
       conversationId: conversationId || null,
       messageId: messageId || null,
       title: title || null,
       body: body || null
-    });
+    }),
+    createdAt: now
+  }));
 
-    try {
-      const row = await prisma.notification.create({
-        data: {
-          userId: uId,
-          type,
-          message: messageString,
-          data: dataJson,
-          createdAt: now
-        }
+  // Notification rows and outbox jobs commit atomically. A process crash after
+  // this transaction cannot leave a persisted notification without a durable
+  // delivery job. The worker is at-least-once; clients deduplicate by row id.
+  let createdRows = [];
+  try {
+    createdRows = await prisma.$transaction(async (tx) => {
+      const rows = await tx.notification.createManyAndReturn({
+        data: notificationData,
+        select: { id: true, userId: true, type: true, message: true, data: true, createdAt: true }
       });
-      return row;
-    } catch (e) {
-      log.error({ mod: 'notify' }, 'prisma.notification.create error for user', uId, e);
-      return null;
-    }
-  });
+      if (rows.length > 0) {
+        await tx.notificationOutbox.createMany({
+          data: rows.map((row) => ({ notificationId: row.id }))
+        });
+      }
+      return rows;
+    });
+  } catch (e) {
+    countNotifyFailure('create');
+    log.error({ mod: 'notify' }, 'notification + outbox transaction failed', e);
+    return { created: 0, queued: 0 };
+  }
 
-  const createdRows = (await Promise.all(createPromises)).filter(Boolean);
   const createdCount = createdRows.length;
 
   // 2) If messageId present -> try to create messageDelivery rows
-  if (messageId) {
+  if (messageId && createdCount > 0) {
     try {
       // ensure referenced message exists to avoid FK violation
       const messageExists = await prisma.message.findUnique({ where: { id: messageId }, select: { id: true } });
       if (!messageExists) {
         log.warn({ mod: 'notify' }, 'referenced messageId does not exist, skipping MessageDelivery creation:', messageId);
       } else {
-        const deliveries = toNotify.map(uId => ({ messageId, userId: uId }));
+        const deliveries = createdRows.map(r => ({ messageId, userId: r.userId }));
         try {
           // bulk insert, skip duplicates if supported
           await prisma.messageDelivery.createMany({ data: deliveries, skipDuplicates: true });
         } catch (e) {
           // fallback per-row create with best-effort ignore of FK/duplicate errors
           log.warn({ mod: 'notify' }, 'createMany messageDelivery failed, falling back to per-row create:', e);
-          for (const d of deliveries) {
-            try {
-              await prisma.messageDelivery.create({
-                data: {
-                  messageId: d.messageId,
-                  userId: d.userId
-                }
-              });
-            } catch (ee) {
-              // ignore FK/unique errors
-              // log only unexpected errors
-              const msg = (ee && ee.message) || String(ee);
-              if (msg.includes('Foreign key') || msg.includes('constraint') || msg.includes('duplicate')) {
-                // expected possible error - ignore
-              } else {
-                log.warn({ mod: 'notify' }, 'messageDelivery.create error for', d, ee);
-              }
-            }
-          }
+          await Promise.allSettled(deliveries.map(d =>
+            prisma.messageDelivery.create({ data: d }).catch(() => {})
+          ));
         }
       }
     } catch (outerErr) {
@@ -135,55 +135,9 @@ async function createAndPushNotifications(opts = {}) {
     }
   }
 
-  // 3) Publish events (Redis & MQTT fallback)
-  for (const notifRow of createdRows) {
-    const uId = notifRow.userId;
-    const payload = {
-      type: 'notification',
-      id: notifRow.id,
-      category: notifRow.type,
-      title: (notifRow.data && notifRow.data.title) || null,
-      body: (notifRow.data && notifRow.data.body) || notifRow.message || null,
-      data: notifRow.data || {},
-      sentAt: notifRow.createdAt ? new Date(notifRow.createdAt).getTime() : Date.now()
-    };
-
-    try {
-      await publishUserEvent(uId, payload);
-    } catch (e) {
-      log.warn({ mod: 'notify' }, 'publish error for user', uId, e && e.message);
-    }
-
-    // check for connected sockets
-    let sockets = [];
-    try {
-      sockets = await redis.smembers(`user:sockets:${uId}`);
-    } catch (e) {
-      log.warn({ mod: 'notify' }, 'smembers error', e && e.message);
-    }
-
-    if (!sockets || sockets.length === 0) {
-      // fallback: MQTT push
-      const pushPayload = {
-        type: 'notification',
-        title: payload.title || 'New activity',
-        body: payload.body || 'You have a new notification',
-        data: {
-          notificationType: payload.category,
-          ...payload.data
-        },
-        ts: Date.now()
-      };
-
-      try {
-        publishUserPush(uId, pushPayload, { qos: 1 });
-      } catch (e) {
-        log.error({ mod: 'notify' }, 'mqtt publish error', e);
-      }
-    }
-  }
-
-  return { created: createdCount };
+  // The durable outbox worker publishes Redis/FCM/MQTT events with bounded
+  // retries. Do not perform transport work in the request path.
+  return { created: createdCount, queued: createdCount };
 }
 
 /**
@@ -207,18 +161,40 @@ async function pushExistingNotificationRow(notificationRow) {
   };
 
   try {
-    await publishUserEvent(uId, payload);
+    const eventId = await publishUserEvent(uId, payload);
+    if (!eventId) throw new Error('Redis did not confirm the notification event');
   } catch (e) {
-    log.warn({ mod: 'notify' }, 'publish existing error', e && e.message);
+    countNotifyFailure('publish');
+    throw e;
   }
 
-  const sockets = await redis.smembers(`user:sockets:${uId}`);
+  let sockets = [];
+  try {
+    sockets = await redis.smembers('user:sockets:' + uId);
+  } catch (error) {
+    countNotifyFailure('registry');
+    throw error;
+  }
   if (!sockets || sockets.length === 0) {
+    let fcmResult = { disabled: true, sent: 0, failed: 0 };
     try {
-      publishUserPush(uId, payload, { qos: 1 });
+      fcmResult = await sendUserPush(uId, payload);
+      for (let i = 0; i < (fcmResult.failed || 0); i += 1) countNotifyFailure('fcm');
     } catch (e) {
-      log.error({ mod: 'notify' }, 'mqtt publishExisting error', e);
+      countNotifyFailure('fcm');
+      log.warn({ mod: 'notify' }, 'FCM existing push failed for user', uId, e && e.message);
+      fcmResult = { disabled: false, sent: 0, failed: 1 };
     }
+    if (fcmResult.disabled || fcmResult.sent === 0 || fcmResult.failed > 0) {
+      try {
+        publishUserPush(uId, payload, { qos: 1 });
+      } catch (e) {
+        countNotifyFailure('mqtt');
+        log.error({ mod: 'notify' }, 'mqtt publishExisting error', e);
+        throw e;
+      }
+    }
+    if (fcmResult.failed > 0) throw new Error('One or more FCM deliveries failed');
   }
 
   return true;

@@ -4,6 +4,25 @@ const router = express.Router();
 const prisma = require('../../config/prisma');
 const { authRequired, requireKycVerified } = require('../../middleware/auth');
 const { notifyRecipients } = require('./notify'); // adjust path if needed
+const { parsePagination } = require('../../lib/pagination');
+const { chatWriteLimiter } = require('../../middleware/rateLimit');
+const log = require('../../lib/logger');
+const { hasBlockBetween } = require('../../lib/blocks');
+const { matchesIfPresent, intInRange, LIMITS } = require('../../lib/validators');
+const { canonicalConversationPair } = require('../../lib/conversationPair');
+
+// Message types a client may send (schema: text, image, file, etc.).
+const MESSAGE_TYPES = ['text', 'image', 'file', 'audio', 'video'];
+
+// Encrypted payload cap. Ciphertext is stored verbatim and echoed to every
+// participant; without a cap one client could persist near-10MB blobs (the
+// JSON body limit) per message through an endpoint meant for chat payloads.
+const MAX_CIPHERTEXT_BYTES = 64 * 1024;
+
+// mediaUrl must be a path produced by /storage/upload ("/files/<name>") —
+// never an absolute URL or a traversal, since it is stored as a trusted
+// local file reference.
+const MEDIA_URL_PATTERN = /^\/files\/[A-Za-z0-9._-]+$/;
 
 
 // Helper: ensure current user is participant in conversation
@@ -20,7 +39,9 @@ async function ensureParticipant(conversationId, userId) {
 // POST /chat/conversations
 // { userId: "<other_user_id>" }
 // Creates (or returns existing) 1-1 conversation between me and other user
-router.post('/conversations', authRequired, requireKycVerified, async (req, res) => {
+// chatWriteLimiter: per-USER write budget (API-07) — 240/min, shared with
+// message sends, so conversation-creation loops cannot flood the table.
+router.post('/conversations', authRequired, requireKycVerified, chatWriteLimiter, async (req, res) => {
   const meId = req.user.id;
   const { userId } = req.body;
 
@@ -31,72 +52,86 @@ router.post('/conversations', authRequired, requireKycVerified, async (req, res)
     return res.status(400).json({ error: 'Cannot start a conversation with yourself' });
   }
 
+  // A block in either direction refuses the conversation entirely — including
+  // returning an already-existing one, so a blocked pair cannot resume a
+  // thread through this endpoint.
+  try {
+    if (await hasBlockBetween(prisma, meId, userId)) {
+      return res.status(403).json({ error: 'Conversation not allowed due to block between users' });
+    }
+  } catch (err) {
+    log.error({ mod: 'chat' }, 'Error checking block for conversation:', err);
+    return res.status(500).json({ error: 'Server error' });
+  }
+
   try {
     // ensure target exists
-    const target = await prisma.user.findUnique({ where: { id: userId } });
+    const target = await prisma.user.findUnique({ where: { id: userId }, select: { id: true } });
     if (!target) {
       return res.status(404).json({ error: 'User not found' });
     }
 
-    // find existing 1-1 conversation (both participants present)
-    const existing = await prisma.conversation.findFirst({
-      where: {
-        participants: {
-          some: { userId: meId }
+    // A canonical pair key makes 1:1 conversation creation race-safe.
+    // The unique database index is the final arbiter when both participants
+    // create the same conversation at the same time.
+    const pairKey = canonicalConversationPair(meId, userId);
+    if (!pairKey) return res.status(400).json({ error: 'Invalid conversation participants' });
+
+    const selectConversation = {
+      id: true, createdAt: true, updatedAt: true,
+      participants: {
+        select: {
+          id: true, userId: true,
+          user: { select: { id: true, displayName: true } },
         },
-        AND: {
+      },
+    };
+    const existing = await prisma.conversation.findUnique({
+      where: { pairKey },
+      select: selectConversation,
+    });
+    if (existing) return res.json(existing);
+
+    try {
+      const conversation = await prisma.conversation.create({
+        data: {
+          pairKey,
           participants: {
-            some: { userId: userId }
+            create: [
+              { userId: meId },
+              { userId }
+            ]
           }
-        }
-      },
-      include: {
-        participants: {
-          include: {
-            user: {
-              select: { id: true, displayName: true }
-            }
-          }
-        }
+        },
+        select: selectConversation,
+      });
+      return res.json(conversation);
+    } catch (createErr) {
+      // Concurrent creator won the unique pairKey race. Return that canonical
+      // row rather than surfacing a 500 or creating a second thread.
+      if (createErr && createErr.code === 'P2002') {
+        const winner = await prisma.conversation.findUnique({
+          where: { pairKey },
+          select: selectConversation,
+        });
+        if (winner) return res.json(winner);
       }
-    });
-
-    if (existing) {
-      return res.json(existing);
+      throw createErr;
     }
-
-    // Create new conversation with both participants
-    const conversation = await prisma.conversation.create({
-      data: {
-        participants: {
-          create: [
-            { userId: meId },
-            { userId: userId }
-          ]
-        }
-      },
-      include: {
-        participants: {
-          include: {
-            user: {
-              select: { id: true, displayName: true }
-            }
-          }
-        }
-      }
-    });
-
-    res.json(conversation);
   } catch (err) {
-    console.error('Error creating conversation:', err);
+    log.error({ mod: 'chat' }, 'Error creating conversation:', err);
     res.status(500).json({ error: 'Server error' });
   }
 });
 
 // GET /chat/conversations
 // List my conversations (other user + last message)
+// API-02: paginated (default 50, cap 100) — previously unbounded.
 router.get('/conversations', authRequired, async (req, res) => {
   const meId = req.user.id;
+
+  const page = parsePagination(req.query, { defaultLimit: 50 });
+  if (!page.ok) return res.status(400).json({ error: page.error });
 
   try {
     const conversations = await prisma.conversation.findMany({
@@ -106,19 +141,26 @@ router.get('/conversations', authRequired, async (req, res) => {
         }
       },
       orderBy: { updatedAt: 'desc' },
-      include: {
+      take: page.limit,
+      skip: page.offset,
+      select: {
+        id: true, updatedAt: true,
         participants: {
-          include: {
-            user: {
-              select: { id: true, displayName: true }
-            }
-          }
+          select: {
+            userId: true,
+            user: { select: { id: true, displayName: true } },
+          },
         },
         messages: {
           take: 1,
-          orderBy: { createdAt: 'desc' }
-        }
-      }
+          orderBy: { createdAt: 'desc' },
+          select: {
+            id: true, senderId: true, type: true, ciphertext: true,
+            mediaUrl: true, mediaMimeType: true, mediaSizeBytes: true,
+            createdAt: true, status: true,
+          },
+        },
+      },
     });
 
     const result = conversations.map(c => {
@@ -136,17 +178,85 @@ router.get('/conversations', authRequired, async (req, res) => {
 
     res.json(result);
   } catch (err) {
-    console.error('Error listing conversations:', err);
+    log.error({ mod: 'chat' }, 'Error listing conversations:', err);
     res.status(500).json({ error: 'Server error' });
   }
 });
 
-// GET /chat/conversations/:id/messages?limit=&offset=
+// GET /chat/conversations/:id/mute — only a conversation participant can inspect their own mute.
+router.get('/conversations/:id/mute', authRequired, async (req, res) => {
+  try {
+    if (!await ensureParticipant(req.params.id, req.user.id)) {
+      return res.status(404).json({ error: 'Conversation not found' });
+    }
+    const mute = await prisma.conversationMute.findUnique({
+      where: { conversationId_userId: { conversationId: req.params.id, userId: req.user.id } },
+      select: { mutedUntil: true, createdAt: true },
+    });
+    return res.json({ muted: Boolean(mute && (!mute.mutedUntil || mute.mutedUntil > new Date())), mutedUntil: mute?.mutedUntil || null });
+  } catch (err) {
+    log.error({ mod: 'chat', reqId: req.id }, 'Error reading conversation mute:', err);
+    return res.status(500).json({ error: 'Server error' });
+  }
+});
+
+// POST /chat/conversations/:id/mute { mutedUntil?: ISO-8601 }
+// Omit mutedUntil for an indefinite mute.
+router.post('/conversations/:id/mute', authRequired, chatWriteLimiter, async (req, res) => {
+  const rawUntil = req.body?.mutedUntil;
+  let mutedUntil = null;
+  if (rawUntil !== undefined && rawUntil !== null) {
+    if (typeof rawUntil !== 'string' || !Number.isFinite(Date.parse(rawUntil))) {
+      return res.status(400).json({ error: 'mutedUntil must be a valid ISO-8601 date or null' });
+    }
+    mutedUntil = new Date(rawUntil);
+    if (mutedUntil <= new Date()) {
+      return res.status(400).json({ error: 'mutedUntil must be in the future' });
+    }
+  }
+  try {
+    if (!await ensureParticipant(req.params.id, req.user.id)) {
+      return res.status(404).json({ error: 'Conversation not found' });
+    }
+    const mute = await prisma.conversationMute.upsert({
+      where: { conversationId_userId: { conversationId: req.params.id, userId: req.user.id } },
+      update: { mutedUntil },
+      create: { conversationId: req.params.id, userId: req.user.id, mutedUntil },
+      select: { conversationId: true, mutedUntil: true, createdAt: true },
+    });
+    return res.status(200).json({ muted: true, ...mute });
+  } catch (err) {
+    log.error({ mod: 'chat', reqId: req.id }, 'Error muting conversation:', err);
+    return res.status(500).json({ error: 'Server error' });
+  }
+});
+
+// DELETE /chat/conversations/:id/mute
+router.delete('/conversations/:id/mute', authRequired, chatWriteLimiter, async (req, res) => {
+  try {
+    if (!await ensureParticipant(req.params.id, req.user.id)) {
+      return res.status(404).json({ error: 'Conversation not found' });
+    }
+    await prisma.conversationMute.deleteMany({
+      where: { conversationId: req.params.id, userId: req.user.id },
+    });
+    return res.json({ success: true, muted: false });
+  } catch (err) {
+    log.error({ mod: 'chat', reqId: req.id }, 'Error unmuting conversation:', err);
+    return res.status(500).json({ error: 'Server error' });
+  }
+});
+
+// GET /chat/conversations/:id/messages?limit=&offset=&cursor=
+// Cursor format: "createdAt|id" (ISO timestamp + message UUID) for keyset pagination.
+// When cursor is provided, offset is ignored. Returns messages OLDER than cursor (for infinite scroll up).
 router.get('/conversations/:id/messages', authRequired, async (req, res) => {
   const meId = req.user.id;
   const conversationId = req.params.id;
-  const limit = Number(req.query.limit || 50);
-  const offset = Number(req.query.offset || 0);
+  const { cursor } = req.query;
+
+  const page = parsePagination(req.query, { defaultLimit: 50 });
+  if (!page.ok) return res.status(400).json({ error: page.error });
 
   try {
     const isParticipant = await ensureParticipant(conversationId, meId);
@@ -154,11 +264,34 @@ router.get('/conversations/:id/messages', authRequired, async (req, res) => {
       return res.status(403).json({ error: 'Not a participant in this conversation' });
     }
 
+    let where = { conversationId };
+    let orderBy = { createdAt: 'asc' };
+
+    if (cursor === 'latest') {
+      // Initial infinite-scroll page: fetch the newest messages, then expose
+      // an ordinary keyset cursor for loading progressively older messages.
+      orderBy = [{ createdAt: 'desc' }, { id: 'desc' }];
+    } else if (cursor && typeof cursor === 'string') {
+      // Cursor pagination: keyset on (createdAt, id) for stable ordering
+      const [cursorTime, cursorId] = cursor.split('|');
+      if (cursorTime && cursorId) {
+        where = {
+          conversationId,
+          OR: [
+            { createdAt: { lt: new Date(cursorTime) } },
+            { createdAt: new Date(cursorTime), id: { lt: cursorId } }
+          ]
+        };
+        // For cursor pagination, we want OLDER messages (scrolling up), so DESC then reverse
+        orderBy = [{ createdAt: 'desc' }, { id: 'desc' }];
+      }
+    }
+
     const messages = await prisma.message.findMany({
-      where: { conversationId },
-      orderBy: { createdAt: 'asc' },
-      take: limit,
-      skip: offset,
+      where,
+      orderBy,
+      take: page.limit,
+      skip: cursor ? 0 : page.offset, // offset ignored when cursor provided
       include: {
         sender: {
           select: { id: true, displayName: true }
@@ -166,17 +299,34 @@ router.get('/conversations/:id/messages', authRequired, async (req, res) => {
       }
     });
 
-    // ciphertext + media fields are returned as-is
-    res.json(messages);
+    // For cursor pagination, results are in DESC order; reverse to ascending for client
+    const resultMessages = cursor ? messages.reverse() : messages;
+
+    // Provide next cursor for older messages (if more results exist)
+    let nextCursor = null;
+    if (cursor && messages.length === page.limit) {
+      const oldest = resultMessages[0]; // first item after normalizing to ASC
+      nextCursor = `${oldest.createdAt.toISOString()}|${oldest.id}`;
+    }
+
+    // Backward compatibility: when no cursor, return array directly (existing behavior)
+    // When cursor provided, return { messages, nextCursor } for keyset pagination
+    if (cursor) {
+      res.json({ messages: resultMessages, nextCursor });
+    } else {
+      res.json(resultMessages);
+    }
   } catch (err) {
-    console.error('Error listing messages:', err);
+    log.error({ mod: 'chat' }, 'Error listing messages:', err);
     res.status(500).json({ error: 'Server error' });
   }
 });
 
 // POST /chat/conversations/:id/messages
 // { type?, ciphertext, mediaUrl?, mediaMimeType?, mediaSizeBytes? }
-router.post('/conversations/:id/messages', authRequired, async (req, res) => {
+// chatWriteLimiter: shares the per-USER 240/min budget with conversation
+// creation (API-07).
+router.post('/conversations/:id/messages', authRequired, chatWriteLimiter, async (req, res) => {
   const meId = req.user.id;
   const conversationId = req.params.id;
   const {
@@ -190,51 +340,97 @@ router.post('/conversations/:id/messages', authRequired, async (req, res) => {
   if (!ciphertext || ciphertext.trim().length === 0) {
     return res.status(400).json({ error: 'ciphertext is required' });
   }
+  if (!MESSAGE_TYPES.includes(type)) {
+    return res.status(400).json({ error: `Invalid type (allowed: ${MESSAGE_TYPES.join(', ')})` });
+  }
+  const mimeError = matchesIfPresent(mediaMimeType, LIMITS.mediaMimeType, 'mediaMimeType');
+  if (mimeError) return res.status(400).json({ error: mimeError });
+  const sizeError = intInRange(mediaSizeBytes, { min: 0, max: LIMITS.mediaSizeMax, name: 'mediaSizeBytes' });
+  if (sizeError) return res.status(400).json({ error: sizeError });
+  if (Buffer.byteLength(ciphertext, 'utf8') > MAX_CIPHERTEXT_BYTES) {
+    return res.status(400).json({ error: `ciphertext must be at most ${MAX_CIPHERTEXT_BYTES} bytes` });
+  }
+  if (
+    mediaUrl !== undefined && mediaUrl !== null && mediaUrl !== '' &&
+    !MEDIA_URL_PATTERN.test(String(mediaUrl))
+  ) {
+    return res.status(400).json({ error: 'mediaUrl must be a /files/<name> path' });
+  }
 
   try {
-    const isParticipant = await ensureParticipant(conversationId, meId);
-    if (!isParticipant) {
-      return res.status(403).json({ error: 'Not a participant in this conversation' });
+    // mediaUrl must reference an upload the SENDER owns: a message may never
+    // point at someone else's file (that would pull a foreign private file
+    // into this conversation's authorization set — Phase 1 closure, README §7.12.4).
+    if (mediaUrl) {
+      const mediaUpload = await prisma.upload.findUnique({
+        where: { storageName: String(mediaUrl).slice(7) }
+      });
+      if (!mediaUpload || mediaUpload.ownerId !== meId) {
+        return res.status(400).json({
+          error: 'mediaUrl must reference an upload you own (POST /storage/upload?visibility=private)'
+        });
+      }
     }
 
-    // 1) Create message
-    const message = await prisma.message.create({
-      data: {
-        conversationId,
-        senderId: meId,
-        type,
-        ciphertext,
-        mediaUrl: mediaUrl || null,
-        mediaMimeType: mediaMimeType || null,
-        mediaSizeBytes: mediaSizeBytes || null
-      }
-    });
-
-    // 2) Update conversation timestamp
-    await prisma.conversation.update({
-      where: { id: conversationId },
-      data: { updatedAt: new Date() }
-    });
-
-    // 3) Fetch participants (to notify recipients)
     const participants = await prisma.conversationParticipant.findMany({
       where: { conversationId },
       select: { userId: true }
     });
 
-    const recipients = participants
-      .map(p => p.userId)
-      .filter(id => id !== meId);
+    if (!participants.some((p) => p.userId === meId)) {
+      return res.status(403).json({ error: 'Not a participant in this conversation' });
+    }
 
-    // 4) Fire the notification system (WS + MQTT)
+    // Block check against every other participant — single query instead of N+1 loop.
+    const otherIds = participants.map((p) => p.userId).filter((id) => id !== meId);
+    if (otherIds.length > 0) {
+      const block = await prisma.block.findFirst({
+        where: {
+          OR: [
+            { blockerId: meId, blockedId: { in: otherIds } },
+            { blockerId: { in: otherIds }, blockedId: meId }
+          ]
+        }
+      });
+      if (block) {
+        return res.status(403).json({ error: 'Message not allowed due to block between users' });
+      }
+    }
+
+    // 1)+2) The message and the conversation's updatedAt are ONE atomic
+    // unit (DB-01): a crash between them used to leave a stored message on
+    // a conversation that looked stale, and a retry could double-post.
+    const [message] = await prisma.$transaction([
+      prisma.message.create({
+        data: {
+          conversationId,
+          senderId: meId,
+          type,
+          ciphertext,
+          mediaUrl: mediaUrl || null,
+          mediaMimeType: mediaMimeType || null,
+          mediaSizeBytes: mediaSizeBytes || null
+        }
+      }),
+      prisma.conversation.update({
+        where: { id: conversationId },
+        data: { updatedAt: new Date() }
+      })
+    ]);
+
+    // 3) Recipients for the notification system (WS + MQTT)
+    const recipients = otherIds;
+
+    // 4) Fire the notification system (WS + MQTT) — post-commit side effect,
+    // isolated from the response: a push failure never fails a stored message.
     notifyRecipients(recipients, message)
-      .catch(err => console.error('notify error', err));
+      .catch(err => log.error({ mod: 'chat', reqId: req.id }, 'notify error', err));
 
     // 5) Respond immediately
     res.json(message);
 
   } catch (err) {
-    console.error('Error sending message:', err);
+    log.error({ mod: 'chat', reqId: req.id }, 'Error sending message:', err);
     res.status(500).json({ error: 'Server error' });
   }
 });

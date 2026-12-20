@@ -7,20 +7,26 @@ datasource db {
 }
 
 model User {
-  id                String             @id @default(uuid())
-  phone             String             @unique
-  username          String?            @unique
+  id                String  @id @default(uuid())
+  phone             String  @unique
+  username          String? @unique
   displayName       String?
   avatarPath        String?
   bio               String?
-  profileVisibility String             @default("public") // public, private
-  defaultAnonymous  Boolean            @default(false)
-  role              String             @default("user")   // user, moderator, support, govt, admin
-  status            String             @default("active") // active, banned, suspended, disabled, deleted
-  createdAt         DateTime           @default(now())
-  updatedAt         DateTime           @updatedAt
-  deletedAt         DateTime?
-  disabledAt        DateTime?
+  profileVisibility String  @default("public") // public, private
+  defaultAnonymous  Boolean @default(false)
+  role              String  @default("user") // user, moderator, support, govt, admin
+  status            String  @default("active") // active, banned, suspended, disabled, deleted
+
+  // Government jurisdiction assignment (authoritative server-side scope for
+  // /govt routes — set only by admins; govt users may never self-assign).
+  // User attribute, NOT a geographic reference table.
+  govtState    String?
+  govtDistrict String?
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+  deletedAt    DateTime?
+  disabledAt   DateTime?
 
   kyc               UserKyc?
   posts             Post[]
@@ -31,43 +37,62 @@ model User {
   handledReports    Report[]           @relation("ReportHandledBy")
 
   // NEW: KYCs this user has reviewed (as admin/mod)
-  kycsReviewed      UserKyc[]          @relation("KycReviewedBy")
+  kycsReviewed       UserKyc[]   @relation("KycReviewedBy")
+  kycAppealsReviewed KycAppeal[] @relation("KycAppealReviewer")
 
-  following         Follow[]           @relation("UserFollows")
-  followers         Follow[]           @relation("UserFollowedBy")
+  following Follow[] @relation("UserFollows")
+  followers Follow[] @relation("UserFollowedBy")
 
   // Chat
-  conversations     ConversationParticipant[]
-  messages          Message[]
+  conversations ConversationParticipant[]
+  messages      Message[]
+
+  // Uploaded files (nullable owner: legacy/backfilled rows)
+  uploads                                Upload[]
+  createdInitiativeMilestones            InitiativeMilestone[]            @relation("InitiativeMilestoneCreator")
+  uploadedInitiativeEvidence             InitiativeMilestoneEvidence[]    @relation("InitiativeEvidenceUploader")
+  requestedOutcomeVerifications          InitiativeOutcomeVerification[]  @relation("OutcomeVerificationRequester")
+  reviewedOutcomeVerifications           InitiativeOutcomeVerification[]  @relation("OutcomeVerificationReviewer")
+  createdInitiativeContributions         InitiativeContribution[]         @relation("InitiativeContributionCreator")
+  respondedInitiativeContributions       InitiativeContribution[]         @relation("InitiativeContributionResponder")
+  uploadedInitiativeContributionEvidence InitiativeContributionEvidence[] @relation("InitiativeContributionEvidenceUploader")
+  ownedOrganizations                     Organization[]                   @relation("OrganizationOwner")
+  verifiedOrganizations                  Organization[]                   @relation("OrganizationVerifier")
+  organizationMemberships                OrganizationMember[]
+  initiativeIssueLinks                   InitiativeIssue[]
+  createdInitiatives                     Initiative[]                     @relation("InitiativeCreator")
+  volunteerApplications                  VolunteerApplication[]           @relation("VolunteerApplicant")
+  reviewedVolunteerApplications          VolunteerApplication[]           @relation("VolunteerReviewer")
+  governmentCaseEvents                   GovernmentCaseEvent[]            @relation("GovernmentCaseEventActor")
+  reviewedGovernmentCaseEvents           GovernmentCaseEvent[]            @relation("GovernmentCaseEventReviewer")
 
   // E2EE keys
-  keys              UserKey[]
+  keys UserKey[]
 
   // Blocking
-  blocksInitiated   Block[]            @relation("BlocksInitiated")
-  blocksReceived    Block[]            @relation("BlocksReceived")
+  blocksInitiated Block[] @relation("BlocksInitiated")
+  blocksReceived  Block[] @relation("BlocksReceived")
 
   // Consents
-  consents          UserConsent[]
+  consents UserConsent[]
 
   // Notifications
-  notifications     Notification[]
+  notifications Notification[]
+  voiceSubmissions VoiceSubmission[]
 
   // Support system
-  supportTicketsCreated  SupportTicket[]   @relation("TicketCreator")
-  supportTicketsAssigned SupportTicket[]   @relation("TicketAssignee")
+  supportTicketsCreated  SupportTicket[]  @relation("TicketCreator")
+  supportTicketsAssigned SupportTicket[]  @relation("TicketAssignee")
   supportMessages        SupportMessage[]
 
   // 👇 NEW
-  whatsappSessions  WhatsAppSession[]  @relation("UserWhatsAppSessions")
+  whatsappSessions WhatsAppSession[] @relation("UserWhatsAppSessions")
 
   // Devices & message deliveries
-  devices            Device[]            // 1:N devices for this user
-  messageDeliveries  MessageDelivery[]   // delivery receipts referencing this user
-
+  devices           Device[] // 1:N devices for this user
+  messageDeliveries MessageDelivery[] // delivery receipts referencing this user
+  kycAppeals        KycAppeal[]
 }
-
-
 
 model UserKyc {
   id     String @id @default(uuid())
@@ -75,9 +100,9 @@ model UserKyc {
   user   User   @relation(fields: [userId], references: [id])
 
   // User-provided
-  docType        String
-  docHash        String
-  fullName       String
+  docType  String
+  docHash  String
+  fullName String
 
   // Extracted from document / provider
   nameOnDoc       String?
@@ -87,31 +112,30 @@ model UserKyc {
   aadhaarLast4    String?
 
   // KYC engine metadata
-  method                 String   @default("smart_ocr")
-  provider               String?  @default("cashfree")
+  method                 String  @default("smart_ocr")
+  provider               String? @default("cashfree")
   providerVerificationId String?
   docMeta                Json?
 
   // Status
-  status          String   @default("pending")
+  status          String    @default("pending")
   rejectionReason String?
   verifiedAt      DateTime?
-  createdAt       DateTime @default(now())
+  createdAt       DateTime  @default(now())
 
   // Manual review (optional)
   reviewedById String?
-  reviewedBy   User?   @relation("KycReviewedBy", fields: [reviewedById], references: [id])
+  reviewedBy   User?       @relation("KycReviewedBy", fields: [reviewedById], references: [id])
   reviewedAt   DateTime?
+  appeals      KycAppeal[]
 
   @@unique([docType, docHash])
 }
 
-
-
 model Post {
-  id            String     @id @default(uuid())
+  id            String  @id @default(uuid())
   userId        String
-  user          User       @relation(fields: [userId], references: [id])
+  user          User    @relation(fields: [userId], references: [id])
   imageUrl      String
   description   String
   category      String
@@ -120,23 +144,31 @@ model Post {
   state         String
   district      String
   pincode       String?
-  status        String     @default("under_review")
+  status        String  @default("under_review")
   reasonRemoved String?
-  isAnonymous   Boolean    @default(false)
+  isAnonymous   Boolean @default(false)
 
   // Govt response info
-  govtStatus          String?   @default("none") // none, acknowledged, in_progress, resolved, rejected
+  govtStatus          String?   @default("none") // none, acknowledged, in_progress, pending_verification, resolved, rejected
   govtNote            String?
   govtStatusUpdatedAt DateTime?
 
-  createdAt     DateTime   @default(now())
-  updatedAt     DateTime   @updatedAt
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
 
-  votes         PostVote[]
-  comments      Comment[]
+  votes            PostVote[]
+  comments         Comment[]
+  initiativeLinks  InitiativeIssue[]
+  governmentEvents GovernmentCaseEvent[]
+  attachments      PostAttachment[]
+  voiceSubmissionId String? @unique
+  voiceSubmission   VoiceSubmission? @relation(fields: [voiceSubmissionId], references: [id], onDelete: SetNull)
+
+  @@index([status, createdAt])
+  @@index([state, district, createdAt])
+  @@index([category, createdAt])
+  @@index([userId])
 }
-
-
 
 model PostVote {
   id        String   @id @default(uuid())
@@ -144,7 +176,7 @@ model PostVote {
   userId    String
   post      Post     @relation(fields: [postId], references: [id])
   user      User     @relation(fields: [userId], references: [id])
-  voteType  Int      // 1 or -1
+  voteType  Int // 1 or -1
   createdAt DateTime @default(now())
 
   @@unique([postId, userId])
@@ -159,33 +191,55 @@ model Comment {
   text      String
   status    String   @default("active") // active, removed
   createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([postId, createdAt])
+  @@index([userId])
 }
 
 model Report {
-  id           String   @id @default(uuid())
-  targetType   String   // 'post', 'comment', 'user'
-  targetId     String
-  reporterId   String
-  reporter     User     @relation("UserReports", fields: [reporterId], references: [id])
-  reasonCode   String
-  reasonText   String?
-  status       String   @default("pending") // pending, dismissed, action_taken
-  createdAt    DateTime @default(now())
-  handledById  String?
-  handledBy    User?    @relation("ReportHandledBy", fields: [handledById], references: [id])
-  handledAt    DateTime?
-  actionTaken  String?
+  id          String    @id @default(uuid())
+  targetType  String // 'post', 'comment', 'user'
+  targetId    String
+  reporterId  String
+  reporter    User      @relation("UserReports", fields: [reporterId], references: [id])
+  reasonCode  String
+  reasonText  String?
+  status      String    @default("pending") // pending, dismissed, action_taken
+  createdAt   DateTime  @default(now())
+  handledById String?
+  handledBy   User?     @relation("ReportHandledBy", fields: [handledById], references: [id])
+  handledAt   DateTime?
+  actionTaken String?
+
+  // DB-M1 (Phase 2, DB-04): one report per reporter per target, EVER —
+  // duplicate-report spam cannot grow the moderator queue, and a retried
+  // report is answered idempotently from the existing row (P2002 → 200).
+  // Historical duplicates were deduped by the migration that introduced
+  // this constraint (keep the earliest report per key).
+  @@unique([reporterId, targetType, targetId])
+  @@index([status, createdAt])
 }
 
 model ModerationAction {
-  id          String   @id @default(uuid())
-  moderatorId String
-  moderator   User     @relation("ModeratorActions", fields: [moderatorId], references: [id])
-  targetType  String   // 'post', 'comment', 'user', 'kyc'
-  targetId    String
-  action      String   // 'remove_post', 'ban_user', etc.
-  reason      String
-  createdAt   DateTime @default(now())
+  id           String   @id @default(uuid())
+  moderatorId  String
+  moderator    User     @relation("ModeratorActions", fields: [moderatorId], references: [id])
+  targetType   String // 'post', 'comment', 'user', 'kyc'
+  targetId     String
+  action       String // 'remove_post', 'ban_user', etc.
+  reason       String
+  actorRole    String?
+  sourceModule String?
+  requestId    String?
+  before       Json?
+  after        Json?
+  createdAt    DateTime @default(now())
+
+  @@index([targetType, targetId])
+  @@index([sourceModule, createdAt])
+  @@index([moderatorId, createdAt])
+  @@index([requestId])
 }
 
 model Follow {
@@ -199,69 +253,73 @@ model Follow {
   @@unique([followerId, followingId])
   @@index([followingId])
   @@index([followerId])
+  @@index([followerId, createdAt])
+  @@index([followingId, createdAt])
 }
 
-
 model Conversation {
-  id           String                    @id @default(uuid())
-  createdAt    DateTime                  @default(now())
-  updatedAt    DateTime                  @updatedAt
+  id        String   @id @default(uuid())
+  pairKey   String?  @unique
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
 
   participants ConversationParticipant[]
   messages     Message[]
 }
 
 model ConversationParticipant {
-  id                     String        @id @default(uuid())
-  conversationId         String
-  userId                 String
-  conversation           Conversation  @relation(fields: [conversationId], references: [id])
-  user                   User          @relation(fields: [userId], references: [id])
-  createdAt              DateTime      @default(now())
+  id             String       @id @default(uuid())
+  conversationId String
+  userId         String
+  conversation   Conversation @relation(fields: [conversationId], references: [id])
+  user           User         @relation(fields: [userId], references: [id])
+  createdAt      DateTime     @default(now())
 
   // E2EE: symmetric conversation key encrypted with this user's public key
-  encryptedConversationKey String?     
+  encryptedConversationKey String?
 
   @@unique([conversationId, userId])
   @@index([userId])
 }
 
 model Message {
-  id             String        @id @default(uuid())
+  id             String @id @default(uuid())
   conversationId String
   senderId       String
 
   // E2EE: message type and encrypted content
-  type           String        @default("text") // text, image, file, etc.
-  ciphertext     String        // encrypted payload, client-side only
+  type       String @default("text") // text, image, file, etc.
+  ciphertext String // encrypted payload, client-side only
 
   // Optional encrypted media/file info
-  mediaUrl       String?       // URL to encrypted blob (S3/local/etc.)
-  mediaMimeType  String?       // e.g. image/jpeg, application/pdf
+  mediaUrl       String? // URL to encrypted blob (S3/local/etc.)
+  mediaMimeType  String? // e.g. image/jpeg, application/pdf
   mediaSizeBytes Int?
 
-  createdAt      DateTime      @default(now())
-  status         String        @default("sent") // sent, seen, etc. (future)
+  createdAt DateTime @default(now())
+  status    String   @default("sent") // sent, seen, etc. (future)
 
-  conversation   Conversation  @relation(fields: [conversationId], references: [id])
-  sender         User          @relation(fields: [senderId], references: [id])
+  conversation Conversation @relation(fields: [conversationId], references: [id])
+  sender       User         @relation(fields: [senderId], references: [id])
 
   // Delivery receipts for this message
-  deliveries MessageDelivery[] 
+  deliveries MessageDelivery[]
 
-
+  // File delivery authorizes private attachments by looking up every
+  // conversation that references the file (participant-of-all check).
+  @@index([mediaUrl])
   @@index([conversationId])
   @@index([senderId])
+  @@index([conversationId, createdAt])
 }
-
 
 model UserKey {
   id        String   @id @default(uuid())
   userId    String
   user      User     @relation(fields: [userId], references: [id])
-  publicKey String   // base64 / PEM / JWK etc.
-  algorithm String   // e.g. "x25519", "rsa-oaep-2048"
-  deviceId  String?  // optional: per-device keys
+  publicKey String // base64 / PEM / JWK etc.
+  algorithm String // e.g. "x25519", "rsa-oaep-2048"
+  deviceId  String? // optional: per-device keys
   isActive  Boolean  @default(true)
   createdAt DateTime @default(now())
 
@@ -284,7 +342,7 @@ model UserConsent {
   id         String   @id @default(uuid())
   userId     String
   user       User     @relation(fields: [userId], references: [id])
-  type       String   // "terms", "privacy", "marketing"
+  type       String // "terms", "privacy", "marketing"
   version    String
   accepted   Boolean
   acceptedAt DateTime @default(now())
@@ -292,38 +350,62 @@ model UserConsent {
   @@index([userId, type])
 }
 
-
 model Notification {
-  id        String   @id @default(uuid())
+  id        String    @id @default(uuid())
   userId    String
-  user      User     @relation(fields: [userId], references: [id])
-  type      String   // 'mention', 'comment', 'vote', 'follow', 'govt_update', 'dm'
+  user      User      @relation(fields: [userId], references: [id])
+  type      String // 'mention', 'comment', 'vote', 'follow', 'govt_update', 'dm'
   message   String?
   data      Json?
-  isRead    Boolean  @default(false)
-  createdAt DateTime @default(now())
+  isRead    Boolean   @default(false)
+  createdAt DateTime  @default(now())
   readAt    DateTime?
+  updatedAt DateTime  @updatedAt
 
   @@index([userId, isRead])
+  @@index([userId, createdAt])
+  @@index([userId, isRead, createdAt])
+  outbox NotificationOutbox?
 }
 
+model NotificationOutbox {
+  id             String       @id @default(uuid())
+  notificationId String       @unique
+  notification   Notification @relation(fields: [notificationId], references: [id], onDelete: Cascade)
+  status         String       @default("pending") // pending, processing, delivered, dead
+  attempts       Int          @default(0)
+  availableAt    DateTime     @default(now())
+  lockedAt       DateTime?
+  lockedBy       String?
+  lastError      String?
+  createdAt      DateTime     @default(now())
+  updatedAt      DateTime     @updatedAt
+  deliveredAt    DateTime?
+  deadAt         DateTime?
+
+  @@index([status, availableAt, createdAt])
+  @@index([status, lockedAt])
+}
 
 model SupportTicket {
-  id           String           @id @default(uuid())
-  userId       String
-  user         User             @relation("TicketCreator", fields: [userId], references: [id])
+  id     String @id @default(uuid())
+  userId String
+  user   User   @relation("TicketCreator", fields: [userId], references: [id])
 
   assignedToId String?
-  assignedTo   User?            @relation("TicketAssignee", fields: [assignedToId], references: [id])
+  assignedTo   User?   @relation("TicketAssignee", fields: [assignedToId], references: [id])
 
-  subject      String
-  category     String?          // "login", "report_issue", "abuse", etc.
-  status       String           @default("open")      // open, in_progress, escalated, resolved, closed
-  priority     String           @default("normal")    // low, normal, high, urgent
-  createdAt    DateTime         @default(now())
-  updatedAt    DateTime         @updatedAt
+  subject   String
+  category  String? // "login", "report_issue", "abuse", etc.
+  status    String   @default("open") // open, in_progress, escalated, resolved, closed
+  priority  String   @default("normal") // low, normal, high, urgent
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
 
-  messages     SupportMessage[]
+  messages SupportMessage[]
+
+  @@index([userId, createdAt])
+  @@index([createdAt])
 }
 
 model SupportMessage {
@@ -333,77 +415,395 @@ model SupportMessage {
   senderId  String
   sender    User          @relation(fields: [senderId], references: [id])
   text      String
-  internal  Boolean       @default(false)   // true = only staff sees it
+  internal  Boolean       @default(false) // true = only staff sees it
   createdAt DateTime      @default(now())
 
   @@index([ticketId])
 }
 
 model WhatsAppSession {
-  id        String   @id @default(uuid())
+  id String @id @default(uuid())
 
-  ownerId   String?
-  owner     User?    @relation("UserWhatsAppSessions", fields: [ownerId], references: [id])
+  ownerId String?
+  owner   User?   @relation("UserWhatsAppSessions", fields: [ownerId], references: [id])
 
-  phone     String?  @unique
-  label     String?
-  status    String   @default("disconnected")
+  phone  String? @unique
+  label  String?
+  status String  @default("disconnected")
 
   sessionData            Json?
   lastLoginCode          String?
   lastLoginCodeExpiresAt DateTime?
 
   lastConnectedAt DateTime?
-  lastError      String?
+  lastError       String?
 
-  createdAt     DateTime @default(now())
-  updatedAt     DateTime @updatedAt
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
 }
 
 model Device {
-  id           String   @id @default(uuid())
+  id           String    @id @default(uuid())
   userId       String
-  user         User     @relation(fields: [userId], references: [id])
-  clientId     String?  // e.g. "android:abcdef" or "web:chrome-123"
-  deviceLabel  String?  // readable device name
-  lastSeenAt   DateTime?
-  connected    Boolean  @default(false)
-  capabilities Json?    // e.g. { "mqtt": true, "ws": true, "canKeepWs": true }
-  createdAt    DateTime @default(now())
-  updatedAt    DateTime @updatedAt
+  user         User      @relation(fields: [userId], references: [id])
+  clientId           String? // e.g. "android:abcdef" or "web:chrome-123"
+  deviceLabel        String? // readable device name
+  pushToken          String?  @unique // FCM registration token; never returned by public/user list APIs
+  pushPlatform       String? // "android" | "ios" | "web"
+  pushTokenUpdatedAt DateTime?
+  lastSeenAt         DateTime?
+  connected          Boolean   @default(false)
+  capabilities Json? // e.g. { "mqtt": true, "ws": true, "canKeepWs": true }
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
 
   // Back-reference to delivery receipts for this device
   deliveries MessageDelivery[]
-
 
   @@index([userId])
 }
 
 model MessageDelivery {
-  id         String   @id @default(uuid())
-  messageId  String
-  userId     String
-  deviceId   String?  // optional per-device ack; null if aggregate per-user
+  id          String    @id @default(uuid())
+  messageId   String
+  userId      String
+  deviceId    String? // optional per-device ack; null if aggregate per-user
   deliveredAt DateTime?
-  readAt     DateTime?
+  readAt      DateTime?
 
-  message    Message  @relation(fields: [messageId], references: [id])
-  user       User     @relation(fields: [userId], references: [id])
-  device     Device?  @relation(fields: [deviceId], references: [id])
+  message Message @relation(fields: [messageId], references: [id])
+  user    User    @relation(fields: [userId], references: [id])
+  device  Device? @relation(fields: [deviceId], references: [id])
 
   @@index([messageId])
   @@index([userId])
 }
 
 model ConversationMute {
-  id             String   @id @default(uuid())
+  id             String    @id @default(uuid())
   conversationId String
   userId         String
-  mutedUntil     DateTime?  // null = muted indefinitely; or use boolean
-  createdAt      DateTime @default(now())
+  mutedUntil     DateTime? // null = muted indefinitely; or use boolean
+  createdAt      DateTime  @default(now())
 
   @@unique([conversationId, userId])
   @@index([userId])
 }
 
+// One row per uploaded file (GET /files/<storageName>).
+// This is the SOURCE OF TRUTH for file access classification: the delivery
+// route serves a file only from this row's visibility, never from the
+// requester-supplied path or from incidental DB references.
+//   visibility "public"  -> world-readable (public post images, avatars)
+//   visibility "private" -> owner + authorized conversation participants only
+//   ownerId null         -> legacy/backfilled file with no derivable owner
+//                           (classified from its references at backfill time)
+model Upload {
+  id          String   @id @default(uuid())
+  storageName String   @unique // generated name on disk — never user input
+  visibility  String // "public" | "private"
+  ownerId     String? // null = legacy file whose owner could not be derived
+  owner       User?    @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+  mimeType    String // verified content type recorded at upload/backfill
+  sizeBytes   Int
+  createdAt   DateTime @default(now())
 
+  initiativeEvidence             InitiativeMilestoneEvidence[]
+  initiativeContributionEvidence InitiativeContributionEvidence[]
+  governmentCaseEvidence         GovernmentCaseEvent[]
+  postAttachments                 PostAttachment[]
+  voiceSubmission                 VoiceSubmission?
+
+  @@index([ownerId])
+}
+
+// Public issue attachments. The first attachment mirrors Post.imageUrl for
+// backward compatibility; additional rows support a multi-photo issue report.
+model VoiceSubmission {
+  id                String   @id @default(uuid())
+  userId            String
+  uploadId          String   @unique
+  requestedLanguage String // od, hi, en
+  detectedLanguage  String?
+  transcript        String
+  status            String   @default("needs_confirmation") // needs_confirmation, confirmed
+  consentedAt       DateTime @default(now())
+  consentVersion    String   @default("voice-transcription-v1")
+  provider          String
+  model             String
+  confirmedAt       DateTime?
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+  user              User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  upload            Upload   @relation(fields: [uploadId], references: [id], onDelete: Cascade)
+  post              Post?
+
+  @@index([userId, createdAt])
+  @@index([userId, status])
+}
+
+model PostAttachment {
+  id        String   @id @default(uuid())
+  postId    String
+  uploadId  String
+  position  Int      @default(0)
+  createdAt DateTime @default(now())
+  post      Post     @relation(fields: [postId], references: [id], onDelete: Cascade)
+  upload    Upload   @relation(fields: [uploadId], references: [id], onDelete: Restrict)
+
+  @@unique([postId, uploadId])
+  @@unique([postId, position])
+  @@index([uploadId])
+}
+
+// Verified civil-society organisations and their initiative work.
+model Organization {
+  id                    String                   @id @default(uuid())
+  name                  String
+  slug                  String                   @unique
+  description           String
+  registrationNumber    String?                  @unique
+  website               String?
+  contactEmail          String?
+  contactPhone          String?
+  state                 String
+  district              String?
+  focusAreas            String[]                 @default([])
+  verificationStatus    String                   @default("pending") // pending, verified, rejected
+  verificationNote      String?
+  // A partial unique index in SQL migrations allows one pending/verified org per owner.
+  ownerId               String
+  owner                 User                     @relation("OrganizationOwner", fields: [ownerId], references: [id], onDelete: Restrict)
+  verifiedById          String?
+  verifiedBy            User?                    @relation("OrganizationVerifier", fields: [verifiedById], references: [id], onDelete: SetNull)
+  verifiedAt            DateTime?
+  createdAt             DateTime                 @default(now())
+  updatedAt             DateTime                 @updatedAt
+  members               OrganizationMember[]
+  initiatives           Initiative[]
+  contributionsReceived InitiativeContribution[]
+
+  @@index([verificationStatus, createdAt])
+  @@index([state, district])
+}
+
+model OrganizationMember {
+  id             String       @id @default(uuid())
+  organizationId String
+  userId         String
+  role           String       @default("representative") // owner, admin, representative
+  createdAt      DateTime     @default(now())
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  user           User         @relation(fields: [userId], references: [id], onDelete: Restrict)
+
+  @@unique([organizationId, userId])
+  @@index([userId])
+}
+
+model Initiative {
+  id                    String                   @id @default(uuid())
+  organizationId        String
+  createdById           String
+  title                 String
+  slug                  String                   @unique
+  summary               String
+  description           String
+  state                 String
+  district              String?
+  status                String                   @default("draft") // draft, published, paused, completed, cancelled
+  startDate             DateTime?
+  targetDate            DateTime?
+  createdAt             DateTime                 @default(now())
+  updatedAt             DateTime                 @updatedAt
+  organization          Organization             @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  createdBy             User                     @relation("InitiativeCreator", fields: [createdById], references: [id], onDelete: Restrict)
+  issues                InitiativeIssue[]
+  volunteerApplications VolunteerApplication[]
+  milestones            InitiativeMilestone[]
+  contributions         InitiativeContribution[]
+
+  @@index([organizationId, status, createdAt])
+  @@index([status, state, district])
+}
+
+model InitiativeIssue {
+  id           String     @id @default(uuid())
+  initiativeId String
+  postId       String
+  linkedById   String
+  createdAt    DateTime   @default(now())
+  initiative   Initiative @relation(fields: [initiativeId], references: [id], onDelete: Cascade)
+  post         Post       @relation(fields: [postId], references: [id], onDelete: Cascade)
+  linkedBy     User       @relation(fields: [linkedById], references: [id], onDelete: Restrict)
+
+  @@unique([initiativeId, postId])
+  @@index([postId])
+}
+
+// Organisation-reported delivery milestones. Completion here is self-reported;
+// independent outcome verification is a separate workflow and model.
+model InitiativeMilestone {
+  id                   String                          @id @default(uuid())
+  initiativeId         String
+  createdById          String
+  title                String
+  description          String?
+  status               String                          @default("planned") // planned, in_progress, completed
+  targetDate           DateTime?
+  completedAt          DateTime?
+  createdAt            DateTime                        @default(now())
+  updatedAt            DateTime                        @updatedAt
+  initiative           Initiative                      @relation(fields: [initiativeId], references: [id], onDelete: Cascade)
+  createdBy            User                            @relation("InitiativeMilestoneCreator", fields: [createdById], references: [id], onDelete: Restrict)
+  evidence             InitiativeMilestoneEvidence[]
+  outcomeVerifications InitiativeOutcomeVerification[]
+
+  @@index([initiativeId, status, createdAt])
+}
+
+// Evidence remains private. Public milestone responses expose only evidence
+// counts, never upload identifiers, storage names or private file URLs.
+model InitiativeMilestoneEvidence {
+  id           String              @id @default(uuid())
+  milestoneId  String
+  uploadId     String
+  uploadedById String
+  createdAt    DateTime            @default(now())
+  milestone    InitiativeMilestone @relation(fields: [milestoneId], references: [id], onDelete: Cascade)
+  upload       Upload              @relation(fields: [uploadId], references: [id], onDelete: Restrict)
+  uploadedBy   User                @relation("InitiativeEvidenceUploader", fields: [uploadedById], references: [id], onDelete: Restrict)
+
+  @@unique([milestoneId, uploadId])
+  @@index([milestoneId, createdAt])
+}
+
+// Independent review of an organisation-reported completed milestone. The
+// reviewer must be a moderator/admin outside the initiative organisation.
+model InitiativeOutcomeVerification {
+  id            String              @id @default(uuid())
+  milestoneId   String
+  requestedById String
+  reviewedById  String?
+  status        String              @default("pending") // pending, verified, rejected, needs_more_evidence
+  requestNote   String?
+  reviewNote    String?
+  createdAt     DateTime            @default(now())
+  reviewedAt    DateTime?
+  milestone     InitiativeMilestone @relation(fields: [milestoneId], references: [id], onDelete: Cascade)
+  requestedBy   User                @relation("OutcomeVerificationRequester", fields: [requestedById], references: [id], onDelete: Restrict)
+  reviewedBy    User?               @relation("OutcomeVerificationReviewer", fields: [reviewedById], references: [id], onDelete: SetNull)
+
+  @@index([status, createdAt])
+  @@index([milestoneId, status, createdAt])
+}
+
+// Contribution attribution is a claim by the initiative owner. A linked
+// contributor organisation can independently confirm or dispute the claim.
+// Evidence uploads remain private; public responses expose counts only.
+model InitiativeContribution {
+  id                        String                           @id @default(uuid())
+  initiativeId              String
+  contributorOrganizationId String?
+  contributorName           String
+  contributorType           String // organization, business, government
+  role                      String // initiated_by, funded_by, facilitated_by, executed_by, supported_by
+  description               String?
+  status                    String                           @default("claimed") // claimed, confirmed, disputed
+  createdById               String
+  respondedById             String?
+  responseNote              String?
+  respondedAt               DateTime?
+  createdAt                 DateTime                         @default(now())
+  updatedAt                 DateTime                         @updatedAt
+  initiative                Initiative                       @relation(fields: [initiativeId], references: [id], onDelete: Cascade)
+  contributorOrganization   Organization?                    @relation(fields: [contributorOrganizationId], references: [id], onDelete: Restrict)
+  createdBy                 User                             @relation("InitiativeContributionCreator", fields: [createdById], references: [id], onDelete: Restrict)
+  respondedBy               User?                            @relation("InitiativeContributionResponder", fields: [respondedById], references: [id], onDelete: SetNull)
+  evidence                  InitiativeContributionEvidence[]
+
+  @@index([initiativeId, createdAt])
+  @@index([contributorOrganizationId, status])
+}
+
+model InitiativeContributionEvidence {
+  id             String                 @id @default(uuid())
+  contributionId String
+  uploadId       String
+  uploadedById   String
+  createdAt      DateTime               @default(now())
+  contribution   InitiativeContribution @relation(fields: [contributionId], references: [id], onDelete: Cascade)
+  upload         Upload                 @relation(fields: [uploadId], references: [id], onDelete: Restrict)
+  uploadedBy     User                   @relation("InitiativeContributionEvidenceUploader", fields: [uploadedById], references: [id], onDelete: Restrict)
+
+  @@unique([contributionId, uploadId])
+  @@index([contributionId, createdAt])
+}
+
+// Append-only government case history. A delivery event requires private
+// evidence; later events record authority actions without overwriting history.
+model GovernmentCaseEvent {
+  id            String    @id @default(uuid())
+  postId        String
+  actorId       String
+  reviewerId    String?
+  eventType     String // delivery_recorded, acknowledged, assigned, action_reported, resolution_reported, no_response_recorded, verified_resolved
+  authorityName String?
+  channel       String?
+  reference     String?
+  note          String?
+  uploadId      String?
+  createdAt     DateTime  @default(now())
+  reviewedAt    DateTime?
+  post          Post      @relation(fields: [postId], references: [id], onDelete: Cascade)
+  actor         User      @relation("GovernmentCaseEventActor", fields: [actorId], references: [id], onDelete: Restrict)
+  reviewer      User?     @relation("GovernmentCaseEventReviewer", fields: [reviewerId], references: [id], onDelete: SetNull)
+  upload        Upload?   @relation(fields: [uploadId], references: [id], onDelete: Restrict)
+
+  @@index([postId, createdAt])
+  @@index([eventType, createdAt])
+}
+
+// Volunteer applications are distinct from organisation membership and from
+// initiative outcome verification. Approval records participation permission.
+model VolunteerApplication {
+  id           String     @id @default(uuid())
+  initiativeId String
+  applicantId  String
+  status       String     @default("applied") // applied, approved, rejected, withdrawn, completed
+  message      String?
+  reviewNote   String?
+  reviewedById String?
+  reviewedAt   DateTime?
+  createdAt    DateTime   @default(now())
+  updatedAt    DateTime   @updatedAt
+  initiative   Initiative @relation(fields: [initiativeId], references: [id], onDelete: Cascade)
+  applicant    User       @relation("VolunteerApplicant", fields: [applicantId], references: [id], onDelete: Restrict)
+  reviewedBy   User?      @relation("VolunteerReviewer", fields: [reviewedById], references: [id], onDelete: SetNull)
+
+  @@unique([initiativeId, applicantId])
+  @@index([applicantId, status, createdAt])
+  @@index([initiativeId, status, createdAt])
+}
+
+// KYC appeal requests retain their review history after each decision.
+model KycAppeal {
+  id           String    @id @default(uuid())
+  kycId        String
+  userId       String
+  reason       String
+  status       String    @default("pending") // pending, approved, rejected
+  pendingKey   String?   @unique
+  reviewNote   String?
+  reviewedById String?
+  reviewedAt   DateTime?
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+
+  kyc        UserKyc @relation(fields: [kycId], references: [id], onDelete: Cascade)
+  user       User    @relation(fields: [userId], references: [id], onDelete: Restrict)
+  reviewedBy User?   @relation("KycAppealReviewer", fields: [reviewedById], references: [id], onDelete: SetNull)
+
+  @@index([status, createdAt])
+  @@index([userId, status, createdAt])
+  @@index([kycId, status, createdAt])
+}

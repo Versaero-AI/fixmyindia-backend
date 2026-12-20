@@ -9,9 +9,11 @@
     "dev:all": "nodemon src/server.js & node ws-server.js",
     "start": "node src/server.js",
     "start:ws": "node ws-server.js",
-    "start:pm2": "pm2 start ecosystem.config.cjs",
+    "start:pm2": "pm2 start ecosystem.config.cjs --env production",
     "stop:pm2": "pm2 stop ecosystem.config.cjs",
-    "test": "node --test test/",
+    "test": "node --test --test-concurrency=1 test/*.test.js",
+    "test:unit": "node --test test/postEngagementAtomicity.unit.test.js test/authz.test.js test/config.test.js test/logger.test.js test/metrics.test.js test/metrics.exposition.unit.test.js test/compose.healthcheck.unit.test.js test/pm2.config.unit.test.js test/otp.test.js test/pagination.test.js test/security.unit.test.js test/followingFeed.unit.test.js test/m1.observability.unit.test.js test/m1.integrity.unit.test.js test/m2.abuse.unit.test.js test/m3.metrics.unit.test.js test/m3.otp.unit.test.js test/postman.lint.test.js test/storageUploadResponse.unit.test.js test/initiativeLifecycle.unit.test.js test/volunteerLifecycle.unit.test.js test/initiativeMilestoneLifecycle.unit.test.js test/initiativeOutcomeVerificationLifecycle.unit.test.js test/initiativeContributionLifecycle.unit.test.js test/governmentCaseLifecycle.unit.test.js test/governmentEventAtomicity.unit.test.js test/kycAppealLifecycle.unit.test.js test/privilegedAudit.unit.test.js test/blocks.unit.test.js test/notificationPreferences.unit.test.js test/userView.unit.test.js test/organizationView.unit.test.js test/initiativeView.unit.test.js test/governmentCaseView.unit.test.js test/chatMessageMetadata.unit.test.js test/moderationResponsePrivacy.unit.test.js test/adminUserResponsePrivacy.unit.test.js test/adminOrganizationResponsePrivacy.unit.test.js test/initiativeMutationResponsePrivacy.unit.test.js test/supportMutationResponsePrivacy.unit.test.js test/moderationReportResponsePrivacy.unit.test.js test/chatConversationResponsePrivacy.unit.test.js test/userKycResponsePrivacy.unit.test.js test/privateFileAndFollowQueryPrivacy.unit.test.js test/postUploadReferencePrivacy.unit.test.js test/adminOrganizationListPrivacy.unit.test.js test/moderationQueuePrivacy.unit.test.js test/supportReadResponsePrivacy.unit.test.js test/governmentStatusLifecycle.unit.test.js test/governmentStatusAtomicity.unit.test.js test/governmentStatusRoutes.unit.test.js test/conversationPair.unit.test.js test/postAttachments.unit.test.js test/fcmPush.unit.test.js test/devicePushToken.unit.test.js test/notificationFcmFallback.unit.test.js test/duplicateDetection.unit.test.js test/postDuplicatePreflight.unit.test.js test/notificationOutboxWorker.unit.test.js test/notificationOutboxAdmin.unit.test.js test/notificationOutboxMigration.unit.test.js test/syncCursor.unit.test.js test/syncRoutes.unit.test.js test/voiceTranscription.unit.test.js test/voiceSubmissionIntegration.unit.test.js test/voiceRoutes.unit.test.js",
+    "test:integration": "node --test --test-concurrency=1 test/initiatives.integration.test.js test/security.integration.test.js test/kycAppeal.integration.test.js test/fileAccess.integration.test.js test/privilegedAudit.integration.test.js",
     "prisma:generate": "prisma generate",
     "prisma:migrate": "prisma migrate dev"
   },
@@ -47,5 +49,8 @@
   },
   "devDependencies": {
     "nodemon": "^3.1.11"
+  },
+  "overrides": {
+    "effect": "3.22.6"
   }
 }

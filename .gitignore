@@ -5,5 +5,8 @@ node_modules
 # User uploads — never commit these
 uploads/
 
+# MQTT broker credentials — created by the operator, never committed
+deploy/mosquitto/passwd
+
 /src/generated/prisma
 /wa-auth

@@ -1,0 +1,18 @@
+# Temporary HTTP-only ingress used to complete the ACME HTTP-01 challenge.
+# Replace this with fixmyindia-ip-https.conf.template after the IP certificate
+# has been issued. This listener serves no application/API traffic.
+server {
+    listen 80 default_server;
+    listen [::]:80 default_server;
+    server_name _;
+
+    location ^~ /.well-known/acme-challenge/ {
+        root /var/www/letsencrypt;
+        default_type text/plain;
+        try_files $uri =404;
+    }
+
+    location / {
+        return 404;
+    }
+}

@@ -1,0 +1,131 @@
+{
+  "annotations": { "list": [] },
+  "description": "Phase 2 M3 (OBS-02) metrics pack for FixMyIndia. Every panel queries a series emitted by src/lib/metrics.js: auth_otp_total / auth_login_total (auth flows), rate_limit_decisions_total (all 17 limiters), file_access_total (controlled file delivery), ws_handshake_total (WebSocket handshake refusals), notify_failures_total (notification fan-out), redis_up / mqtt_up (dependency liveness). Label values are bounded at the call site (control C-19), so these queries can never fan out into unbounded series. Import into Grafana as a new dashboard; the scrape target is GET /metrics on the API port and on the WS port.",
+  "editable": true,
+  "graphTooltip": 1,
+  "links": [],
+  "panels": [
+    {
+      "datasource": { "type": "prometheus", "uid": "${datasource}" },
+      "description": "OTP issue/delivery outcomes. result=issued means the code was persisted; sent/fallback/failed describe the delivery attempt; failed is the RES-03 honest-failure signal (production delivery impossible).",
+      "fieldConfig": { "defaults": { "unit": "short" }, "overrides": [] },
+      "gridPos": { "h": 9, "w": 12, "x": 0, "y": 0 },
+      "id": 1,
+      "targets": [
+        { "expr": "sum by (kind, result) (auth_otp_total)", "legendFormat": "{{kind}} / {{result}}", "refId": "A" }
+      ],
+      "title": "OTP requests by outcome",
+      "type": "timeseries"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "${datasource}" },
+      "description": "POST /auth/verify-otp outcomes. store_unavailable = fail-closed 503, error = unexpected failure rethrown to the global handler, blocked = account status refusal.",
+      "fieldConfig": { "defaults": { "unit": "short" }, "overrides": [] },
+      "gridPos": { "h": 9, "w": 12, "x": 12, "y": 0 },
+      "id": 2,
+      "targets": [
+        { "expr": "sum by (result) (auth_login_total)", "legendFormat": "{{result}}", "refId": "A" }
+      ],
+      "title": "Login verification outcomes",
+      "type": "timeseries"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "${datasource}" },
+      "description": "Every rate-limit decision for all 17 limiters. verdict=fail_closed means Redis could not count and the request was refused — a rising fail_closed rate with a flat throttled rate is a Redis outage, not abuse.",
+      "fieldConfig": { "defaults": { "unit": "short" }, "overrides": [] },
+      "gridPos": { "h": 9, "w": 12, "x": 0, "y": 9 },
+      "id": 3,
+      "targets": [
+        { "expr": "sum by (limiter, verdict) (rate_limit_decisions_total)", "legendFormat": "{{limiter}} / {{verdict}}", "refId": "A" }
+      ],
+      "title": "Rate-limit decisions (allowed / throttled / fail_closed)",
+      "type": "timeseries"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "${datasource}" },
+      "description": "GET /files/<name> outcomes: allowed = bytes served, denied = 400/401/404 refusal, error = 500 or a read failure. Exactly one sample per request.",
+      "fieldConfig": { "defaults": { "unit": "short" }, "overrides": [] },
+      "gridPos": { "h": 9, "w": 12, "x": 12, "y": 9 },
+      "id": 4,
+      "targets": [
+        { "expr": "sum by (result) (file_access_total)", "legendFormat": "{{result}}", "refId": "A" }
+      ],
+      "title": "File access decisions",
+      "type": "timeseries"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "${datasource}" },
+      "description": "WebSocket handshake verdicts per close code (403 origin, 4001 no/legacy ticket, 4002 invalid ticket, 4004 unknown user, 4005 forbidden, 4006 disabled, 4029 rate-limited, 1013 dependency unavailable, 1011 server error). outcome=accepted is a completed handshake; aborted means the client vanished mid-check. Scraped from the WS port's GET /metrics.",
+      "fieldConfig": { "defaults": { "unit": "short" }, "overrides": [] },
+      "gridPos": { "h": 9, "w": 12, "x": 0, "y": 18 },
+      "id": 5,
+      "targets": [
+        { "expr": "sum by (outcome, code) (ws_handshake_total)", "legendFormat": "{{outcome}} / {{code}}", "refId": "A" }
+      ],
+      "title": "WebSocket handshake outcomes",
+      "type": "timeseries"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "${datasource}" },
+      "description": "1 while the named Redis client socket is ready, 0 otherwise (main / sub / fail-fast).",
+      "fieldConfig": { "defaults": { "unit": "short", "min": 0, "max": 1 }, "overrides": [] },
+      "gridPos": { "h": 9, "w": 6, "x": 12, "y": 18 },
+      "id": 6,
+      "targets": [
+        { "expr": "redis_up", "legendFormat": "{{client}}", "refId": "A" }
+      ],
+      "title": "Redis client availability",
+      "type": "timeseries"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "${datasource}" },
+      "description": "1 while the MQTT push-fallback broker is connected. /readyz reports this as checks.mqtt (degraded, never a readiness failure).",
+      "fieldConfig": { "defaults": { "unit": "short", "min": 0, "max": 1 }, "overrides": [] },
+      "gridPos": { "h": 9, "w": 6, "x": 18, "y": 18 },
+      "id": 7,
+      "targets": [
+        { "expr": "mqtt_up", "legendFormat": "mqtt", "refId": "A" }
+      ],
+      "title": "MQTT push fallback",
+      "type": "timeseries"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "${datasource}" },
+      "description": "Notification fan-out failures by stage: create (row insert), publish (Redis pub/sub), registry (socket lookup), mqtt (fallback push). Pre-registered at 0, so the stage is visible before the first failure.",
+      "fieldConfig": { "defaults": { "unit": "short" }, "overrides": [] },
+      "gridPos": { "h": 9, "w": 24, "x": 0, "y": 27 },
+      "id": 8,
+      "targets": [
+        { "expr": "sum by (stage) (notify_failures_total)", "legendFormat": "{{stage}}", "refId": "A" }
+      ],
+      "title": "Notification fan-out failures",
+      "type": "timeseries"
+    }
+  ],
+  "refresh": "30s",
+  "schemaVersion": 39,
+  "tags": ["fixmyindia", "phase2", "observability"],
+  "templating": {
+    "list": [
+      {
+        "current": {},
+        "hide": 0,
+        "includeAll": false,
+        "label": "Data source",
+        "multi": false,
+        "name": "datasource",
+        "options": [],
+        "query": "prometheus",
+        "refresh": 1,
+        "regex": "",
+        "type": "datasource"
+      }
+    ]
+  },
+  "time": { "from": "now-6h", "to": "now" },
+  "timepicker": {},
+  "timezone": "browser",
+  "title": "FixMyIndia — Phase 2 Observability (auth / rate limit / files / WS / infra)",
+  "uid": "fixmyindia-phase2-observability",
+  "version": 1
+}

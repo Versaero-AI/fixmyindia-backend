@@ -1,0 +1,143 @@
+# FixMyIndia — LOCAL DEVELOPMENT compose stack. NOT for production.
+#
+#   docker compose -f docker-compose.dev.yml up -d --build
+#
+# Deliberately convenient (and insecure) defaults: fixed credentials,
+# published database/broker ports for host tooling, anonymous MQTT. The
+# PRODUCTION file (docker-compose.yml) requires every secret from the
+# environment and publishes no internal ports — never "simplify" it by
+# copying values from this file.
+#
+# This file is standalone on purpose: docker-compose.yml uses ${VAR:?}
+# required-variable interpolation, which fails at parse time even when an
+# override file supplies defaults.
+services:
+
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: fixmy
+      POSTGRES_PASSWORD: fixmy
+      POSTGRES_DB: fixmyindia
+    ports:
+      - "5432:5432" # host access for psql/Prisma tooling during development
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U fixmy -d fixmyindia"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes"]
+    ports:
+      - "6379:6379" # host access for redis-cli during development
+    volumes:
+      - redisdata:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  mosquitto:
+    image: eclipse-mosquitto:2
+    restart: unless-stopped
+    volumes:
+      - ./deploy/mosquitto.dev.conf:/mosquitto/config/mosquitto.conf:ro
+    ports:
+      - "1883:1883" # anonymous broker for local development only
+    # Liveness: a QoS-1 publish through the local listener (anonymous access
+    # is allowed in this dev config, so no credentials are needed here).
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - mosquitto_pub -h 127.0.0.1 -p 1883 -t healthcheck/liveness -n -q 1 > /dev/null 2>&1
+      interval: 30s
+      timeout: 10s
+      start_period: 15s
+      retries: 3
+
+  api:
+    build: .
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      NODE_ENV: development
+      PORT: 4000
+      BIND_HOST: 0.0.0.0
+      DATABASE_URL: postgresql://fixmy:fixmy@postgres:5432/fixmyindia
+      JWT_SECRET: ${JWT_SECRET:-dev-only-jwt-secret-not-for-production-000}
+      KYC_DOC_HMAC_KEY: ${KYC_DOC_HMAC_KEY:-}
+      KYC_DOC_HMAC_KEY_PREVIOUS: ${KYC_DOC_HMAC_KEY_PREVIOUS:-}
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:3000,http://localhost:5173,http://localhost:4000}
+      REDIS_URL: redis://redis:6379
+      MQTT_URL: mqtt://mosquitto:1883
+      LOG_LEVEL: ${LOG_LEVEL:-debug}
+      CASHFREE_BASE_URL: ${CASHFREE_BASE_URL:-https://sandbox.cashfree.com}
+      CASHFREE_CLIENT_ID: ${CASHFREE_CLIENT_ID:-}
+      CASHFREE_CLIENT_SECRET: ${CASHFREE_CLIENT_SECRET:-}
+    ports:
+      - "4000:4000"
+    volumes:
+      - uploads:/app/uploads
+      - wa-auth:/app/wa-auth
+    # Same service-specific liveness as the production file: the API's real
+    # `GET /healthz`. See docker-compose.yml for the full rationale.
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - "fetch('http://127.0.0.1:'+(process.env.PORT||4000)+'/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
+      interval: 30s
+      timeout: 5s
+      start_period: 30s
+      retries: 3
+
+  ws:
+    build: .
+    command: ["node", "ws-server.js"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      NODE_ENV: development
+      WS_PORT: 4001
+      BIND_HOST: 0.0.0.0
+      DATABASE_URL: postgresql://fixmy:fixmy@postgres:5432/fixmyindia
+      JWT_SECRET: ${JWT_SECRET:-dev-only-jwt-secret-not-for-production-000}
+      KYC_DOC_HMAC_KEY: ${KYC_DOC_HMAC_KEY:-}
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:3000,http://localhost:5173,http://localhost:4000}
+      REDIS_URL: redis://redis:6379
+      MQTT_URL: mqtt://mosquitto:1883
+      LOG_LEVEL: ${LOG_LEVEL:-debug}
+    ports:
+      - "4001:4001"
+    # ws-server has no /healthz (404) — probe its own GET /metrics on WS_PORT,
+    # exactly like the production file.
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - "fetch('http://127.0.0.1:'+(process.env.WS_PORT||4001)+'/metrics').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
+      interval: 30s
+      timeout: 5s
+      start_period: 30s
+      retries: 3
+
+volumes:
+  pgdata:
+  redisdata:
+  uploads:
+  wa-auth:
