@@ -30,7 +30,7 @@ These capabilities are implemented at the tested backend/API level. They should 
 
 ## Remaining release gates
 
-1. **Mobile offline behaviour:** The nearby public feed now has a bounded, location-scoped on-device cache and a clearly labelled stale-data fallback. Citizens can save and restore report drafts, including the photo, coordinates, client request ID and uploaded evidence path. Report creation and evidence upload are idempotent. Comment and chat-message creation now also accept stable UUID v4 request IDs, bind those IDs to payload hashes, recover concurrent unique-index winners, and avoid duplicate notification fan-out. Mobile comments retain the retry key while the composer remains open; chat retains both the key and exact encrypted ciphertext for a retry while the conversation screen remains open. Durable queue persistence across process death for comments/chat, remaining mutation idempotency, and conflict handling remain open. Backend delta sync exists, but complete mobile offline-first behaviour must be demonstrated before calling this closed.
+1. **Mobile offline behaviour:** The nearby public feed now has a bounded, location-scoped on-device cache and a clearly labelled stale-data fallback. Citizens can save and restore report drafts, including the photo, coordinates, client request ID and uploaded evidence path. Report creation and evidence upload are idempotent. Comment and chat-message creation accept stable UUID v4 request IDs, bind those IDs to payload hashes, recover concurrent unique-index winners, and avoid duplicate notification fan-out. A bounded durable mobile outbox now persists pending comment and chat actions across process death, scoped by account and destination. Comment text is stored in app-private support storage; chat stores the exact encrypted ciphertext and decrypts it only when restoring the conversation composer. The restored action still requires the user to retry from its composer; automatic background replay, remaining mutation coverage, sync reconciliation and conflict handling remain open. Backend delta sync exists, but complete mobile offline-first behaviour must be demonstrated before calling this closed.
 2. **Push delivery configuration:** Confirm production Firebase service-account credentials, Android app registration/configuration, token lifecycle, and real-device push delivery. Unit tests cover provider behaviour and the safe-disabled case; they do not prove live Firebase delivery.
 3. **Private evidence device QA:** Exercise upload, listing, preview, access denial, and expired-session handling on physical Android devices, including large images and weak connectivity.
 4. **Operational deployment verification:** Confirm deployed commit, migration status, service health, WhatsApp connection, Redis, and WebSocket health after each release. Never infer deployment success from a successful Git push.
@@ -41,9 +41,8 @@ These capabilities are implemented at the tested backend/API level. They should 
 
 - Backend unit suite after report, upload, comment and chat-message idempotency: 509 passed, 0 failed.
 - Initiative integration suite: 3 passed, 0 failed.
-- Flutter test suite after adding feed-cache, report-draft, reconciliation and retry-safe comment/chat changes: 30 passed, 0 failed.
-- Full Flutter analyzer after the request-ID changes: 0 errors; informational style and SDK deprecation notices remain (168 info notices across the repository).
-- Flutter analyzer: no errors in the touched files; informational SDK deprecation/style notices remain.
+- Flutter test suite after adding the durable action queue: 34 passed, 0 failed.
+- Full Flutter analyzer after the durable action queue: 0 errors and 169 informational style/SDK notices across the repository.
 
 ## Latest submission reliability work
 
@@ -62,10 +61,19 @@ These capabilities are implemented at the tested backend/API level. They should 
 - `POST /comments/:postId` accepts an optional UUID v4 `clientRequestId`, hashes the post ID and exact comment text, scopes uniqueness to the authenticated user, returns the original comment on identical retries, rejects changed-payload reuse with 409, and recovers concurrent unique-index winners without repeating notifications.
 - The Flutter comment composer reuses the same request ID after a failed response and generates a new one if the user changes the comment text.
 - `POST /chat/conversations/:id/messages` accepts an optional UUID v4 `clientRequestId`, hashes conversation/type/ciphertext/media metadata, scopes uniqueness to the sender, returns the original message on identical retries, rejects changed-payload reuse with 409, and recovers concurrent unique-index winners without duplicate notification fan-out.
-- The Flutter chat composer retains the request ID and exact encrypted ciphertext across retries while the conversation screen remains alive. Durable persistence across process death remains open.
+- The Flutter chat composer retains the request ID and exact encrypted ciphertext across retries. The durable mobile outbox now preserves the pending request ID and exact ciphertext across process death; on restore, ciphertext is decrypted into the composer only after the conversation key is available.
+- The durable queue is bounded to 100 actions and 256 KB, writes atomically through a temporary file, validates record shape on load, and scopes records to the account and target. It deliberately does not auto-replay arbitrary mutations in the background.
 - New migrations `20261220130000_add_comment_idempotency` and `20261220140000_add_chat_message_idempotency` are deployed. Roxy is on backend commit `1af0fdf`; Prisma reports 37 migrations applied. Database backups were verified before each migration batch.
 - API and WebSocket systemd services are active; local `/readyz` returns HTTP 200 with database and Redis healthy. MQTT remains degraded because no `MQTT_URL` is configured on Roxy; the optional fallback is therefore disabled. Do not treat readiness HTTP 200 as proof that MQTT push fallback is available.
 
+## Mutation audit findings
+
+- Vote writes use a unique `(postId, userId)` upsert, so retrying the same vote converges to one row and the latest vote value. A post lifecycle check and transaction protect writes against deletion.
+- Follow creation uses a unique `(followerId, followingId)` upsert; unfollow uses owner-scoped `deleteMany`. These operations are effect-idempotent, but a delayed follow must not be replayed after a newer unfollow intent.
+- Notification mark-read uses owner-scoped `updateMany` to set `isRead=true`, which is monotonic and safe to repeat.
+- Device registration is owner-scoped and converges on the existing device row. Push-token updates are owner-scoped; unregister operations clear state and are repeatable.
+- These properties are not a licence to replay every queued action. Follow/unfollow ordering and other lifecycle/state transitions need an explicit latest-intent or conflict policy before they enter the durable outbox.
+
 ## Next engineering priority
 
-Design the durable offline action queue only for operations with explicit idempotency contracts. Extend persistence for pending comment/chat sends so request IDs and exact payloads survive process death, then inventory other mutation endpoints for idempotency and lifecycle conflicts. Never blindly replay destructive or state-transition mutations. Do not add a second sync mechanism until the existing server cursor API and current Flutter persistence layer have been inspected together.
+Implement an account-scoped reconciliation coordinator for durable pending actions and existing delta-sync cursors. Add explicit latest-intent handling for safe state-setting mutations (starting with votes/follows only after UI intent semantics are settled), then audit initiative, support, moderation and KYC transitions for conflicts. Never blindly replay destructive or state-transition mutations. Keep background replay disabled until authentication, account switching, ordering, expiry and server conflict behaviour are covered by tests.
