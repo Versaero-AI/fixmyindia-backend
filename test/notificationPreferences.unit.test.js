@@ -106,6 +106,22 @@ test('skipIfMuted=false bypasses a mute for explicitly requested notifications',
   }
 });
 
+test('duplicate recipient IDs create only one notification and outbox job per user', async () => {
+  const ctx = loadService();
+  try {
+    const result = await ctx.service.createAndPushNotifications({
+      type: 'mention',
+      actorId: 'sender',
+      recipients: ['recipient', 'recipient', 'another-recipient', 'recipient'],
+    });
+    assert.equal(result.created, 2);
+    assert.equal(ctx.calls.creates, 1);
+    assert.equal(ctx.calls.outbox, 2);
+  } finally {
+    ctx.cleanup();
+  }
+});
+
 test('a blocked recipient is filtered before notification creation', async () => {
   const ctx = loadService({
     blockedRows: [{ blockerId: 'recipient', blockedId: 'sender' }],

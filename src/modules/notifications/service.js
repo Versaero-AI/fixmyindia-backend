@@ -54,8 +54,14 @@ async function createAndPushNotifications(opts = {}) {
     return { created: 0 };
   }
 
+  // A recipient can appear more than once when a notification is assembled
+  // from overlapping relationship/query results (for example, multiple
+  // matching mention or follower paths). Deduplicate before preference
+  // filtering so one logical event creates at most one row per user.
+  const uniqueRecipients = Array.from(new Set(recipients));
+
   // Shared symmetric block policy: neither side receives activity from the other.
-  let toNotify = await filterBlockedRecipients(prisma, actorId, recipients);
+  let toNotify = await filterBlockedRecipients(prisma, actorId, uniqueRecipients);
   if (toNotify.length === 0) return { created: 0 };
 
   const now = new Date();
