@@ -36,7 +36,7 @@ TEST_DATABASE_URL=postgresql://fixmy:fixmy@localhost:5432/fixmyindia_test npm ru
 
 **Unit tests** (the files in the `test:unit` script: `test/authz.test.js`, `test/config.test.js`, `test/logger.test.js`, `test/metrics.test.js`, `test/otp.test.js`, `test/pagination.test.js`, `test/security.unit.test.js`, `test/m1.observability.unit.test.js`, `test/m1.integrity.unit.test.js`, `test/m2.abuse.unit.test.js`, `test/m3.metrics.unit.test.js`, `test/m3.otp.unit.test.js`, `test/postman.lint.test.js`) need no database. `test/rateLimit.store.test.js` is not in that list because it needs a reachable **Redis** (it runs in the full suite).
 
-**Integration tests** (`test/security.integration.test.js`, `test/fileAccess.integration.test.js`, `test/m1.traceability.integration.test.js`, `test/m2.abuse.integration.test.js`, `test/m3.realtime.integration.test.js`, `test/m3.shutdown.integration.test.js`) spawn the real API server and exercise the security fixes over HTTP. They require an **explicitly configured, isolated test database**:
+**Integration tests** (`test/initiatives.integration.test.js`, `test/security.integration.test.js`, `test/kycAppeal.integration.test.js`, `test/fileAccess.integration.test.js`, `test/privilegedAudit.integration.test.js`, plus the realtime and shutdown suites in the full `npm test` run) spawn the real API server and exercise the security and feature workflows over HTTP. They require an **explicitly configured, isolated test database**:
 
 ```bash
 createdb fixmyindia_test

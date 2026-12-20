@@ -57,7 +57,14 @@ router.post('/organizations', authRequired, requireKycVerified, postWriteLimiter
     });
     return res.status(201).json(safeOrganizationView(org));
   } catch (err) {
-    if (err.code === 'P2002') return res.status(409).json({ error: 'An organisation with that registration number already exists' });
+    if (err.code === 'P2002') {
+      const active = await prisma.organization.findFirst({
+        where: { ownerId: req.user.id, verificationStatus: { in: ['pending', 'verified'] } },
+        select: { id: true },
+      }).catch(() => null);
+      if (active) return res.status(409).json({ error: 'You already own an organisation awaiting or holding verification', organizationId: active.id });
+      return res.status(409).json({ error: 'An organisation with that registration number already exists' });
+    }
     log.error({ mod: 'initiatives', reqId: req.id }, 'Organisation submission failed:', err);
     return res.status(500).json({ error: 'Server error' });
   }

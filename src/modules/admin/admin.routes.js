@@ -288,8 +288,15 @@ router.post('/organizations/:id/verification', async (req, res) => {
   if (!['verified', 'rejected'].includes(status)) return res.status(400).json({ error: 'status must be verified or rejected' });
   if (note != null && (typeof note !== 'string' || note.trim().length > 1000)) return res.status(400).json({ error: 'note must be at most 1000 characters' });
   try {
-    const existing = await prisma.organization.findUnique({ where: { id: req.params.id }, select: { id: true, verificationStatus: true } });
+    const existing = await prisma.organization.findUnique({ where: { id: req.params.id }, select: { id: true, ownerId: true, verificationStatus: true } });
     if (!existing) return res.status(404).json({ error: 'Organisation not found' });
+    if (status === 'verified') {
+      const competing = await prisma.organization.findFirst({
+        where: { ownerId: existing.ownerId, id: { not: req.params.id }, verificationStatus: { in: ['pending', 'verified'] } },
+        select: { id: true },
+      });
+      if (competing) return res.status(409).json({ error: 'The owner already has another organisation awaiting or holding verification' });
+    }
     const updated = await prisma.$transaction(async (tx) => {
       const organization = await tx.organization.update({
         where: { id: req.params.id },
@@ -323,6 +330,7 @@ router.post('/organizations/:id/verification', async (req, res) => {
     return res.json(updated);
   } catch (err) {
     if (isRecordMissing(err)) return res.status(404).json({ error: 'Organisation not found' });
+    if (err.code === 'P2002') return res.status(409).json({ error: 'The owner already has another organisation awaiting or holding verification' });
     log.error({ mod: 'admin', reqId: req.id }, 'Error verifying organisation:', err);
     return res.status(500).json({ error: 'Server error' });
   }

@@ -571,6 +571,7 @@ model Organization {
   focusAreas            String[]                 @default([])
   verificationStatus    String                   @default("pending") // pending, verified, rejected
   verificationNote      String?
+  // A partial unique index in SQL migrations allows one pending/verified org per owner.
   ownerId               String
   owner                 User                     @relation("OrganizationOwner", fields: [ownerId], references: [id], onDelete: Restrict)
   verifiedById          String?
