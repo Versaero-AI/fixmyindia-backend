@@ -77,6 +77,36 @@ router.get('/organizations/me', authRequired, async (req, res) => {
   } catch (err) { log.error({ mod: 'initiatives', reqId: req.id }, 'Organisation lookup failed:', err); return res.status(500).json({ error: 'Server error' }); }
 });
 
+// GET /initiatives/managed — private workspace for verified organisation owners/admins.
+router.get('/managed', authRequired, async (req, res) => {
+  const page = parsePagination(req.query, { defaultLimit: 20 });
+  if (!page.ok) return res.status(400).json({ error: page.error });
+  try {
+    const rows = await prisma.initiative.findMany({
+      where: {
+        organization: {
+          verificationStatus: 'verified',
+          members: { some: { userId: req.user.id, role: { in: ['owner', 'admin'] } } },
+        },
+      },
+      orderBy: [{ updatedAt: 'desc' }, { createdAt: 'desc' }],
+      take: page.limit,
+      skip: page.offset,
+      include: {
+        organization: { select: { id: true, name: true, slug: true } },
+        _count: { select: { issues: true, milestones: true } },
+      },
+    });
+    return res.json(rows.map(row => ({
+      ...publicInitiativeView(row),
+      _count: { ...publicInitiativeView(row)._count, milestones: row._count.milestones },
+    })));
+  } catch (err) {
+    log.error({ mod: 'initiatives', reqId: req.id }, 'Managed initiative listing failed:', err);
+    return res.status(500).json({ error: 'Server error' });
+  }
+});
+
 router.post('/', authRequired, requireKycVerified, postWriteLimiter, async (req, res) => {
   const b = req.body || {};
   const errors = [

@@ -216,6 +216,14 @@ test('admin verification unlocks initiative publication, discovery and volunteer
   assert.equal(initiative.status, 201);
   assert.equal(initiative.body.status, 'draft');
 
+  const managed = await api('/initiatives/managed?limit=50&offset=0', { as: users.owner });
+  assert.equal(managed.status, 200);
+  assert.ok(managed.body.some(row => row.id === initiative.body.id), 'owner workspace includes its draft');
+  assert.equal(managed.body.find(row => row.id === initiative.body.id)._count.milestones, 0);
+  const outsiderWorkspace = await api('/initiatives/managed', { as: users.outsider });
+  assert.equal(outsiderWorkspace.status, 200);
+  assert.equal(outsiderWorkspace.body.length, 0, 'unrelated users cannot see managed initiatives');
+
   const hidden = await api(`/initiatives/${initiative.body.id}`);
   assert.equal(hidden.status, 404, 'draft initiatives must not be publicly discoverable');
 
