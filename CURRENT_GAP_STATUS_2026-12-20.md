@@ -39,10 +39,10 @@ These capabilities are implemented at the tested backend/API level. They should 
 
 ## Latest test evidence recorded
 
-- Backend unit suite: 496 passed, 0 failed (includes five new post-idempotency tests).
+- Backend unit suite: 496 passed, 0 failed (includes five post-idempotency and reconciliation tests).
 - Initiative integration suite: 3 passed, 0 failed.
 - Flutter test suite before the latest offline cache batch: 19 passed, 0 failed.
-- Flutter test suite after adding feed-cache and report-draft coverage: 27 passed, 0 failed (four feed-cache tests and three report-draft tests added).
+- Flutter test suite after adding feed-cache, report-draft and reconciliation coverage: 29 passed, 0 failed (including two new submission reconciliation tests).
 - Full Flutter analyzer after the request-ID changes: 0 errors; informational style and SDK deprecation notices remain (168 info notices across the repository).
 - Flutter analyzer: no errors in the touched files; informational SDK deprecation/style notices remain.
 
@@ -51,8 +51,10 @@ These capabilities are implemented at the tested backend/API level. They should 
 - Report drafts persist a UUID v4 client request identifier and the uploaded public evidence path before post creation.
 - `POST /posts` accepts the optional identifier, hashes the canonical report payload, and enforces per-user uniqueness in PostgreSQL. An identical retry returns the original post; reusing the identifier for different content returns 409.
 - Concurrent create races recover the unique-index winner. Voice transcript retries are checked against the idempotent post before the one-use transcript is rejected as consumed.
-- Backend unit coverage checks identifier validation, stable/content-sensitive hashing, race-recovery source contract, and schema migration. Mobile coverage checks the request ID is sent and persisted with drafts.
+- Added authenticated `GET /posts/submissions/:clientRequestId` so a restored draft can check whether its original post already committed. It returns only the caller's own matching post through the public privacy serializer.
+- The mobile submit flow checks this endpoint before re-uploading evidence or creating a post, and clears the local draft if the server confirms the earlier submission.
+- Backend unit coverage checks identifier validation, stable/content-sensitive hashing, race-recovery source contract, reconciliation route contract and schema migration. Mobile tests cover request-ID transmission and both found/not-found reconciliation responses.
 
 ## Next engineering priority
 
-Add a reconciliation endpoint or equivalent lookup so a restored draft can check whether its client request ID already committed before attempting upload or post creation. Then inventory other mutation endpoints for idempotency and lifecycle conflicts before building a durable offline action queue. Never blindly replay destructive or state-transition mutations. Do not add a second sync mechanism until the existing server cursor API and current Flutter persistence layer have been inspected together.
+Next, add safe handling for drafts whose report is confirmed absent but whose evidence upload may already exist, and design the durable offline action queue only for operations with explicit idempotency contracts. Then inventory other mutation endpoints for idempotency and lifecycle conflicts. Never blindly replay destructive or state-transition mutations. Do not add a second sync mechanism until the existing server cursor API and current Flutter persistence layer have been inspected together.

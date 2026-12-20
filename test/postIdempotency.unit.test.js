@@ -39,6 +39,9 @@ test('post creation checks existing idempotency records and handles unique-index
   assert.match(source, /where: \{ userId_clientRequestId: \{ userId, clientRequestId \} \}/);
   assert.match(source, /existing\.clientRequestHash !== clientRequestHash/);
   assert.match(source, /winner\.clientRequestHash !== clientRequestHash/);
+  assert.match(source, /router\.get\('\/submissions\/:clientRequestId', authRequired/);
+  assert.match(source, /if \(!post\) return res\.json\(\{ found: false \}\)/);
+  assert.match(source, /found: true, post: publicPostView\(post\)/);
   assert.match(source, /clientRequestId: clientRequestId \|\| null/);
   assert.ok(
     source.indexOf('if (existing)') < source.indexOf('prisma.voiceSubmission.findFirst'),

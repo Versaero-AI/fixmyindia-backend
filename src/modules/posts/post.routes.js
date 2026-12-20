@@ -512,6 +512,37 @@ router.delete('/:id', authRequired, postWriteLimiter, async (req, res) => {
 // the original coordinates of their own anonymous report are returned
 // (approved policy §B). Ownership is derived exclusively from the verified
 // token (`req.user.id`) — no query parameter or body field is consulted.
+// GET /posts/submissions/:clientRequestId
+// Authenticated reconciliation for a mobile draft whose POST outcome was
+// ambiguous (for example, the server committed but the response was lost).
+router.get('/submissions/:clientRequestId', authRequired, async (req, res) => {
+  const { clientRequestId } = req.params;
+  if (!isValidClientRequestId(clientRequestId)) {
+    return res.status(400).json({ error: 'clientRequestId must be a valid UUID v4' });
+  }
+  try {
+    const post = await prisma.post.findUnique({
+      where: { userId_clientRequestId: { userId: req.user.id, clientRequestId } },
+      include: {
+        user: { select: { id: true, displayName: true, username: true, avatarPath: true } },
+        _count: { select: { votes: true, comments: true } },
+        attachments: {
+          orderBy: { position: 'asc' },
+          select: {
+            position: true,
+            upload: { select: { storageName: true, mimeType: true, sizeBytes: true } },
+          },
+        },
+      },
+    });
+    if (!post) return res.json({ found: false });
+    return res.json({ found: true, post: publicPostView(post) });
+  } catch (err) {
+    log.error({ mod: 'post', reqId: req.id }, 'Error reconciling report submission:', err);
+    return res.status(500).json({ error: 'Server error' });
+  }
+});
+
 router.get('/:id', optionalAuth, async (req, res) => {
   try {
     const id = req.params.id;
