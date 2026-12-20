@@ -38,3 +38,23 @@ test('upload schema and migration enforce per-owner request uniqueness', () => {
   assert.match(schema, /@@unique\(\[ownerId, uploadRequestId\]\)/);
   assert.match(migration, /Upload_ownerId_uploadRequestId_key/);
 });
+
+
+test('staging cleanup removes only stale regular files from the isolated staging directory', () => {
+  const os = require('node:os');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fixmyindia-staging-'));
+  const { pruneStagedUploads } = require('../src/modules/storage/paths');
+  const stale = path.join(dir, 'stale.part');
+  const fresh = path.join(dir, 'fresh.part');
+  const nested = path.join(dir, 'nested');
+  fs.writeFileSync(stale, 'partial');
+  fs.writeFileSync(fresh, 'active');
+  fs.mkdirSync(nested);
+  const now = Date.now();
+  fs.utimesSync(stale, new Date(now - 48 * 60 * 60 * 1000), new Date(now - 48 * 60 * 60 * 1000));
+  assert.equal(pruneStagedUploads({ directory: dir, maxAgeMs: 24 * 60 * 60 * 1000, now }), 1);
+  assert.equal(fs.existsSync(stale), false);
+  assert.equal(fs.existsSync(fresh), true);
+  assert.equal(fs.existsSync(nested), true);
+  fs.rmSync(dir, { recursive: true, force: true });
+});

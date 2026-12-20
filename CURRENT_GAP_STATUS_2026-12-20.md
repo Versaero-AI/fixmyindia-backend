@@ -55,6 +55,7 @@ These capabilities are implemented at the tested backend/API level. They should 
 - The mobile submit flow checks this endpoint before re-uploading evidence or creating a post, and clears the local draft if the server confirms the earlier submission.
 - Public evidence uploads now accept the same stable UUID v4 as the report submission. The server hashes verified file bytes plus visibility, scopes the unique key to the uploader, replays the original upload response for identical retries, rejects key reuse with different bytes, and recovers concurrent unique-index races.
 - The mobile report flow sends the stable report request ID to the public image upload endpoint, closing the lost-upload-response duplicate-file gap.
+- Multipart bodies are now staged in an isolated, non-served directory. Startup removes only regular staged files older than 24 hours; committed public/private uploads are outside the cleanup scope.
 - Backend unit coverage checks report and upload identifier validation, stable/content-sensitive hashing, owner-scoped upload replay, unique-index race recovery, reconciliation route contract and schema migrations. Mobile tests cover request-ID transmission and both found/not-found reconciliation responses.
 
 ## Next engineering priority

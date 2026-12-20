@@ -19,6 +19,7 @@ const path = require('path');
 const UPLOADS_ROOT = path.join(__dirname, '..', '..', '..', 'uploads');
 const PUBLIC_DIR = path.join(UPLOADS_ROOT, 'public');
 const PRIVATE_DIR = path.join(UPLOADS_ROOT, 'private');
+const STAGING_DIR = path.join(UPLOADS_ROOT, 'staging');
 
 // Generated names: "<timestamp>-<random><ext>" — first char alphanumeric, no
 // path separators, no dot-files, no "..". Rejecting anything else means a
@@ -67,11 +68,39 @@ function ensureUploadDirs() {
   fs.mkdirSync(UPLOADS_ROOT, { recursive: true, mode: 0o755 });
   fs.mkdirSync(PUBLIC_DIR, { recursive: true, mode: 0o755 });
   fs.mkdirSync(PRIVATE_DIR, { recursive: true, mode: 0o700 });
+  fs.mkdirSync(STAGING_DIR, { recursive: true, mode: 0o700 });
   chmodBestEffort(UPLOADS_ROOT, 0o755);
   chmodBestEffort(PUBLIC_DIR, 0o755);
   chmodBestEffort(PRIVATE_DIR, 0o700);
+  chmodBestEffort(STAGING_DIR, 0o700);
   reassertFileModes(PUBLIC_DIR, 0o644);
   reassertFileModes(PRIVATE_DIR, 0o600);
+  reassertFileModes(STAGING_DIR, 0o600);
+}
+
+// Multer writes only uncommitted request bodies here. A process crash can
+// leave a partial file behind, so remove regular staging files older than
+// one day at boot. Committed private/public uploads live in separate dirs and
+// are never candidates for this cleanup. Symlinks and directories are ignored.
+function pruneStagedUploads({ directory = STAGING_DIR, maxAgeMs = 24 * 60 * 60 * 1000, now = Date.now() } = {}) {
+  let entries;
+  try {
+    entries = fs.readdirSync(directory, { withFileTypes: true });
+  } catch {
+    return 0;
+  }
+  let removed = 0;
+  for (const entry of entries) {
+    if (!entry.isFile()) continue;
+    const target = path.join(directory, entry.name);
+    try {
+      const stat = fs.lstatSync(target);
+      if (!stat.isFile() || now - stat.mtimeMs < maxAgeMs) continue;
+      fs.unlinkSync(target);
+      removed += 1;
+    } catch { /* a concurrently removed or inaccessible staging file is safe to skip */ }
+  }
+  return removed;
 }
 
 function chmodBestEffort(target, mode) {
@@ -106,9 +135,11 @@ module.exports = {
   UPLOADS_ROOT,
   PUBLIC_DIR,
   PRIVATE_DIR,
+  STAGING_DIR,
   NAME_RE,
   EXT_TYPES,
   ensureUploadDirs,
+  pruneStagedUploads,
   isValidName,
   extContentType
 };

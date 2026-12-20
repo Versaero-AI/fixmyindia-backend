@@ -13,11 +13,14 @@ const { isValidUploadRequestId, uploadRequestHash } = require('../../lib/uploadI
 const {
   PUBLIC_DIR,
   PRIVATE_DIR,
-  ensureUploadDirs
+  STAGING_DIR,
+  ensureUploadDirs,
+  pruneStagedUploads
 } = require('./paths');
 
 // uploads/public/ + uploads/private/ (created with least-privilege modes)
 ensureUploadDirs();
+pruneStagedUploads();
 
 // Declared visibility: `?visibility=public|private` (query preferred — it is
 // available before the multipart body is parsed; a `visibility` form field
@@ -38,7 +41,7 @@ function declaredVisibility(req) {
 // into public/ after full validation AND an explicit public declaration.
 const storage = multer.diskStorage({
   destination: (req, file, cb) => {
-    cb(null, PRIVATE_DIR);
+    cb(null, STAGING_DIR);
   },
   filename: (req, file, cb) => {
     const ext = path.extname(file.originalname || '');
