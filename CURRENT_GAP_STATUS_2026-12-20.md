@@ -1,6 +1,6 @@
 # FixMyIndia Current Gap Status
 
-**Assessment date:** 20 December 2026  
+**Assessment date:** 20 December 2026 (updated after full backend/mobile regression and deployment)
 **Scope:** Backend and Flutter mobile repository review after the initiative contribution workflow work.
 
 This document supersedes older gap notes where later commits have already implemented the feature. It is not a claim that the product is release-ready. Manual device QA, external credentials, production operational checks, and the final APK remain separate gates.
@@ -40,9 +40,9 @@ These capabilities are implemented at the tested backend/API level. They should 
 ## Latest test evidence recorded
 
 - Backend unit suite after report, upload, comment and chat-message idempotency plus support transition compare-and-set coverage: 514 passed, 0 failed.
-- Initiative integration suite: 3 passed, 0 failed.
+- Full backend integration suite (`initiatives`, `security`, `kycAppeal`, `fileAccess`, `privilegedAudit`): 80 passed, 0 failed. The upload-reference failure was caused by a stale generated Prisma client; regenerating the client fixed the local test environment. No application/test assertion was weakened.
 - Flutter test suite after the account-scoped delta store and lifecycle integration: 42 passed, 0 failed (latest run).
-- Full Flutter analyzer: no compile/analyzer errors; informational style/SDK notices remain across the repository (latest run reported 173 infos).
+- Full Flutter analyzer: 0 errors; 173 informational style/SDK notices remain across the repository. `flutter analyze` exits non-zero because the current analyzer treats info-level findings as a non-clean result.
 
 ## Latest submission reliability work
 
