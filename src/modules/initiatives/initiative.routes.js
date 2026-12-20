@@ -12,6 +12,7 @@ const { publicInitiativeView } = require('../../lib/initiativeView');
 const { publicPostView } = require('../../lib/locationPrivacy');
 const { canTransitionInitiativeStatus } = require('../../lib/initiativeLifecycle');
 const { canTransitionVolunteerStatus } = require('../../lib/volunteerLifecycle');
+const { createAndPushNotifications } = require('../notifications/service');
 const { canTransitionMilestoneStatus } = require('../../lib/initiativeMilestoneLifecycle');
 const { canReviewOutcomeVerification, canRequestOutcomeVerification } = require('../../lib/initiativeOutcomeVerificationLifecycle');
 
@@ -566,6 +567,32 @@ router.post('/:id/contributions', authRequired, requireKycVerified, postWriteLim
       return tx.initiativeContribution.create({ data: { initiativeId: initiative.id, contributorOrganizationId, contributorName, contributorType: b.contributorType, role: b.role, description: optional(b.description), createdById: req.user.id } });
     });
     if (!result) return res.status(409).json({ error: 'Initiative is closed; contributions can no longer be added' });
+    if (contributorOrganizationId) {
+      try {
+        const managers = await prisma.organizationMember.findMany({
+          where: {
+            organizationId: contributorOrganizationId,
+            role: { in: ['owner', 'admin'] },
+          },
+          select: { userId: true },
+        });
+        await createAndPushNotifications({
+          type: 'initiative_contribution_claim',
+          actorId: req.user.id,
+          recipients: managers.map(row => row.userId),
+          title: 'A contribution claim needs your review',
+          body: `${contributorName} was named as a contributor to an initiative. Review the claim to confirm or dispute it.`,
+          data: {
+            initiativeId: initiative.id,
+            contributionId: result.id,
+            contributionRole: result.role,
+          },
+          skipIfMuted: false,
+        });
+      } catch (notifyErr) {
+        log.error({ mod: 'initiatives', reqId: req.id }, 'Contribution claim committed but partner notification failed:', notifyErr);
+      }
+    }
     return res.status(201).json(result);
   } catch (err) { log.error({ mod: 'initiatives', reqId: req.id }, 'Contribution claim failed:', err); return res.status(500).json({ error: 'Server error' }); }
 });

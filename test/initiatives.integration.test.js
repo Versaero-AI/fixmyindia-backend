@@ -314,6 +314,15 @@ test('admin verification unlocks initiative publication, discovery and volunteer
   const incomingClaims = await api('/initiatives/contributions/incoming', { as: users.partner });
   assert.equal(incomingClaims.status, 200);
   assert.ok(incomingClaims.body.some(row => row.id === contributionClaim.body.id));
+  const partnerNotifications = await prisma.notification.findMany({
+    where: { userId: users.partner.id, type: 'initiative_contribution_claim' },
+    orderBy: { createdAt: 'desc' },
+    take: 10,
+    select: { data: true, message: true },
+  });
+  assert.ok(partnerNotifications.some(row =>
+    row.data && row.data.contributionId === contributionClaim.body.id
+  ), 'partner manager receives a durable notification for the incoming claim');
   const outsiderIncoming = await api('/initiatives/contributions/incoming', { as: users.outsider });
   assert.equal(outsiderIncoming.status, 200);
   assert.equal(outsiderIncoming.body.length, 0);
