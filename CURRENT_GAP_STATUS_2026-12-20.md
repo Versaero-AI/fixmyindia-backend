@@ -1,0 +1,49 @@
+# FixMyIndia Current Gap Status
+
+**Assessment date:** 20 December 2026  
+**Scope:** Backend and Flutter mobile repository review after the initiative contribution workflow work.
+
+This document supersedes older gap notes where later commits have already implemented the feature. It is not a claim that the product is release-ready. Manual device QA, external credentials, production operational checks, and the final APK remain separate gates.
+
+## Verified feature work completed
+
+### Initiative and organisation management
+
+- Organisation registration, KYC gating, admin verification, and verified organisation membership.
+- Owner/admin initiative workspace and initiative detail management.
+- Milestones, volunteer applications, lifecycle transitions, and independent outcome review.
+- Contribution attribution by role and contributor type.
+- Partner organisation contribution confirmation/dispute, including one-time response enforcement.
+- Incoming partner claims inbox, verified organisation directory lookup, and partner selection in the Flutter contribution form.
+- Private contribution evidence upload, listing, and authorised retrieval.
+- Partner response notifications to initiative owner organisation managers, and claim notifications to partner managers.
+- Flutter notification taps route to the relevant partner inbox or initiative management screen.
+
+### Platform capabilities already represented in source and tests
+
+- Notification outbox worker with bounded retries and dead-letter handling.
+- Voice transcription flow with explicit consent, private audio upload ownership, and user confirmation before transcript submission.
+- Versioned sync cursor and paginated delta resource endpoints on the backend.
+- Private upload response identifiers and private evidence access controls.
+
+These capabilities are implemented at the tested backend/API level. They should not be interpreted as proof that every device, offline, provider, or production configuration has been manually validated.
+
+## Remaining release gates
+
+1. **Mobile offline behaviour:** Verify durable local caching, queued writes, retry behaviour, conflict handling, and recovery after force-close/network loss. Backend delta sync exists, but complete mobile offline-first behaviour must be demonstrated before calling this closed.
+2. **Push delivery configuration:** Confirm production Firebase service-account credentials, Android app registration/configuration, token lifecycle, and real-device push delivery. Unit tests cover provider behaviour and the safe-disabled case; they do not prove live Firebase delivery.
+3. **Private evidence device QA:** Exercise upload, listing, preview, access denial, and expired-session handling on physical Android devices, including large images and weak connectivity.
+4. **Operational deployment verification:** Confirm deployed commit, migration status, service health, WhatsApp connection, Redis, and WebSocket health after each release. Never infer deployment success from a successful Git push.
+5. **Full mobile regression:** Run analyzer and full Flutter tests after each feature batch, then complete manual navigation/accessibility checks on target Android versions.
+6. **Release build:** APK/AAB generation, signing, install/upgrade tests, and store readiness remain intentionally deferred until feature packs and UI polish are complete.
+
+## Latest test evidence recorded
+
+- Backend unit suite: 491 passed, 0 failed.
+- Initiative integration suite: 3 passed, 0 failed.
+- Flutter test suite: 19 passed, 0 failed.
+- Flutter analyzer: no errors in the touched files; informational SDK deprecation/style notices remain.
+
+## Next engineering priority
+
+Close the mobile offline behaviour gap with a deliberate design review of local persistence, queued mutations, retry/idempotency, and conflict presentation. Do not add a second sync mechanism until the existing server cursor API and current Flutter persistence layer have been inspected together.
