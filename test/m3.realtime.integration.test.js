@@ -257,6 +257,7 @@ before(async () => {
   await waitFor(async () => {
     try { const r = await fetch(`${API_BASE}/healthz`); return r.ok; } catch { return false; }
   }, 15000, 'API /healthz');
+  await waitForOutput(apiOut, new RegExp(`FixMyIndia API running on port ${API_PORT}`));
   await waitForOutput(wsOut, /listening on ws:\/\//);
 
   await makeUser('member');

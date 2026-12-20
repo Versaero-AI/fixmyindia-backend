@@ -295,6 +295,7 @@ before(async () => {
   wsLimitOut = wsLimitOutRef;
 
   await waitForHealth();
+  await waitForOutput(apiOut, new RegExp(`FixMyIndia API running on port ${API_PORT}`));
   await waitForOutput(wsOut, /listening on ws:\/\//);
   await waitForOutput(wsLimitOut, /listening on ws:\/\//);
 
