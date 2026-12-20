@@ -660,6 +660,37 @@ router.patch('/:id/contributions/:contributionId/response', authRequired, requir
     if (current.status !== 'claimed') return res.status(409).json({ error: 'Contribution claim has already received a response' });
     const updated = await prisma.initiativeContribution.updateMany({ where: { id: current.id, status: 'claimed' }, data: { status, responseNote, respondedById: req.user.id, respondedAt: new Date() } });
     if (!updated.count) return res.status(409).json({ error: 'Contribution claim has already received a response' });
+    try {
+      const initiative = await prisma.initiative.findUnique({
+        where: { id: current.initiativeId },
+        select: { id: true, title: true, organizationId: true },
+      });
+      if (initiative) {
+        const managers = await prisma.organizationMember.findMany({
+          where: {
+            organizationId: initiative.organizationId,
+            role: { in: ['owner', 'admin'] },
+          },
+          select: { userId: true },
+        });
+        const decision = status === 'confirmed' ? 'confirmed' : 'disputed';
+        await createAndPushNotifications({
+          type: 'initiative_contribution_response',
+          actorId: req.user.id,
+          recipients: managers.map(row => row.userId),
+          title: 'Partner responded to a contribution claim',
+          body: `A partner organisation ${decision} a contribution claim for “${initiative.title}”.`,
+          data: {
+            initiativeId: initiative.id,
+            contributionId: current.id,
+            status,
+          },
+          skipIfMuted: false,
+        });
+      }
+    } catch (notifyErr) {
+      log.error({ mod: 'initiatives', reqId: req.id }, 'Contribution response committed but initiative owner notification failed:', notifyErr);
+    }
     return res.json({ id: current.id, status, responseNote, respondedAt: new Date() });
   } catch (err) { log.error({ mod: 'initiatives', reqId: req.id }, 'Contribution response failed:', err); return res.status(500).json({ error: 'Server error' }); }
 });

@@ -335,6 +335,15 @@ test('admin verification unlocks initiative publication, discovery and volunteer
   });
   assert.equal(partnerConfirmed.status, 200);
   assert.equal(partnerConfirmed.body.status, 'confirmed');
+  const ownerNotifications = await prisma.notification.findMany({
+    where: { userId: users.owner.id, type: 'initiative_contribution_response' },
+    orderBy: { createdAt: 'desc' },
+    take: 10,
+    select: { data: true, message: true },
+  });
+  assert.ok(ownerNotifications.some(row =>
+    row.data && row.data.contributionId === contributionClaim.body.id && row.data.status === 'confirmed'
+  ), 'initiative owner manager receives the partner response notification');
   const duplicateResponse = await api(`/initiatives/${initiative.body.id}/contributions/${contributionClaim.body.id}/response`, {
     method: 'PATCH', as: users.partner, body: { status: 'disputed' },
   });
