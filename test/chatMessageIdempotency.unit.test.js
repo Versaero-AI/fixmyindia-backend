@@ -33,6 +33,14 @@ test('chat route reconciles retries before commit side effects and handles uniqu
   assert.ok(source.indexOf('if (existing)') < source.indexOf('notifyRecipients(recipients, message)'));
 });
 
+test('chat submission status lookup is participant and sender scoped', () => {
+  const source = fs.readFileSync(path.join(__dirname, '../src/modules/chat/chat.routes.js'), 'utf8');
+  assert.match(source, /router\.get\('\/conversations\/:id\/messages\/submissions\/:clientRequestId', authRequired/);
+  assert.match(source, /ensureParticipant\(conversationId, meId\)/);
+  assert.match(source, /senderId_clientRequestId:[\s\S]*senderId: meId,[\s\S]*clientRequestId,/);
+  assert.match(source, /committed, messageId: committed \? message\.id : null/);
+});
+
 test('message schema and migration enforce per-sender request uniqueness', () => {
   const schema = fs.readFileSync(path.join(__dirname, '../prisma/schema.prisma'), 'utf8');
   const migration = fs.readFileSync(path.join(__dirname, '../prisma/migrations/20261220140000_add_chat_message_idempotency/migration.sql'), 'utf8');

@@ -323,6 +323,37 @@ router.get('/conversations/:id/messages', authRequired, async (req, res) => {
   }
 });
 
+// GET /chat/conversations/:id/messages/submissions/:clientRequestId
+// A sender-scoped lookup lets a durable mobile outbox clear a request whose
+// POST committed but whose response was lost.
+router.get('/conversations/:id/messages/submissions/:clientRequestId', authRequired, async (req, res) => {
+  const meId = req.user.id;
+  const { id: conversationId, clientRequestId } = req.params;
+  if (!isValidChatMessageRequestId(clientRequestId)) {
+    return res.status(400).json({ error: 'clientRequestId must be a valid UUID v4' });
+  }
+  try {
+    const isParticipant = await ensureParticipant(conversationId, meId);
+    if (!isParticipant) {
+      return res.status(403).json({ error: 'Not a participant in this conversation' });
+    }
+    const message = await prisma.message.findUnique({
+      where: {
+        senderId_clientRequestId: {
+          senderId: meId,
+          clientRequestId,
+        },
+      },
+      select: { id: true, conversationId: true },
+    });
+    const committed = message?.conversationId === conversationId;
+    return res.json({ committed, messageId: committed ? message.id : null });
+  } catch (err) {
+    log.error({ mod: 'chat', reqId: req.id }, 'Error reconciling chat submission:', err);
+    return res.status(500).json({ error: 'Server error' });
+  }
+});
+
 // POST /chat/conversations/:id/messages
 // { type?, ciphertext, mediaUrl?, mediaMimeType?, mediaSizeBytes? }
 // chatWriteLimiter: shares the per-USER 240/min budget with conversation

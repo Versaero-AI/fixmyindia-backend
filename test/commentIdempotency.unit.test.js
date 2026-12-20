@@ -32,6 +32,13 @@ test('comment route reconciles existing keys before notification and handles uni
   assert.ok(source.indexOf('if (existing)') < source.indexOf('await createAndPushNotifications')); 
 });
 
+test('comment submission status lookup is authenticated and owner-scoped', () => {
+  const source = fs.readFileSync(path.join(__dirname, '../src/modules/comments/comment.routes.js'), 'utf8');
+  assert.match(source, /router\.get\('\/submissions\/:clientRequestId', authRequired/);
+  assert.match(source, /userId: req\.user\.id,[\s\S]*clientRequestId,/);
+  assert.match(source, /committed: Boolean\(comment\)/);
+});
+
 test('comment schema and migration enforce per-user request uniqueness', () => {
   const schema = fs.readFileSync(path.join(__dirname, '../prisma/schema.prisma'), 'utf8');
   const migration = fs.readFileSync(path.join(__dirname, '../prisma/migrations/20261220130000_add_comment_idempotency/migration.sql'), 'utf8');

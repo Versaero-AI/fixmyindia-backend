@@ -836,7 +836,14 @@ GET /posts?offset=0&limit=20&state=Odisha
 ```
 **Authorization:** User (KYC verified)  
 
-#### 7.8.2 View Comments for Post  
+#### 7.8.2 Reconcile Comment Submission
+**Endpoint:** `/comments/submissions/{clientRequestId}`
+**Method:** `GET`
+**Description:** Check whether the authenticated user's comment request already committed after an interrupted response.
+**Success:** `200` with `{ "committed": boolean, "commentId": string | null }`. Invalid request IDs return `400`. The lookup is scoped to the authenticated user.
+**Authorization:** User
+
+#### 7.8.3 View Comments for Post
 **Endpoint:** `/comments/post/{postId}`  
 **Method:** `GET`  
 **Description:** Retrieve all comments for a specific post.  
@@ -1219,6 +1226,13 @@ GET /posts?offset=0&limit=20&state=Odisha
 **Endpoint:** `/chat/conversations/{conversationId}/mute`
 **Method:** `DELETE`
 **Success:** `200` with `{ success: true, muted: false }`. Non-participants receive `404`.
+**Authorization:** Conversation participant
+
+#### 7.12.8 Reconcile Chat Message Submission
+**Endpoint:** `/chat/conversations/{conversationId}/messages/submissions/{clientRequestId}`
+**Method:** `GET`
+**Description:** Check whether the authenticated sender's message request already committed after an interrupted response.
+**Success:** `200` with `{ "committed": boolean, "messageId": string | null }`. Invalid request IDs return `400`; callers who are not conversation participants receive `403`. The lookup is scoped to the authenticated sender and conversation.
 **Authorization:** Conversation participant
 
 ---

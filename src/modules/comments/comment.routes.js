@@ -190,6 +190,31 @@ router.delete('/:id', authRequired, commentWriteLimiter, async (req, res) => {
   }
 });
 
+// GET /comments/submissions/:clientRequestId
+// Reconcile an interrupted mobile outbox write without exposing another user's
+// idempotency keys or comment data.
+router.get('/submissions/:clientRequestId', authRequired, async (req, res) => {
+  const { clientRequestId } = req.params;
+  if (!isValidCommentRequestId(clientRequestId)) {
+    return res.status(400).json({ error: 'clientRequestId must be a valid UUID v4' });
+  }
+  try {
+    const comment = await prisma.comment.findUnique({
+      where: {
+        userId_clientRequestId: {
+          userId: req.user.id,
+          clientRequestId,
+        },
+      },
+      select: { id: true },
+    });
+    return res.json({ committed: Boolean(comment), commentId: comment?.id ?? null });
+  } catch (err) {
+    log.error({ mod: 'comment', reqId: req.id }, 'Error reconciling comment submission:', err);
+    return res.status(500).json({ error: 'Server error' });
+  }
+});
+
 // GET /comments/post/:postId
 // API-02: paginated (default 50, cap 100) — the list was previously
 // unbounded, so a post with thousands of comments could not be paged at all.
