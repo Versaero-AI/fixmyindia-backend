@@ -30,7 +30,7 @@ These capabilities are implemented at the tested backend/API level. They should 
 
 ## Remaining release gates
 
-1. **Mobile offline behaviour:** The nearby public feed now has a bounded, location-scoped on-device cache and a clearly labelled stale-data fallback. Citizens can save and restore report drafts, including the photo, coordinates, client request ID and uploaded evidence path. The backend now makes post creation idempotent per user and request ID. Automatic submission reconciliation after force-close, durable queued writes, retry/idempotency for other mutation types, and conflict handling remain open. Backend delta sync exists, but complete mobile offline-first behaviour must be demonstrated before calling this closed.
+1. **Mobile offline behaviour:** The nearby public feed now has a bounded, location-scoped on-device cache and a clearly labelled stale-data fallback. Citizens can save and restore report drafts, including the photo, coordinates, client request ID and uploaded evidence path. Report creation and evidence upload are idempotent. Comment and chat-message creation now also accept stable UUID v4 request IDs, bind those IDs to payload hashes, recover concurrent unique-index winners, and avoid duplicate notification fan-out. Mobile comments retain the retry key while the composer remains open; chat retains both the key and exact encrypted ciphertext for a retry while the conversation screen remains open. Durable queue persistence across process death for comments/chat, remaining mutation idempotency, and conflict handling remain open. Backend delta sync exists, but complete mobile offline-first behaviour must be demonstrated before calling this closed.
 2. **Push delivery configuration:** Confirm production Firebase service-account credentials, Android app registration/configuration, token lifecycle, and real-device push delivery. Unit tests cover provider behaviour and the safe-disabled case; they do not prove live Firebase delivery.
 3. **Private evidence device QA:** Exercise upload, listing, preview, access denial, and expired-session handling on physical Android devices, including large images and weak connectivity.
 4. **Operational deployment verification:** Confirm deployed commit, migration status, service health, WhatsApp connection, Redis, and WebSocket health after each release. Never infer deployment success from a successful Git push.
@@ -39,10 +39,9 @@ These capabilities are implemented at the tested backend/API level. They should 
 
 ## Latest test evidence recorded
 
-- Backend unit suite after report and upload idempotency: 500 passed, 0 failed (includes four upload-idempotency tests).
+- Backend unit suite after report, upload, comment and chat-message idempotency: 509 passed, 0 failed.
 - Initiative integration suite: 3 passed, 0 failed.
-- Flutter test suite before the latest offline cache batch: 19 passed, 0 failed.
-- Flutter test suite after adding feed-cache, report-draft and reconciliation coverage: 29 passed, 0 failed (including two new submission reconciliation tests).
+- Flutter test suite after adding feed-cache, report-draft, reconciliation and retry-safe comment/chat changes: 30 passed, 0 failed.
 - Full Flutter analyzer after the request-ID changes: 0 errors; informational style and SDK deprecation notices remain (168 info notices across the repository).
 - Flutter analyzer: no errors in the touched files; informational SDK deprecation/style notices remain.
 
@@ -58,6 +57,15 @@ These capabilities are implemented at the tested backend/API level. They should 
 - Multipart bodies are now staged in an isolated, non-served directory. Startup removes only regular staged files older than 24 hours; committed public/private uploads are outside the cleanup scope.
 - Backend unit coverage checks report and upload identifier validation, stable/content-sensitive hashing, owner-scoped upload replay, unique-index race recovery, reconciliation route contract and schema migrations. Mobile tests cover request-ID transmission and both found/not-found reconciliation responses.
 
+## Latest comment and chat reliability work
+
+- `POST /comments/:postId` accepts an optional UUID v4 `clientRequestId`, hashes the post ID and exact comment text, scopes uniqueness to the authenticated user, returns the original comment on identical retries, rejects changed-payload reuse with 409, and recovers concurrent unique-index winners without repeating notifications.
+- The Flutter comment composer reuses the same request ID after a failed response and generates a new one if the user changes the comment text.
+- `POST /chat/conversations/:id/messages` accepts an optional UUID v4 `clientRequestId`, hashes conversation/type/ciphertext/media metadata, scopes uniqueness to the sender, returns the original message on identical retries, rejects changed-payload reuse with 409, and recovers concurrent unique-index winners without duplicate notification fan-out.
+- The Flutter chat composer retains the request ID and exact encrypted ciphertext across retries while the conversation screen remains alive. Durable persistence across process death remains open.
+- New migrations `20261220130000_add_comment_idempotency` and `20261220140000_add_chat_message_idempotency` are deployed. Roxy is on backend commit `1af0fdf`; Prisma reports 37 migrations applied. Database backups were verified before each migration batch.
+- API and WebSocket systemd services are active; local `/readyz` returns HTTP 200 with database and Redis healthy. MQTT remains degraded because no `MQTT_URL` is configured on Roxy; the optional fallback is therefore disabled. Do not treat readiness HTTP 200 as proof that MQTT push fallback is available.
+
 ## Next engineering priority
 
-Next, add safe handling for drafts whose report is confirmed absent but whose evidence upload may already exist, and design the durable offline action queue only for operations with explicit idempotency contracts. Then inventory other mutation endpoints for idempotency and lifecycle conflicts. Never blindly replay destructive or state-transition mutations. Do not add a second sync mechanism until the existing server cursor API and current Flutter persistence layer have been inspected together.
+Design the durable offline action queue only for operations with explicit idempotency contracts. Extend persistence for pending comment/chat sends so request IDs and exact payloads survive process death, then inventory other mutation endpoints for idempotency and lifecycle conflicts. Never blindly replay destructive or state-transition mutations. Do not add a second sync mechanism until the existing server cursor API and current Flutter persistence layer have been inspected together.
