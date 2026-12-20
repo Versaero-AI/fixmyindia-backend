@@ -107,6 +107,73 @@ router.get('/managed', authRequired, async (req, res) => {
   }
 });
 
+// GET /initiatives/:id/management — owner/admin workspace data.
+// Private upload identifiers and storage paths are deliberately omitted.
+router.get('/:id/management', authRequired, requireKycVerified, async (req, res) => {
+  try {
+    const initiative = await prisma.initiative.findUnique({
+      where: { id: req.params.id },
+      include: {
+        organization: { select: { id: true, name: true, slug: true } },
+        _count: { select: { issues: true, milestones: true, volunteerApplications: true, contributions: true } },
+      },
+    });
+    if (!initiative) return res.status(404).json({ error: 'Initiative not found' });
+    if (!await managedOrganization(req.user.id, initiative.organizationId)) {
+      return res.status(403).json({ error: 'Verified organisation owner or admin access required' });
+    }
+    const [milestones, volunteerApplications, contributions] = await Promise.all([
+      prisma.initiativeMilestone.findMany({
+        where: { initiativeId: initiative.id },
+        orderBy: { createdAt: 'asc' },
+        select: {
+          id: true, title: true, description: true, status: true,
+          targetDate: true, completedAt: true, createdAt: true, updatedAt: true,
+          _count: { select: { evidence: true } },
+          outcomeVerifications: {
+            orderBy: { createdAt: 'desc' }, take: 1,
+            select: { id: true, status: true, requestNote: true, reviewNote: true, createdAt: true, reviewedAt: true },
+          },
+        },
+      }),
+      prisma.volunteerApplication.findMany({
+        where: { initiativeId: initiative.id },
+        orderBy: { createdAt: 'desc' },
+        take: 100,
+        select: {
+          id: true, status: true, message: true, reviewNote: true,
+          createdAt: true, updatedAt: true,
+          applicant: { select: { id: true, displayName: true, username: true, avatarPath: true } },
+        },
+      }),
+      prisma.initiativeContribution.findMany({
+        where: { initiativeId: initiative.id },
+        orderBy: { createdAt: 'desc' },
+        take: 100,
+        select: {
+          id: true, contributorName: true, contributorType: true, role: true,
+          description: true, status: true, responseNote: true, respondedAt: true, createdAt: true,
+          _count: { select: { evidence: true } },
+        },
+      }),
+    ]);
+    return res.json({
+      initiative: publicInitiativeView(initiative),
+      milestones: milestones.map(({ _count, ...row }) => ({
+        ...row,
+        evidenceCount: _count.evidence,
+        verification: row.outcomeVerifications[0] || null,
+        outcomeVerifications: undefined,
+      })),
+      volunteerApplications,
+      contributions: contributions.map(({ _count, ...row }) => ({ ...row, evidenceCount: _count.evidence })),
+    });
+  } catch (err) {
+    log.error({ mod: 'initiatives', reqId: req.id }, 'Initiative management lookup failed:', err);
+    return res.status(500).json({ error: 'Server error' });
+  }
+});
+
 router.post('/', authRequired, requireKycVerified, postWriteLimiter, async (req, res) => {
   const b = req.body || {};
   const errors = [

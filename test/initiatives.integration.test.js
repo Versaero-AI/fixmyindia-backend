@@ -220,6 +220,14 @@ test('admin verification unlocks initiative publication, discovery and volunteer
   assert.equal(managed.status, 200);
   assert.ok(managed.body.some(row => row.id === initiative.body.id), 'owner workspace includes its draft');
   assert.equal(managed.body.find(row => row.id === initiative.body.id)._count.milestones, 0);
+  const management = await api(`/initiatives/${initiative.body.id}/management`, { as: users.owner });
+  assert.equal(management.status, 200);
+  assert.equal(management.body.initiative.id, initiative.body.id);
+  assert.deepEqual(management.body.milestones, []);
+  assert.deepEqual(management.body.volunteerApplications, []);
+  assert.deepEqual(management.body.contributions, []);
+  const outsiderManagement = await api(`/initiatives/${initiative.body.id}/management`, { as: users.outsider });
+  assert.equal(outsiderManagement.status, 403);
   const outsiderWorkspace = await api('/initiatives/managed', { as: users.outsider });
   assert.equal(outsiderWorkspace.status, 200);
   assert.equal(outsiderWorkspace.body.length, 0, 'unrelated users cannot see managed initiatives');
@@ -235,6 +243,28 @@ test('admin verification unlocks initiative publication, discovery and volunteer
   const discovered = await api('/initiatives?state=Odisha&district=Nayagarh');
   assert.equal(discovered.status, 200);
   assert.ok(discovered.body.some(row => row.id === initiative.body.id));
+
+  const milestone = await api(`/initiatives/${initiative.body.id}/milestones`, {
+    method: 'POST', as: users.owner,
+    body: { title: 'Map community water points', description: 'Survey and record the water points.' },
+  });
+  assert.equal(milestone.status, 201);
+  const startedMilestone = await api(`/initiatives/${initiative.body.id}/milestones/${milestone.body.id}`, {
+    method: 'PATCH', as: users.owner, body: { status: 'in_progress' },
+  });
+  assert.equal(startedMilestone.status, 200);
+  const completedMilestone = await api(`/initiatives/${initiative.body.id}/milestones/${milestone.body.id}`, {
+    method: 'PATCH', as: users.owner, body: { status: 'completed' },
+  });
+  assert.equal(completedMilestone.status, 200);
+  const managementAfterMilestone = await api(`/initiatives/${initiative.body.id}/management`, { as: users.owner });
+  assert.equal(managementAfterMilestone.status, 200);
+  assert.equal(managementAfterMilestone.body.milestones[0].status, 'completed');
+  assert.equal(managementAfterMilestone.body.milestones[0].evidenceCount, 0);
+  const reviewWithoutEvidence = await api(`/initiatives/${initiative.body.id}/milestones/${milestone.body.id}/verification`, {
+    method: 'POST', as: users.owner, body: { note: 'Attempt without evidence.' },
+  });
+  assert.equal(reviewWithoutEvidence.status, 409);
 
   const applied = await api(`/initiatives/${initiative.body.id}/volunteer-applications`, {
     method: 'POST', as: users.volunteer, body: { message: 'I can help coordinate local water access surveys.' },
