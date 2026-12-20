@@ -39,7 +39,7 @@ These capabilities are implemented at the tested backend/API level. They should 
 
 ## Latest test evidence recorded
 
-- Backend unit suite: 496 passed, 0 failed (includes five post-idempotency and reconciliation tests).
+- Backend unit suite after report and upload idempotency: 500 passed, 0 failed (includes four upload-idempotency tests).
 - Initiative integration suite: 3 passed, 0 failed.
 - Flutter test suite before the latest offline cache batch: 19 passed, 0 failed.
 - Flutter test suite after adding feed-cache, report-draft and reconciliation coverage: 29 passed, 0 failed (including two new submission reconciliation tests).
@@ -53,7 +53,9 @@ These capabilities are implemented at the tested backend/API level. They should 
 - Concurrent create races recover the unique-index winner. Voice transcript retries are checked against the idempotent post before the one-use transcript is rejected as consumed.
 - Added authenticated `GET /posts/submissions/:clientRequestId` so a restored draft can check whether its original post already committed. It returns only the caller's own matching post through the public privacy serializer.
 - The mobile submit flow checks this endpoint before re-uploading evidence or creating a post, and clears the local draft if the server confirms the earlier submission.
-- Backend unit coverage checks identifier validation, stable/content-sensitive hashing, race-recovery source contract, reconciliation route contract and schema migration. Mobile tests cover request-ID transmission and both found/not-found reconciliation responses.
+- Public evidence uploads now accept the same stable UUID v4 as the report submission. The server hashes verified file bytes plus visibility, scopes the unique key to the uploader, replays the original upload response for identical retries, rejects key reuse with different bytes, and recovers concurrent unique-index races.
+- The mobile report flow sends the stable report request ID to the public image upload endpoint, closing the lost-upload-response duplicate-file gap.
+- Backend unit coverage checks report and upload identifier validation, stable/content-sensitive hashing, owner-scoped upload replay, unique-index race recovery, reconciliation route contract and schema migrations. Mobile tests cover request-ID transmission and both found/not-found reconciliation responses.
 
 ## Next engineering priority
 

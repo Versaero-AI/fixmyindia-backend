@@ -1302,7 +1302,8 @@ GET /posts?offset=0&limit=20&state=Odisha
 **Description:** Upload a file (image, document, encrypted blob). Every upload is classified at creation time and stored under a generated name in `uploads/public/` or `uploads/private/` (§9.11).  
 **Headers:** `Authorization: Bearer <token>`, `Content-Type: multipart/form-data`  
 **Query Parameters:**  
-- `visibility` — `public` or `private`. **Defaults to `private`** when omitted (fail-safe: an undeclared upload is never world-readable). Public post images and avatars MUST be uploaded with `?visibility=public`; chat attachments must be uploaded `private`.  
+- `visibility` — `public` or `private`. **Defaults to `private`** when omitted (fail-safe: an undeclared upload is never world-readable). Public post images and avatars MUST be uploaded with `?visibility=public`; chat attachments must be uploaded `private`.
+- `uploadRequestId` — optional UUID v4 idempotency key. Reuse the same key when retrying the same multipart upload after a timeout or lost response. The key is scoped to the authenticated owner and bound to the verified file bytes plus visibility. An identical retry returns the original upload row/path with `replayed: true`; reusing the key with different content or visibility returns **409**. Concurrent identical requests converge on the same upload.
 
 **Form Data:**  
 - `file` (binary file, max 10 MB)  
@@ -1320,7 +1321,7 @@ GET /posts?offset=0&limit=20&state=Odisha
 ```
 **Notes:** `uploadId` is the opaque `Upload` row identifier used by private evidence attachment endpoints. Use the returned `path` as `imageUrl` when creating posts (public uploads only), as `avatarPath` on `PATCH /users/me` (public uploads only) or as `mediaUrl` when sending chat messages (your own uploads only). When a public image is sanitised, the response also contains `originalUploadId` and `originalPath` for the preserved private original; use `originalUploadId` when attaching the original as private evidence.
 **Validation:** only `image/jpeg`, `image/png`, `image/webp`, `image/gif` and `application/pdf` are accepted. The declared MIME type, the filename extension **and the actual file bytes** (magic-number sniffing) must all agree — anything else (including a `.txt` or a renamed/mismatched file) returns **415** and the rejected file is deleted from disk. An unknown `visibility` value returns **400** (also deleted). `mimeType` in the response is the *verified* content type. The stored extension is derived from the verified content.  
-**Status Codes:** `200` success · `400` missing file / invalid `visibility` · `401` missing or invalid token · `415` disallowed or mismatched content · `429` rate limited (sensitive limiter).  
+**Status Codes:** `200` success · `400` missing file / invalid `visibility` or `uploadRequestId` · `401` missing or invalid token · `409` idempotency key reused for different content · `415` disallowed or mismatched content · `429` rate limited (sensitive limiter).
 **Authorization:** User  
 
 #### 7.14.2 Get File  

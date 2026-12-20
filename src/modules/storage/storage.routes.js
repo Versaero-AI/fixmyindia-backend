@@ -9,6 +9,7 @@ const { isAllowedMime, validateUpload } = require('../../lib/fileType');
 const { isSanitizableImage, sanitizeImage } = require('../../lib/imageSanitizer');
 const prisma = require('../../config/prisma');
 const log = require('../../lib/logger');
+const { isValidUploadRequestId, uploadRequestHash } = require('../../lib/uploadIdempotency');
 const {
   PUBLIC_DIR,
   PRIVATE_DIR,
@@ -112,6 +113,42 @@ router.post('/upload', authRequired, upload.single('file'), async (req, res) => 
   if (check.mime.startsWith('audio/') && visibility !== 'private') {
     await discard(req.file.path);
     return res.status(415).json({ error: 'Unsupported file type', reason: 'audio_must_be_private' });
+  }
+
+  // Optional upload idempotency key. Mobile report evidence uses the same
+  // stable request ID as POST /posts, so a lost multipart response can be
+  // recovered without storing a second copy of the image.
+  const uploadRequestId = req.query && req.query.uploadRequestId;
+  if (uploadRequestId !== undefined && !isValidUploadRequestId(uploadRequestId)) {
+    await discard(req.file.path);
+    return res.status(400).json({ error: 'uploadRequestId must be a valid UUID v4' });
+  }
+  const requestHash = uploadRequestId ? uploadRequestHash(buffer, visibility) : null;
+  if (uploadRequestId) {
+    try {
+      const existing = await prisma.upload.findUnique({
+        where: { ownerId_uploadRequestId: { ownerId: req.user.id, uploadRequestId } },
+        select: { id: true, storageName: true, visibility: true, sizeBytes: true, mimeType: true, uploadRequestHash: true },
+      });
+      if (existing) {
+        await discard(req.file.path);
+        if (existing.uploadRequestHash !== requestHash || existing.visibility !== visibility) {
+          return res.status(409).json({ error: 'uploadRequestId was already used for different file content' });
+        }
+        return res.json({
+          uploadId: existing.id,
+          path: '/files/' + existing.storageName,
+          visibility: existing.visibility,
+          size: existing.sizeBytes,
+          mimeType: existing.mimeType,
+          replayed: true,
+        });
+      }
+    } catch (err) {
+      log.error({ mod: 'storage' }, 'Error checking upload idempotency:', err);
+      await discard(req.file.path);
+      return res.status(500).json({ error: 'Server error' });
+    }
   }
 
   // ---------------------------------------------------------------------------
@@ -275,7 +312,9 @@ router.post('/upload', authRequired, upload.single('file'), async (req, res) => 
             visibility,
             ownerId: req.user.id,
             mimeType: check.mime, // verified content type, not client claim
-            sizeBytes: sanitised.length
+            sizeBytes: sanitised.length,
+            uploadRequestId: uploadRequestId || null,
+            uploadRequestHash: requestHash
           },
           select: { id: true }
         }),
@@ -318,6 +357,25 @@ router.post('/upload', authRequired, upload.single('file'), async (req, res) => 
       await discard(finalPath);
     } else {
       await discard(finalPath);
+    }
+    if (err && err.code === 'P2002' && uploadRequestId) {
+      const winner = await prisma.upload.findUnique({
+        where: { ownerId_uploadRequestId: { ownerId: req.user.id, uploadRequestId } },
+        select: { id: true, storageName: true, visibility: true, sizeBytes: true, mimeType: true, uploadRequestHash: true },
+      }).catch(() => null);
+      if (winner) {
+        if (winner.uploadRequestHash !== requestHash || winner.visibility !== visibility) {
+          return res.status(409).json({ error: 'uploadRequestId was already used for different file content' });
+        }
+        return res.json({
+          uploadId: winner.id,
+          path: '/files/' + winner.storageName,
+          visibility: winner.visibility,
+          size: winner.sizeBytes,
+          mimeType: winner.mimeType,
+          replayed: true,
+        });
+      }
     }
     return res.status(500).json({ error: 'Server error' });
   }

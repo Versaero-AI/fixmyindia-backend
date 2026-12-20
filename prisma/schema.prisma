@@ -502,14 +502,16 @@ model ConversationMute {
 //   ownerId null         -> legacy/backfilled file with no derivable owner
 //                           (classified from its references at backfill time)
 model Upload {
-  id          String   @id @default(uuid())
-  storageName String   @unique // generated name on disk — never user input
-  visibility  String // "public" | "private"
-  ownerId     String? // null = legacy file whose owner could not be derived
-  owner       User?    @relation(fields: [ownerId], references: [id], onDelete: Cascade)
-  mimeType    String // verified content type recorded at upload/backfill
-  sizeBytes   Int
-  createdAt   DateTime @default(now())
+  id                String   @id @default(uuid())
+  storageName       String   @unique // generated name on disk — never user input
+  visibility        String // "public" | "private"
+  ownerId           String? // null = legacy file whose owner could not be derived
+  owner             User?    @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+  mimeType          String // verified content type recorded at upload/backfill
+  sizeBytes         Int
+  uploadRequestId   String?
+  uploadRequestHash String?
+  createdAt         DateTime @default(now())
 
   initiativeEvidence             InitiativeMilestoneEvidence[]
   initiativeContributionEvidence InitiativeContributionEvidence[]
@@ -517,6 +519,7 @@ model Upload {
   postAttachments                PostAttachment[]
   voiceSubmission                VoiceSubmission?
 
+  @@unique([ownerId, uploadRequestId])
   @@index([ownerId])
 }
 
