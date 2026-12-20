@@ -25,7 +25,7 @@ const WebSocket = require('ws');
 
 const log = require('./src/lib/logger');
 const { validateConfig } = require('./src/lib/config');
-const { redis, redisSub, redisFailFast, withTimeout, readEventsAfter, quit: quitRedis } = require('./src/lib/redis');
+const { redis, redisSub, redisFailFast, withTimeout, readEventsAfter, publishUserEvent, quit: quitRedis } = require('./src/lib/redis');
 const prisma = require(path.join(__dirname, 'src', 'config', 'prisma'));
 const metrics = require('./src/lib/metrics');
 const { clientIp: resolveClientIp } = require('./src/lib/clientIp');
@@ -559,11 +559,34 @@ wss.on('connection', async (ws, req) => {
         // response for input that cannot affect anyone else's data (the
         // cross-user case is proven by ws.integration.test.js).
         if (msg.type === 'ack' && msg.messageId) {
-          const event = msg.event === 'read' ? 'readAt' : 'deliveredAt';
-          await prisma.messageDelivery.updateMany({
-            where: { messageId: msg.messageId, userId, ...(msg.deviceId ? { deviceId: msg.deviceId } : {}) },
+          const isRead = msg.event === 'read';
+          const event = isRead ? 'readAt' : 'deliveredAt';
+          // Delivery is device-specific. Reading is an account-level action:
+          // once a recipient reads a message on any device, all of their
+          // device receipts must converge to read so other devices do not
+          // continue presenting it as unread.
+          const where = {
+            messageId: msg.messageId,
+            userId,
+            ...(!isRead && msg.deviceId ? { deviceId: msg.deviceId } : {})
+          };
+          const updated = await prisma.messageDelivery.updateMany({
+            where,
             data: { [event]: new Date() }
           });
+          if (isRead && updated.count > 0) {
+            const message = await prisma.message.findUnique({
+              where: { id: msg.messageId },
+              select: { conversationId: true }
+            });
+            if (message) {
+              await publishUserEvent(userId, {
+                type: 'message_read',
+                messageId: msg.messageId,
+                conversationId: message.conversationId
+              });
+            }
+          }
           ws.send(JSON.stringify({ type: 'ack:ok', messageId: msg.messageId, event: msg.event || 'delivered' }));
           metrics.inc('ws_acks_total', { event: msg.event || 'delivered' }, 1);
           return;

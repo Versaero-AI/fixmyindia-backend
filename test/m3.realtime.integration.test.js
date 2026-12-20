@@ -268,10 +268,13 @@ before(async () => {
   D.ackOwn = await prisma.device.create({
     data: { userId: U.ack.id, clientId: 'web:m3-own', deviceLabel: 'own device' }
   });
+  D.ackSecond = await prisma.device.create({
+    data: { userId: U.ack.id, clientId: 'web:m3-second', deviceLabel: 'second own device' }
+  });
   D.foreign = await prisma.device.create({
     data: { userId: U.peer.id, clientId: 'web:m3-foreign', deviceLabel: 'foreign device' }
   });
-  created.devices.push(D.ackOwn.id, D.foreign.id);
+  created.devices.push(D.ackOwn.id, D.ackSecond.id, D.foreign.id);
 
   const conversation = await prisma.conversation.create({ data: {} });
   created.conversations.push(conversation.id);
@@ -288,8 +291,11 @@ before(async () => {
   const delivery = await prisma.messageDelivery.create({
     data: { messageId: message.id, userId: U.ack.id, deviceId: D.ackOwn.id }
   });
-  created.deliveries.push(delivery.id);
-  F = { conversation, message, delivery };
+  const secondDelivery = await prisma.messageDelivery.create({
+    data: { messageId: message.id, userId: U.ack.id, deviceId: D.ackSecond.id }
+  });
+  created.deliveries.push(delivery.id, secondDelivery.id);
+  F = { conversation, message, delivery, secondDelivery };
 });
 
 after(async () => {
@@ -444,7 +450,23 @@ test('R-8: an ack with a foreign deviceId mutates nothing; the own device works'
   }, 4000, 'own-device ack to be applied');
   assert.equal(row.userId, U.ack.id, 'the row written belongs to the ack sender');
 
-  // The connection survived both frames (no crash, no forced close).
+  // Reading on one owned device is account-level and converges every device.
+  state.ws.send(JSON.stringify({
+    type: 'ack', messageId: F.message.id, event: 'read', deviceId: D.ackOwn.id
+  }));
+  await waitFor(async () => {
+    const rows = await prisma.messageDelivery.findMany({
+      where: { messageId: F.message.id, userId: U.ack.id }
+    });
+    return rows.length === 2 && rows.every((item) => item.readAt !== null);
+  }, 4000, 'read state to synchronize across both devices');
+  await waitFor(
+    () => state.messages.some((msg) => msg && msg.type === 'message_read' && msg.messageId === F.message.id),
+    4000,
+    'cross-device read event'
+  );
+
+  // The connection survived all frames (no crash, no forced close).
   state.ws.send(JSON.stringify({ type: 'ping' }));
   await waitFor(() => state.messages.some((msg) => msg && msg.type === 'pong'), 4000, 'pong');
   assert.equal(state.closeCode, null, 'the socket must still be open');
