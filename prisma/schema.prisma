@@ -302,6 +302,9 @@ model Message {
   mediaMimeType  String? // e.g. image/jpeg, application/pdf
   mediaSizeBytes Int?
 
+  clientRequestId   String?
+  clientRequestHash String?
+
   createdAt DateTime @default(now())
   status    String   @default("sent") // sent, seen, etc. (future)
 
@@ -313,6 +316,7 @@ model Message {
 
   // File delivery authorizes private attachments by looking up every
   // conversation that references the file (participant-of-all check).
+  @@unique([senderId, clientRequestId])
   @@index([mediaUrl])
   @@index([conversationId])
   @@index([senderId])

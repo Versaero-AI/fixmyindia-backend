@@ -1174,9 +1174,12 @@ GET /posts?offset=0&limit=20&state=Odisha
   "ciphertext": "ENCRYPTED_META_JSON",
   "mediaUrl": "/files/1765127392869-899130489.png",
   "mediaMimeType": "image/png",
-  "mediaSizeBytes": 234567
+  "mediaSizeBytes": 234567,
+  "clientRequestId": "550e8400-e29b-41d4-a716-446655440000"
 }
 ```
+`clientRequestId` is optional for backwards compatibility. Clients should send a UUID v4 and reuse it with the exact same encrypted payload for retries. Replaying the same key and payload returns the original message without repeating notification fan-out; reusing the key with different content or conversation metadata returns `409`. The key is scoped to the sender.
+
 **Sample Success Response:** (the full created message record)  
 ```json
 {

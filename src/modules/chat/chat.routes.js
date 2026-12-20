@@ -10,6 +10,7 @@ const log = require('../../lib/logger');
 const { hasBlockBetween } = require('../../lib/blocks');
 const { matchesIfPresent, intInRange, LIMITS } = require('../../lib/validators');
 const { canonicalConversationPair } = require('../../lib/conversationPair');
+const { isValidChatMessageRequestId, chatMessageRequestHash } = require('../../lib/chatMessageIdempotency');
 
 // Message types a client may send (schema: text, image, file, etc.).
 const MESSAGE_TYPES = ['text', 'image', 'file', 'audio', 'video'];
@@ -334,9 +335,14 @@ router.post('/conversations/:id/messages', authRequired, chatWriteLimiter, async
     ciphertext,
     mediaUrl,
     mediaMimeType,
-    mediaSizeBytes
+    mediaSizeBytes,
+    clientRequestId,
   } = req.body;
+  let requestHash = null;
 
+  if (clientRequestId !== undefined && !isValidChatMessageRequestId(clientRequestId)) {
+    return res.status(400).json({ error: 'clientRequestId must be a valid UUID v4' });
+  }
   if (!ciphertext || ciphertext.trim().length === 0) {
     return res.status(400).json({ error: 'ciphertext is required' });
   }
@@ -397,6 +403,21 @@ router.post('/conversations/:id/messages', authRequired, chatWriteLimiter, async
       }
     }
 
+    if (clientRequestId) {
+      requestHash = chatMessageRequestHash({
+        conversationId, type, ciphertext, mediaUrl, mediaMimeType, mediaSizeBytes,
+      });
+      const existing = await prisma.message.findUnique({
+        where: { senderId_clientRequestId: { senderId: meId, clientRequestId } },
+      });
+      if (existing) {
+        if (existing.clientRequestHash !== requestHash) {
+          return res.status(409).json({ error: 'clientRequestId was already used with a different message payload' });
+        }
+        return res.json(existing);
+      }
+    }
+
     // 1)+2) The message and the conversation's updatedAt are ONE atomic
     // unit (DB-01): a crash between them used to leave a stored message on
     // a conversation that looked stale, and a retry could double-post.
@@ -409,7 +430,9 @@ router.post('/conversations/:id/messages', authRequired, chatWriteLimiter, async
           ciphertext,
           mediaUrl: mediaUrl || null,
           mediaMimeType: mediaMimeType || null,
-          mediaSizeBytes: mediaSizeBytes || null
+          mediaSizeBytes: mediaSizeBytes || null,
+          clientRequestId: clientRequestId || null,
+          clientRequestHash: requestHash,
         }
       }),
       prisma.conversation.update({
@@ -430,6 +453,23 @@ router.post('/conversations/:id/messages', authRequired, chatWriteLimiter, async
     res.json(message);
 
   } catch (err) {
+    // Concurrent retries may race on the sender-scoped unique request key.
+    // Reconcile the winner without firing duplicate notifications.
+    if (clientRequestId && err?.code === 'P2002') {
+      try {
+        const winner = await prisma.message.findUnique({
+          where: { senderId_clientRequestId: { senderId: meId, clientRequestId } },
+        });
+        if (winner) {
+          if (winner.clientRequestHash !== requestHash) {
+            return res.status(409).json({ error: 'clientRequestId was already used with a different message payload' });
+          }
+          return res.json(winner);
+        }
+      } catch (lookupErr) {
+        log.error({ mod: 'chat', reqId: req.id }, 'Could not reconcile concurrent message retry:', lookupErr);
+      }
+    }
     log.error({ mod: 'chat', reqId: req.id }, 'Error sending message:', err);
     res.status(500).json({ error: 'Server error' });
   }
