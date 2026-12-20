@@ -817,9 +817,12 @@ GET /posts?offset=0&limit=20&state=Odisha
 **Request Body:**  
 ```json
 {
-  "text": "I pass this road daily, super risky!"
+  "text": "I pass this road daily, super risky!",
+  "clientRequestId": "550e8400-e29b-41d4-a716-446655440000"
 }
 ```
+`clientRequestId` is optional for backwards compatibility. Mobile clients should send a UUID v4 and reuse it for retries of the same comment. Replaying the same key and payload returns the original comment; reusing the key with a different post or text returns `409`. The key is scoped to the authenticated user.
+
 **Sample Success Response:** (the created comment record)  
 ```json
 {

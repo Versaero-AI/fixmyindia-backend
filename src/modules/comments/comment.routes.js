@@ -9,6 +9,7 @@ const { parsePagination } = require('../../lib/pagination');
 const { boundedText, LIMITS } = require('../../lib/validators');
 const log = require('../../lib/logger');
 const { hasBlockBetween } = require('../../lib/blocks');
+const { isValidCommentRequestId, commentRequestHash } = require('../../lib/commentIdempotency');
 
 // simple username pattern: @username
 const MENTION_REGEX = /@([a-z0-9_]{3,20})/gi;
@@ -18,8 +19,12 @@ const MENTION_REGEX = /@([a-z0-9_]{3,20})/gi;
 router.post('/:postId', authRequired, requireKycVerified, commentWriteLimiter, async (req, res) => {
   const userId = req.user.id;
   const postId = req.params.postId;
-  const { text } = req.body;
+  const { text, clientRequestId } = req.body;
+  let requestHash = null;
 
+  if (clientRequestId !== undefined && !isValidCommentRequestId(clientRequestId)) {
+    return res.status(400).json({ error: 'clientRequestId must be a valid UUID v4' });
+  }
   if (!text || text.trim().length < 2) {
     return res.status(400).json({ error: 'Comment too short' });
   }
@@ -29,6 +34,19 @@ router.post('/:postId', authRequired, requireKycVerified, commentWriteLimiter, a
   }
 
   try {
+    if (clientRequestId) {
+      requestHash = commentRequestHash({ postId, text });
+      const existing = await prisma.comment.findUnique({
+        where: { userId_clientRequestId: { userId, clientRequestId } },
+      });
+      if (existing) {
+        if (existing.clientRequestHash !== requestHash) {
+          return res.status(409).json({ error: 'clientRequestId was already used with a different comment payload' });
+        }
+        return res.json(existing);
+      }
+    }
+
     const post = await prisma.post.findFirst({
       where: { id: postId, status: 'active' },
       select: { id: true, userId: true, description: true }
@@ -48,7 +66,15 @@ router.post('/:postId', authRequired, requireKycVerified, commentWriteLimiter, a
         data: { updatedAt: new Date() },
       });
       if (claimed.count !== 1) return null;
-      return tx.comment.create({ data: { postId, userId, text } });
+      return tx.comment.create({
+        data: {
+          postId,
+          userId,
+          text,
+          clientRequestId: clientRequestId || null,
+          clientRequestHash: requestHash,
+        },
+      });
     });
     if (!comment) return res.status(404).json({ error: 'Post not found' });
 
@@ -127,6 +153,23 @@ router.post('/:postId', authRequired, requireKycVerified, commentWriteLimiter, a
 
     res.json(comment);
   } catch (err) {
+    // A concurrent retry may win the per-user request-key unique index.
+    // Return that committed comment and never emit duplicate notifications.
+    if (clientRequestId && err?.code === 'P2002') {
+      try {
+        const winner = await prisma.comment.findUnique({
+          where: { userId_clientRequestId: { userId, clientRequestId } },
+        });
+        if (winner) {
+          if (winner.clientRequestHash !== requestHash) {
+            return res.status(409).json({ error: 'clientRequestId was already used with a different comment payload' });
+          }
+          return res.json(winner);
+        }
+      } catch (lookupErr) {
+        log.error({ mod: 'comment', reqId: req.id }, 'Could not reconcile concurrent comment retry:', lookupErr);
+      }
+    }
     log.error({ mod: 'comment' }, 'Error creating comment:', err);
     res.status(500).json({ error: 'Server error' });
   }

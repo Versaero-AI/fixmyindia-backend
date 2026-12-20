@@ -191,11 +191,14 @@ model Comment {
   userId    String
   post      Post     @relation(fields: [postId], references: [id])
   user      User     @relation(fields: [userId], references: [id])
-  text      String
-  status    String   @default("active") // active, removed
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
+  text              String
+  clientRequestId   String?
+  clientRequestHash String?
+  status            String   @default("active") // active, removed
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
 
+  @@unique([userId, clientRequestId])
   @@index([postId, createdAt])
   @@index([userId])
 }

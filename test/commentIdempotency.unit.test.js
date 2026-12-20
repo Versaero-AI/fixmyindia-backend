@@ -1,0 +1,41 @@
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const { isValidCommentRequestId, commentRequestHash } = require('../src/lib/commentIdempotency');
+
+const validId = '550e8400-e29b-41d4-a716-446655440000';
+
+test('comment request IDs accept UUID v4 and reject malformed values', () => {
+  assert.equal(isValidCommentRequestId(validId), true);
+  assert.equal(isValidCommentRequestId('550e8400-e29b-11d4-a716-446655440000'), false);
+  assert.equal(isValidCommentRequestId('../bad'), false);
+  assert.equal(isValidCommentRequestId(null), false);
+});
+
+test('comment request hash is stable and binds the post and exact text', () => {
+  const payload = { postId: 'post-1', text: 'Please repair this road.' };
+  const hash = commentRequestHash(payload);
+  assert.equal(commentRequestHash({ ...payload }), hash);
+  assert.notEqual(commentRequestHash({ ...payload, postId: 'post-2' }), hash);
+  assert.notEqual(commentRequestHash({ ...payload, text: 'Different comment.' }), hash);
+});
+
+test('comment route reconciles existing keys before notification and handles unique races', () => {
+  const source = fs.readFileSync(path.join(__dirname, '../src/modules/comments/comment.routes.js'), 'utf8');
+  assert.match(source, /where: \{ userId_clientRequestId: \{ userId, clientRequestId \} \}/);
+  assert.match(source, /existing\.clientRequestHash !== requestHash/);
+  assert.match(source, /winner\.clientRequestHash !== requestHash/);
+  assert.match(source, /clientRequestId: clientRequestId \|\| null/);
+  assert.ok(source.indexOf('if (existing)') < source.indexOf('await createAndPushNotifications')); 
+});
+
+test('comment schema and migration enforce per-user request uniqueness', () => {
+  const schema = fs.readFileSync(path.join(__dirname, '../prisma/schema.prisma'), 'utf8');
+  const migration = fs.readFileSync(path.join(__dirname, '../prisma/migrations/20261220130000_add_comment_idempotency/migration.sql'), 'utf8');
+  assert.match(schema, /clientRequestId\s+String\?/);
+  assert.match(schema, /@@unique\(\[userId, clientRequestId\]\)/);
+  assert.match(migration, /CREATE UNIQUE INDEX "Comment_userId_clientRequestId_key"/);
+});
