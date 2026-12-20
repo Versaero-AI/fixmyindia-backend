@@ -511,6 +511,21 @@ test('ws: a connection can neither receive another user\'s events nor ack their 
     'resume leaked another user\'s events'
   );
 
+  // A resume must drain more than one 50-event batch before reporting its
+  // final cursor. Otherwise the next reconnect would skip the remaining rows.
+  await redis.del(`user:events:${U.active.id}`);
+  for (let i = 0; i < 55; i++) {
+    await publishUserEvent(U.active.id, { type: 'replay_batch_probe', sequence: i });
+  }
+  state.ws.send(JSON.stringify({ type: 'resume', lastEventId: '0-0' }));
+  await waitFor(
+    () => state.messages.some((m) => m.type === 'replayed' && m.count === 55),
+    5000,
+    'all replay batches drained'
+  );
+  const replayedBatch = state.messages.find((m) => m.type === 'replayed' && m.count === 55);
+  assert.ok(replayedBatch.lastEventId, 'final replay cursor is returned');
+
   // 3) `ack` is scoped to the authenticated user — the other participant's
   //    delivery receipt must stay untouched.
   state.ws.send(JSON.stringify({ type: 'ack', messageId: delivery.id, event: 'delivered' }));

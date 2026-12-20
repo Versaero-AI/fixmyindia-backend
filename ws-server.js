@@ -515,21 +515,33 @@ wss.on('connection', async (ws, req) => {
 
         // Resume after reconnect: replay anything the client missed.
         if (msg.type === 'resume') {
-          const events = await readEventsAfter(userId, msg.lastEventId || null, 50);
-          for (const ev of events) {
-            if (!ev.payload) continue;
-            let body = ev.payload;
-            try {
-              const obj = JSON.parse(body);
-              obj.eventId = ev.eventId;
-              body = JSON.stringify(obj);
-            } catch (e) { /* raw */ }
-            ws.send(body);
+          // Drain the retained stream in bounded batches. Advancing the resume
+          // cursor after only the first batch would permanently skip events
+          // whenever a device was offline for more than 50 notifications.
+          let replayCursor = msg.lastEventId || null;
+          let replayedCount = 0;
+          while (true) {
+            const events = await readEventsAfter(userId, replayCursor, 50);
+            if (!events.length) break;
+            for (const ev of events) {
+              if (!ev.payload) continue;
+              let body = ev.payload;
+              try {
+                const obj = JSON.parse(body);
+                obj.eventId = ev.eventId;
+                body = JSON.stringify(obj);
+              } catch (e) { /* raw */ }
+              if (ws.readyState !== WebSocket.OPEN) return;
+              ws.send(body);
+            }
+            replayedCount += events.length;
+            replayCursor = events[events.length - 1].eventId;
+            if (events.length < 50) break;
           }
           ws.send(JSON.stringify({
             type: 'replayed',
-            count: events.length,
-            lastEventId: events.length ? events[events.length - 1].eventId : msg.lastEventId || null
+            count: replayedCount,
+            lastEventId: replayCursor
           }));
           metrics.inc('ws_resumes_total', {}, 1);
           return;
