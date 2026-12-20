@@ -7,6 +7,8 @@ const { postWriteLimiter, sensitiveLimiter } = require('../../middleware/rateLim
 const { parsePagination } = require('../../lib/pagination');
 const { boundedText, matchesIfPresent, LIMITS } = require('../../lib/validators');
 const { publicPostView, ownerPostView } = require('../../lib/locationPrivacy');
+const { canViewProfile } = require('../../lib/profilePrivacy');
+const { hasBlockBetween } = require('../../lib/blocks');
 const { rankDuplicateCandidates } = require('../../lib/duplicateDetection');
 const log = require('../../lib/logger');
 
@@ -251,6 +253,45 @@ router.get('/duplicates', sensitiveLimiter, async (req, res) => {
     })));
   } catch (err) {
     log.error({ mod: 'post', reqId: req.id }, 'Error finding possible duplicate reports:', err);
+    return res.status(500).json({ error: 'Server error' });
+  }
+});
+
+// GET /posts/user/:userId?limit=&offset=
+// Public profile activity. Private-profile and symmetric block rules match
+// GET /users/:id and the follow lists. Anonymous reports remain sanitised.
+router.get('/user/:userId', optionalAuth, async (req, res) => {
+  try {
+    const owner = await prisma.user.findUnique({
+      where: { id: req.params.userId },
+      select: { id: true, profileVisibility: true },
+    });
+    if (!owner) return res.status(404).json({ error: 'User not found' });
+    if (req.user && await hasBlockBetween(prisma, req.user.id, owner.id)) {
+      return res.status(404).json({ error: 'User not found' });
+    }
+    if (!canViewProfile(req.user, owner)) {
+      return res.status(403).json({ error: 'Private profile' });
+    }
+    const page = parsePagination(req.query, { defaultLimit: 20 });
+    if (!page.ok) return res.status(400).json({ error: page.error });
+    const posts = await prisma.post.findMany({
+      where: { status: 'active', userId: owner.id },
+      orderBy: { createdAt: 'desc' },
+      take: page.limit,
+      skip: page.offset,
+      include: {
+        user: { select: { id: true, displayName: true, username: true, avatarPath: true } },
+        _count: { select: { votes: true, comments: true } },
+        attachments: {
+          orderBy: { position: 'asc' },
+          select: { position: true, upload: { select: { storageName: true, mimeType: true, sizeBytes: true } } },
+        },
+      },
+    });
+    return res.json(posts.map(publicPostView));
+  } catch (err) {
+    log.error({ mod: 'post', reqId: req.id }, 'Error listing profile reports:', err);
     return res.status(500).json({ error: 'Server error' });
   }
 });

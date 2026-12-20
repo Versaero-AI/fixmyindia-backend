@@ -30,6 +30,7 @@ stubModule(loggerPath, { error() {}, warn() {}, info() {} });
 
 const router = require('../src/modules/posts/post.routes');
 const handler = routeHandler(router, 'get', '/following');
+const profileHandler = routeHandler(router, 'get', '/user/:userId');
 
 test('following feed queries only active posts from followed accounts and uses pagination', async () => {
   query = null;
@@ -55,4 +56,33 @@ test('following feed rejects malformed pagination before querying posts', async 
   await handler(req, res);
   assert.equal(res.statusCode, 400);
   assert.equal(query, null);
+});
+
+
+test('profile reports enforce private-profile visibility before querying posts', async () => {
+  prisma.user = { findUnique: async () => ({ id: 'owner-1', profileVisibility: 'private' }) };
+  prisma.block = { findFirst: async () => null };
+  query = null;
+  const req = mockReq({ params: { userId: 'owner-1' }, user: { id: 'viewer-1', role: 'user' } });
+  const res = mockRes();
+  await profileHandler(req, res);
+  assert.equal(res.statusCode, 403);
+  assert.equal(query, null);
+});
+
+test('profile reports return only the selected account active reports', async () => {
+  prisma.user = { findUnique: async () => ({ id: 'owner-1', profileVisibility: 'public' }) };
+  prisma.block = { findFirst: async () => null };
+  prisma.post.findMany = async (value) => {
+    query = value;
+    return [{ id: 'profile-post', isAnonymous: true }];
+  };
+  query = null;
+  const req = mockReq({ params: { userId: 'owner-1' }, user: { id: 'viewer-1' }, query: { limit: '5' } });
+  const res = mockRes();
+  await profileHandler(req, res);
+  assert.equal(res.statusCode, 200);
+  assert.deepEqual(res.body, [{ id: 'profile-post', isAnonymous: true }]);
+  assert.deepEqual(query.where, { status: 'active', userId: 'owner-1' });
+  assert.equal(query.take, 5);
 });

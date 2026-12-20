@@ -716,6 +716,13 @@ GET /posts?offset=0&limit=20&state=Odisha
 **Query Parameters:** `offset` (default 0), `limit` (default 20, max 100).
 **Authorization:** Bearer token required. An account that follows nobody receives an empty array.
 
+#### 7.6.2.2 Member Profile Reports
+**Endpoint:** `/posts/user/{userId}`
+**Method:** `GET`
+**Description:** Retrieve active reports published by one member, newest first. Applies the same private-profile visibility and symmetric block rules as the profile endpoint. Anonymous reports keep their public author and location privacy protections.
+**Query Parameters:** `offset` (default 0), `limit` (default 20, max 100).
+**Authorization:** Optional. The owner may view their own private-profile reports; other callers must be permitted by profile visibility.
+
 #### 7.6.3 Get Specific Post  
 **Endpoint:** `/posts/{postId}`  
 **Method:** `GET`  
