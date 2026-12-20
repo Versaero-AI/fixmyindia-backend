@@ -107,6 +107,36 @@ router.get('/managed', authRequired, async (req, res) => {
   }
 });
 
+// GET /initiatives/contributions/incoming — claims awaiting the named partner organisation's response.
+router.get('/contributions/incoming', authRequired, requireKycVerified, async (req, res) => {
+  const page = parsePagination(req.query, { defaultLimit: 30 });
+  if (!page.ok) return res.status(400).json({ error: page.error });
+  try {
+    const rows = await prisma.initiativeContribution.findMany({
+      where: {
+        status: 'claimed',
+        contributorOrganization: {
+          verificationStatus: 'verified',
+          members: { some: { userId: req.user.id, role: { in: ['owner', 'admin'] } } },
+        },
+      },
+      orderBy: [{ createdAt: 'desc' }],
+      take: page.limit,
+      skip: page.offset,
+      select: {
+        id: true, initiativeId: true, contributorName: true, contributorType: true,
+        role: true, description: true, status: true, createdAt: true,
+        initiative: { select: { id: true, title: true, state: true, district: true, organization: { select: { name: true } } } },
+        _count: { select: { evidence: true } },
+      },
+    });
+    return res.json(rows.map(({ _count, ...row }) => ({ ...row, evidenceCount: _count.evidence })));
+  } catch (err) {
+    log.error({ mod: 'initiatives', reqId: req.id }, 'Incoming contribution lookup failed:', err);
+    return res.status(500).json({ error: 'Server error' });
+  }
+});
+
 // GET /initiatives/:id/management — owner/admin workspace data.
 // Private upload identifiers and storage paths are deliberately omitted.
 router.get('/:id/management', authRequired, requireKycVerified, async (req, res) => {

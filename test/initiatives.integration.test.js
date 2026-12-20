@@ -99,6 +99,7 @@ before(async () => {
   await makeUser('admin', 'admin');
   await makeUser('volunteer');
   await makeUser('outsider');
+  await makeUser('partner');
   await makeUser('reapplicant');
 
   apiProc = spawn(process.execPath, ['src/server.js'], {
@@ -232,6 +233,7 @@ test('admin verification unlocks initiative publication, discovery and volunteer
   assert.equal(outsiderWorkspace.status, 200);
   assert.equal(outsiderWorkspace.body.length, 0, 'unrelated users cannot see managed initiatives');
 
+
   const hidden = await api(`/initiatives/${initiative.body.id}`);
   assert.equal(hidden.status, 404, 'draft initiatives must not be publicly discoverable');
 
@@ -287,6 +289,51 @@ test('admin verification unlocks initiative publication, discovery and volunteer
   const myApplications = await api('/initiatives/volunteer-applications/me', { as: users.volunteer });
   assert.equal(myApplications.status, 200);
   assert.ok(myApplications.body.some(row => row.id === applied.body.id && row.status === 'approved'));
+
+  const partnerApplication = await api('/initiatives/organizations', {
+    method: 'POST', as: users.partner,
+    body: organizationBody('NG-CIVIC-PARTNER-001'),
+  });
+  assert.equal(partnerApplication.status, 201);
+  organizations.push(partnerApplication.body.id);
+  const partnerVerified = await api(`/admin/organizations/${partnerApplication.body.id}/verification`, {
+    method: 'POST', as: users.admin, body: { status: 'verified', note: 'Partner organisation reviewed.' },
+  });
+  assert.equal(partnerVerified.status, 200);
+  const contributionClaim = await api(`/initiatives/${initiative.body.id}/contributions`, {
+    method: 'POST', as: users.owner,
+    body: {
+      contributorName: partnerApplication.body.name,
+      contributorType: 'organization',
+      contributorOrganizationId: partnerApplication.body.id,
+      role: 'funded_by',
+      description: 'Provided funding for the community water survey.',
+    },
+  });
+  assert.equal(contributionClaim.status, 201);
+  const incomingClaims = await api('/initiatives/contributions/incoming', { as: users.partner });
+  assert.equal(incomingClaims.status, 200);
+  assert.ok(incomingClaims.body.some(row => row.id === contributionClaim.body.id));
+  const outsiderIncoming = await api('/initiatives/contributions/incoming', { as: users.outsider });
+  assert.equal(outsiderIncoming.status, 200);
+  assert.equal(outsiderIncoming.body.length, 0);
+  const unrelatedCannotConfirm = await api(`/initiatives/${initiative.body.id}/contributions/${contributionClaim.body.id}/response`, {
+    method: 'PATCH', as: users.outsider, body: { status: 'confirmed', note: 'Not authorised.' },
+  });
+  assert.equal(unrelatedCannotConfirm.status, 403);
+  const partnerConfirmed = await api(`/initiatives/${initiative.body.id}/contributions/${contributionClaim.body.id}/response`, {
+    method: 'PATCH', as: users.partner, body: { status: 'confirmed', note: 'Funding contribution verified.' },
+  });
+  assert.equal(partnerConfirmed.status, 200);
+  assert.equal(partnerConfirmed.body.status, 'confirmed');
+  const duplicateResponse = await api(`/initiatives/${initiative.body.id}/contributions/${contributionClaim.body.id}/response`, {
+    method: 'PATCH', as: users.partner, body: { status: 'disputed' },
+  });
+  assert.equal(duplicateResponse.status, 409);
+  const refreshedIncoming = await api('/initiatives/contributions/incoming', { as: users.partner });
+  assert.equal(refreshedIncoming.status, 200);
+  assert.equal(refreshedIncoming.body.some(row => row.id === contributionClaim.body.id), false);
+
 });
 
 test('active organisation owner uniqueness is enforced by PostgreSQL, not only a preflight query', { skip: SKIP }, async () => {
