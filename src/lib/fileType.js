@@ -26,7 +26,13 @@ function normalizeMime(mimetype) {
 }
 
 function isAllowedMime(mimetype) {
-  return Object.prototype.hasOwnProperty.call(ALLOWED, normalizeMime(mimetype));
+  const normalized = normalizeMime(mimetype);
+  // Some mobile multipart clients send application/octet-stream even when
+  // the bytes are a JPEG. Permit the generic declaration through Multer only;
+  // validateUpload below still requires verified image magic bytes + matching
+  // image extension before anything can be stored.
+  return normalized === 'application/octet-stream' ||
+    Object.prototype.hasOwnProperty.call(ALLOWED, normalized);
 }
 
 // Magic-byte sniffing — detects the real content regardless of what the
@@ -77,21 +83,29 @@ function sniffMime(buffer) {
 //                                      ext = canonical extension for it
 function validateUpload({ mimetype, originalname, buffer } = {}) {
   const declared = normalizeMime(mimetype);
-  if (!Object.prototype.hasOwnProperty.call(ALLOWED, declared)) {
+  const genericBinary = declared === 'application/octet-stream';
+  if (!genericBinary && !Object.prototype.hasOwnProperty.call(ALLOWED, declared)) {
     return { ok: false, reason: 'mime_not_allowed' };
-  }
-
-  // Extension must agree with the declared type when one is present.
-  const ext = path.extname(String(originalname || '')).toLowerCase();
-  if (ext && !ALLOWED[declared].exts.includes(ext)) {
-    return { ok: false, reason: 'extension_mismatch' };
   }
 
   const sniffed = sniffMime(buffer);
   if (!sniffed) {
     return { ok: false, reason: 'unrecognized_content' };
   }
-  if (sniffed !== declared) {
+
+  // Generic binary is accepted ONLY for verified raster images. Never use a
+  // client-supplied octet-stream declaration to admit PDFs or audio. The
+  // extension, when present, must still match the sniffed image format.
+  if (genericBinary && !sniffed.startsWith('image/')) {
+    return { ok: false, reason: 'generic_binary_must_be_image' };
+  }
+
+  const effectiveMime = genericBinary ? sniffed : declared;
+  const ext = path.extname(String(originalname || '')).toLowerCase();
+  if (ext && !ALLOWED[effectiveMime].exts.includes(ext)) {
+    return { ok: false, reason: 'extension_mismatch' };
+  }
+  if (sniffed !== effectiveMime) {
     return { ok: false, reason: 'content_mismatch' };
   }
 

@@ -32,7 +32,7 @@ require.cache[prismaPath] = stubModule;
 
 const { authRequired, authAllowDisabled, optionalAuth } = require('../src/middleware/auth');
 const { resolveGovtScope, isPostInJurisdiction, cleanPlace, normalizePlace } = require('../src/lib/jurisdiction');
-const { validateUpload, sniffMime } = require('../src/lib/fileType');
+const { validateUpload, sniffMime, isAllowedMime } = require('../src/lib/fileType');
 const { hashDoc, legacyHashDoc, legacyHashCandidates, docHashLookupCandidates, normalizeDocNumber, validateDocNumber, isCurrentHash } = require('../src/lib/docHash');
 const { assertSafeTestDatabase, prepareIntegrationDatabase } = require('./helpers/testDbGuard');
 
@@ -605,6 +605,20 @@ describe('validateUpload (item 7)', () => {
     const r = validateUpload({ mimetype: 'image/jpeg', originalname: 'photo.jpg', buffer: JPEG_BYTES });
     assert.equal(r.ok, true);
     assert.equal(r.mime, 'image/jpeg');
+  });
+
+  test('accepts mobile octet-stream only when bytes and extension prove it is an image', () => {
+    assert.equal(isAllowedMime('application/octet-stream'), true);
+    const r = validateUpload({ mimetype: 'application/octet-stream', originalname: 'report.jpg', buffer: JPEG_BYTES });
+    assert.equal(r.ok, true);
+    assert.equal(r.mime, 'image/jpeg');
+    assert.equal(r.ext, '.jpg');
+  });
+
+  test('rejects octet-stream non-images and image extension mismatches', () => {
+    assert.equal(validateUpload({ mimetype: 'application/octet-stream', originalname: 'report.pdf', buffer: PDF_BYTES }).reason, 'generic_binary_must_be_image');
+    assert.equal(validateUpload({ mimetype: 'application/octet-stream', originalname: 'report.png', buffer: JPEG_BYTES }).reason, 'extension_mismatch');
+    assert.equal(validateUpload({ mimetype: 'application/octet-stream', originalname: 'report.jpg', buffer: TEXT_BYTES }).reason, 'unrecognized_content');
   });
 
   test('accepts a real PDF declared as application/pdf', () => {
