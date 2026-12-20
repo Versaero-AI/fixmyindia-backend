@@ -1490,6 +1490,11 @@ test('group5: chat enforces input validation and block checks on create + send',
   const goodPage = await api(`/chat/conversations/${convoId}/messages?limit=10`, { token: me });
   assert.equal(goodPage.status, 200);
   assert.ok(Array.isArray(goodPage.body));
+  const latestPage = await api(`/chat/conversations/${convoId}/messages?limit=10&cursor=latest`, { token: me });
+  assert.equal(latestPage.status, 200);
+  assert.ok(Array.isArray(latestPage.body.messages));
+  assert.equal(latestPage.body.messages.at(-1).ciphertext, 'group5-fixture-message');
+  assert.equal(latestPage.body.nextCursor, null);
 
   // 3) A block in either direction gates BOTH create and send.
   const block = await prisma.block.create({

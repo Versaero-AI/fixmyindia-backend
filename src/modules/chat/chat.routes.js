@@ -267,7 +267,11 @@ router.get('/conversations/:id/messages', authRequired, async (req, res) => {
     let where = { conversationId };
     let orderBy = { createdAt: 'asc' };
 
-    if (cursor && typeof cursor === 'string') {
+    if (cursor === 'latest') {
+      // Initial infinite-scroll page: fetch the newest messages, then expose
+      // an ordinary keyset cursor for loading progressively older messages.
+      orderBy = [{ createdAt: 'desc' }, { id: 'desc' }];
+    } else if (cursor && typeof cursor === 'string') {
       // Cursor pagination: keyset on (createdAt, id) for stable ordering
       const [cursorTime, cursorId] = cursor.split('|');
       if (cursorTime && cursorId) {
@@ -301,7 +305,7 @@ router.get('/conversations/:id/messages', authRequired, async (req, res) => {
     // Provide next cursor for older messages (if more results exist)
     let nextCursor = null;
     if (cursor && messages.length === page.limit) {
-      const oldest = messages[messages.length - 1]; // last in DESC = oldest
+      const oldest = resultMessages[0]; // first item after normalizing to ASC
       nextCursor = `${oldest.createdAt.toISOString()}|${oldest.id}`;
     }
 
