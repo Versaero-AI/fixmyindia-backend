@@ -307,19 +307,20 @@ router.post('/posts/:id/events', authRequired, govtWriteLimiter, govtOnly, async
 });
 
 // Reviewers receive a private file path only for evidence attached to this
-// exact case event. fileRoutes performs the second, file-level reviewer check.
+// exact delivery or resolution event. fileRoutes performs the second,
+// file-level reviewer check before serving the underlying private file.
 router.get('/posts/:id/events/:eventId/evidence', authRequired, requireAnyRole(['moderator', 'admin']), async (req, res) => {
   try {
     const event = await prisma.governmentCaseEvent.findFirst({
-      where: { id: req.params.eventId, postId: req.params.id, eventType: 'resolution_reported' },
+      where: { id: req.params.eventId, postId: req.params.id, eventType: { in: ['delivery_recorded', 'resolution_reported'] } },
       select: { upload: { select: { storageName: true, visibility: true } } }
     });
     if (!event || !event.upload || event.upload.visibility !== 'private') {
-      return res.status(404).json({ error: 'Resolution evidence not found' });
+      return res.status(404).json({ error: 'Government case evidence not found' });
     }
     return res.json({ path: '/files/' + event.upload.storageName, visibility: 'private' });
   } catch (err) {
-    log.error({ mod: 'govt', reqId: req.id }, 'Government resolution evidence lookup failed:', err);
+    log.error({ mod: 'govt', reqId: req.id }, 'Government case evidence lookup failed:', err);
     return res.status(500).json({ error: 'Server error' });
   }
 });

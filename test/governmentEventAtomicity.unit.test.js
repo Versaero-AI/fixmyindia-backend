@@ -16,7 +16,7 @@ test('government event creation locks the post and rechecks lifecycle under the 
   assert.match(block, /tx\.governmentCaseEvent\.create\(/);
 });
 
-test('government resolution reports require a private upload and expose it only through the reviewer evidence route', () => {
+test('delivery and resolution evidence are private and exposed only through the reviewer evidence route', () => {
   const createStart = source.indexOf("router.post('/posts/:id/events'");
   const evidenceStart = source.indexOf("router.get('/posts/:id/events/:eventId/evidence'");
   const verifyStart = source.indexOf("router.post('/posts/:id/events/verify-resolution'");
@@ -26,11 +26,11 @@ test('government resolution reports require a private upload and expose it only 
   assert.match(createBlock, /ownerId: req\.user\.id, visibility: 'private'/);
   assert.match(createBlock, /eventType: b\.eventType[\s\S]*?uploadId/);
   assert.match(evidenceBlock, /requireAnyRole\(\['moderator', 'admin'\]\)/);
-  assert.match(evidenceBlock, /eventType: 'resolution_reported'/);
+  assert.match(evidenceBlock, /eventType: \{ in: \['delivery_recorded', 'resolution_reported'\] \}/);
   assert.match(evidenceBlock, /visibility: 'private'/);
 });
 
-test('private government resolution evidence is available only to active moderators/admins', () => {
+test('private government case evidence is available only to active moderators/admins', () => {
   const fileSource = fs.readFileSync(path.join(__dirname, '../src/modules/storage/fileRoutes.js'), 'utf8');
   const start = fileSource.indexOf('async function governmentCaseReviewerAllowed');
   const end = fileSource.indexOf('// Verify credentials', start);
