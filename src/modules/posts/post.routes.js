@@ -263,16 +263,11 @@ router.get('/following', authRequired, async (req, res) => {
     const page = parsePagination(req.query, { defaultLimit: 20 });
     if (!page.ok) return res.status(400).json({ error: page.error });
 
-    const follows = await prisma.follow.findMany({
-      where: { followerId: req.user.id },
-      select: { followingId: true },
-      take: 5000,
-    });
-    const followingIds = follows.map((row) => row.followingId);
-    if (followingIds.length === 0) return res.json([]);
-
     const posts = await prisma.post.findMany({
-      where: { status: 'active', userId: { in: followingIds } },
+      where: {
+        status: 'active',
+        user: { followers: { some: { followerId: req.user.id } } },
+      },
       orderBy: { createdAt: 'desc' },
       take: page.limit,
       skip: page.offset,
