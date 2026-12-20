@@ -127,7 +127,48 @@ router.get('/reports', authRequired, requireRole('MODERATOR'), async (req, res) 
       }
     });
 
-    res.json(reports);
+    // Include a minimal, privacy-safe snapshot of each reported target so
+    // moderators can assess context without opening unrelated public APIs.
+    // Anonymous posts pass through publicPostView: no author identity or
+    // precise coordinates are exposed to moderators by this queue.
+    const withContext = await Promise.all(reports.map(async (report) => {
+      let targetContext = null;
+      try {
+        if (report.targetType === 'post') {
+          const target = await prisma.post.findUnique({
+            where: { id: report.targetId },
+            select: {
+              id: true, description: true, category: true, imageUrl: true,
+              lat: true, lng: true, state: true, district: true,
+              status: true, isAnonymous: true, createdAt: true,
+              user: { select: { id: true, displayName: true, username: true } },
+              _count: { select: { comments: true, votes: true } },
+            },
+          });
+          targetContext = target ? publicPostView(target) : null;
+        } else if (report.targetType === 'comment') {
+          const target = await prisma.comment.findUnique({
+            where: { id: report.targetId },
+            select: {
+              id: true, text: true, status: true, createdAt: true,
+              user: { select: { id: true, displayName: true, username: true } },
+              post: { select: { id: true, description: true, category: true, status: true } },
+            },
+          });
+          targetContext = target;
+        } else if (report.targetType === 'user') {
+          targetContext = await prisma.user.findUnique({
+            where: { id: report.targetId },
+            select: { id: true, displayName: true, username: true, status: true, createdAt: true },
+          });
+        }
+      } catch (contextError) {
+        log.warn({ mod: 'moderation', reportId: report.id }, 'Could not load report target context');
+      }
+      return { ...report, targetContext };
+    }));
+
+    res.json(withContext);
   } catch (err) {
     log.error({ mod: 'moderation' }, 'Error listing reports:', err);
     res.status(500).json({ error: 'Server error' });

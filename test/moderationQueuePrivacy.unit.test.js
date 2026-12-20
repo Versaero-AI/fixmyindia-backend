@@ -28,3 +28,17 @@ test('conversation and profile visibility checks fetch only their policy inputs'
   const follow = read('src/modules/follow/follow.routes.js');
   assert.equal((follow.match(/select: \{ id: true, profileVisibility: true \}/g) || []).length, 2);
 });
+
+test('moderation queue adds target context using explicit privacy-safe projections', () => {
+  const source = read('src/modules/moderation/moderation.routes.js');
+  const start = source.indexOf("router.get('/reports'");
+  const end = source.indexOf('// Actions a moderator may take', start);
+  const block = source.slice(start, end);
+  assert.match(block, /targetContext/);
+  assert.match(block, /prisma\.post\.findUnique/);
+  assert.match(block, /prisma\.comment\.findUnique/);
+  assert.match(block, /prisma\.user\.findUnique/);
+  assert.match(block, /publicPostView\(target\)/);
+  assert.match(block, /text: true, status: true, createdAt: true/);
+  assert.doesNotMatch(block, /phone: true|email: true|kyc: true|userId: true/);
+});
