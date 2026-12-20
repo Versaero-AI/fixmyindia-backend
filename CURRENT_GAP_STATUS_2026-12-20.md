@@ -30,7 +30,7 @@ These capabilities are implemented at the tested backend/API level. They should 
 
 ## Remaining release gates
 
-1. **Mobile offline behaviour:** Verify durable local caching, queued writes, retry behaviour, conflict handling, and recovery after force-close/network loss. Backend delta sync exists, but complete mobile offline-first behaviour must be demonstrated before calling this closed.
+1. **Mobile offline behaviour:** The nearby public feed now has a bounded, location-scoped on-device cache and a clearly labelled stale-data fallback. This is read-only offline access, not full offline-first support. Durable queued writes, retry behaviour, conflict handling, and recovery after force-close/network loss remain open. Backend delta sync exists, but complete mobile offline-first behaviour must be demonstrated before calling this closed.
 2. **Push delivery configuration:** Confirm production Firebase service-account credentials, Android app registration/configuration, token lifecycle, and real-device push delivery. Unit tests cover provider behaviour and the safe-disabled case; they do not prove live Firebase delivery.
 3. **Private evidence device QA:** Exercise upload, listing, preview, access denial, and expired-session handling on physical Android devices, including large images and weak connectivity.
 4. **Operational deployment verification:** Confirm deployed commit, migration status, service health, WhatsApp connection, Redis, and WebSocket health after each release. Never infer deployment success from a successful Git push.
@@ -41,9 +41,10 @@ These capabilities are implemented at the tested backend/API level. They should 
 
 - Backend unit suite: 491 passed, 0 failed.
 - Initiative integration suite: 3 passed, 0 failed.
-- Flutter test suite: 19 passed, 0 failed.
+- Flutter test suite before the latest offline cache batch: 19 passed, 0 failed.
+- Flutter test suite after adding feed-cache coverage: 23 passed, 0 failed (including four new cache tests).
 - Flutter analyzer: no errors in the touched files; informational SDK deprecation/style notices remain.
 
 ## Next engineering priority
 
-Close the mobile offline behaviour gap with a deliberate design review of local persistence, queued mutations, retry/idempotency, and conflict presentation. Do not add a second sync mechanism until the existing server cursor API and current Flutter persistence layer have been inspected together.
+Extend the new read-only feed cache into a carefully scoped offline write queue. First inventory mutation endpoints for idempotency and lifecycle conflicts, then add a durable queue only for operations that can be safely retried. Never blindly replay destructive or state-transition mutations. Do not add a second sync mechanism until the existing server cursor API and current Flutter persistence layer have been inspected together.
