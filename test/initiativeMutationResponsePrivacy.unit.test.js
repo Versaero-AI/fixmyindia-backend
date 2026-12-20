@@ -114,3 +114,25 @@ test('outcome verification request serializes with evidence attachment on the mi
   assert.match(block, /tx\.initiativeMilestoneEvidence\.count\(/);
   assert.match(block, /tx\.initiativeOutcomeVerification\.create\(/);
 });
+
+test('contribution creation rechecks initiative lifecycle inside the write transaction', () => {
+  const start = source.indexOf("router.post('/:id/contributions'");
+  const end = source.indexOf("router.post('/:id/contributions/:contributionId/evidence'", start);
+  const block = source.slice(start, end);
+  assert.match(block, /prisma\.\$transaction\(async tx =>/);
+  assert.match(block, /tx\.initiative\.updateMany\(/);
+  assert.match(block, /status: \{ in: \['draft', 'published', 'paused'\] \}/);
+  assert.match(block, /tx\.initiativeContribution\.create\(/);
+  assert.match(block, /if \(!result\) return res\.status\(409\)/);
+});
+
+test('issue linking and unlinking are serialized against initiative completion', () => {
+  const start = source.indexOf("router.post('/:id/issues/:postId'");
+  const end = source.indexOf("module.exports = router", start);
+  const block = source.slice(start, end);
+  assert.equal((block.match(/prisma\.\$transaction\(async tx =>/g) || []).length, 2);
+  assert.equal((block.match(/tx\.initiative\.updateMany\(/g) || []).length, 2);
+  assert.match(block, /tx\.initiativeIssue\.create\(/);
+  assert.match(block, /tx\.initiativeIssue\.deleteMany\(/);
+  assert.match(block, /Completed or cancelled initiatives are read-only/);
+});

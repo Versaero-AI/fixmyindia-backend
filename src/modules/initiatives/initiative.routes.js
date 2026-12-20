@@ -430,8 +430,16 @@ router.post('/:id/contributions', authRequired, requireKycVerified, postWriteLim
       contributorOrganizationId = partner.id;
       contributorName = partner.name;
     }
-    const row = await prisma.initiativeContribution.create({ data: { initiativeId: initiative.id, contributorOrganizationId, contributorName, contributorType: b.contributorType, role: b.role, description: optional(b.description), createdById: req.user.id } });
-    return res.status(201).json(row);
+    const result = await prisma.$transaction(async tx => {
+      const claimed = await tx.initiative.updateMany({
+        where: { id: initiative.id, status: { in: ['draft', 'published', 'paused'] } },
+        data: { updatedAt: new Date() },
+      });
+      if (claimed.count !== 1) return null;
+      return tx.initiativeContribution.create({ data: { initiativeId: initiative.id, contributorOrganizationId, contributorName, contributorType: b.contributorType, role: b.role, description: optional(b.description), createdById: req.user.id } });
+    });
+    if (!result) return res.status(409).json({ error: 'Initiative is closed; contributions can no longer be added' });
+    return res.status(201).json(result);
   } catch (err) { log.error({ mod: 'initiatives', reqId: req.id }, 'Contribution claim failed:', err); return res.status(500).json({ error: 'Server error' }); }
 });
 
@@ -558,7 +566,15 @@ router.post('/:id/issues/:postId', authRequired, requireKycVerified, postWriteLi
     if (!await managedOrganization(req.user.id, initiative.organizationId)) return res.status(403).json({ error: 'Only verified organisation owners or admins may link issues' });
     const post = await prisma.post.findFirst({ where: { id: req.params.postId, status: 'active' }, select: { id: true } });
     if (!post) return res.status(404).json({ error: 'Active issue not found' });
-    const link = await prisma.initiativeIssue.create({ data: { initiativeId: initiative.id, postId: post.id, linkedById: req.user.id } });
+    const link = await prisma.$transaction(async tx => {
+      const claimed = await tx.initiative.updateMany({
+        where: { id: initiative.id, status: { in: ['draft', 'published', 'paused'] } },
+        data: { updatedAt: new Date() },
+      });
+      if (claimed.count !== 1) return null;
+      return tx.initiativeIssue.create({ data: { initiativeId: initiative.id, postId: post.id, linkedById: req.user.id } });
+    });
+    if (!link) return res.status(409).json({ error: 'Initiative is closed; issues can no longer be linked' });
     return res.status(201).json(link);
   } catch (err) {
     if (err.code === 'P2002') return res.status(409).json({ error: 'Issue is already linked to this initiative' });
@@ -571,7 +587,15 @@ router.delete('/:id/issues/:postId', authRequired, requireKycVerified, postWrite
     const initiative = await prisma.initiative.findUnique({ where: { id: req.params.id }, select: { id: true, organizationId: true } });
     if (!initiative) return res.status(404).json({ error: 'Initiative not found' });
     if (!await managedOrganization(req.user.id, initiative.organizationId)) return res.status(403).json({ error: 'Only verified organisation owners or admins may unlink issues' });
-    const deleted = await prisma.initiativeIssue.deleteMany({ where: { initiativeId: initiative.id, postId: req.params.postId } });
+    const deleted = await prisma.$transaction(async tx => {
+      const claimed = await tx.initiative.updateMany({
+        where: { id: initiative.id, status: { in: ['draft', 'published', 'paused'] } },
+        data: { updatedAt: new Date() },
+      });
+      if (claimed.count !== 1) return { closed: true, count: 0 };
+      return { closed: false, ...(await tx.initiativeIssue.deleteMany({ where: { initiativeId: initiative.id, postId: req.params.postId } })) };
+    });
+    if (deleted.closed) return res.status(409).json({ error: 'Completed or cancelled initiatives are read-only' });
     if (!deleted.count) return res.status(404).json({ error: 'Issue link not found' });
     return res.json({ success: true });
   } catch (err) { log.error({ mod: 'initiatives', reqId: req.id }, 'Issue unlinking failed:', err); return res.status(500).json({ error: 'Server error' }); }
