@@ -374,6 +374,11 @@ after(async () => {
   await prisma.notification
     .deleteMany({ where: { userId: { in: created.users } } })
     .catch(() => {});
+  // ModerationAction keeps a restrictive FK to its moderator. Clear the
+  // audit rows created by this fixture before deleting the test users.
+  await prisma.moderationAction
+    .deleteMany({ where: { moderatorId: { in: created.users } } })
+    .catch(() => {});
   await del('post', created.posts);
   await del('upload', created.uploads);
   await del('user', created.users);
