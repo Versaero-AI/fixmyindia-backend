@@ -255,6 +255,43 @@ router.get('/duplicates', sensitiveLimiter, async (req, res) => {
   }
 });
 
+// GET /posts/following?limit=&offset=
+// Authenticated social feed: only active reports from accounts the caller follows.
+// The shared public serializer preserves anonymous-author and approximate-location privacy.
+router.get('/following', authRequired, async (req, res) => {
+  try {
+    const page = parsePagination(req.query, { defaultLimit: 20 });
+    if (!page.ok) return res.status(400).json({ error: page.error });
+
+    const follows = await prisma.follow.findMany({
+      where: { followerId: req.user.id },
+      select: { followingId: true },
+      take: 5000,
+    });
+    const followingIds = follows.map((row) => row.followingId);
+    if (followingIds.length === 0) return res.json([]);
+
+    const posts = await prisma.post.findMany({
+      where: { status: 'active', userId: { in: followingIds } },
+      orderBy: { createdAt: 'desc' },
+      take: page.limit,
+      skip: page.offset,
+      include: {
+        user: { select: { id: true, displayName: true, username: true, avatarPath: true } },
+        _count: { select: { votes: true, comments: true } },
+        attachments: {
+          orderBy: { position: 'asc' },
+          select: { position: true, upload: { select: { storageName: true, mimeType: true, sizeBytes: true } } },
+        },
+      },
+    });
+    return res.json(posts.map(publicPostView));
+  } catch (err) {
+    log.error({ mod: 'post', reqId: req.id }, 'Error listing followed-account reports:', err);
+    return res.status(500).json({ error: 'Server error' });
+  }
+});
+
 // GET /posts?district=&state=&sort=&limit=&offset=
 router.get('/', async (req, res) => {
   try {
