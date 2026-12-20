@@ -30,7 +30,7 @@ These capabilities are implemented at the tested backend/API level. They should 
 
 ## Remaining release gates
 
-1. **Mobile offline behaviour:** The nearby public feed now has a bounded, location-scoped on-device cache and a clearly labelled stale-data fallback. Citizens can also save and restore a report draft, including its photo and captured coordinates, locally without uploading it. This is not a background write queue. Automatic draft recovery after force-close, durable queued writes, retry/idempotency, conflict handling, and recovery after network loss during submission remain open. Backend delta sync exists, but complete mobile offline-first behaviour must be demonstrated before calling this closed.
+1. **Mobile offline behaviour:** The nearby public feed now has a bounded, location-scoped on-device cache and a clearly labelled stale-data fallback. Citizens can save and restore report drafts, including the photo, coordinates, client request ID and uploaded evidence path. The backend now makes post creation idempotent per user and request ID. Automatic submission reconciliation after force-close, durable queued writes, retry/idempotency for other mutation types, and conflict handling remain open. Backend delta sync exists, but complete mobile offline-first behaviour must be demonstrated before calling this closed.
 2. **Push delivery configuration:** Confirm production Firebase service-account credentials, Android app registration/configuration, token lifecycle, and real-device push delivery. Unit tests cover provider behaviour and the safe-disabled case; they do not prove live Firebase delivery.
 3. **Private evidence device QA:** Exercise upload, listing, preview, access denial, and expired-session handling on physical Android devices, including large images and weak connectivity.
 4. **Operational deployment verification:** Confirm deployed commit, migration status, service health, WhatsApp connection, Redis, and WebSocket health after each release. Never infer deployment success from a successful Git push.
@@ -39,13 +39,20 @@ These capabilities are implemented at the tested backend/API level. They should 
 
 ## Latest test evidence recorded
 
-- Backend unit suite: 491 passed, 0 failed.
+- Backend unit suite: 496 passed, 0 failed (includes five new post-idempotency tests).
 - Initiative integration suite: 3 passed, 0 failed.
 - Flutter test suite before the latest offline cache batch: 19 passed, 0 failed.
 - Flutter test suite after adding feed-cache and report-draft coverage: 27 passed, 0 failed (four feed-cache tests and three report-draft tests added).
-- Full Flutter analyzer: 0 errors; informational style and SDK deprecation notices remain (168 info notices across the repository).
+- Full Flutter analyzer after the request-ID changes: 0 errors; informational style and SDK deprecation notices remain (168 info notices across the repository).
 - Flutter analyzer: no errors in the touched files; informational SDK deprecation/style notices remain.
+
+## Latest submission reliability work
+
+- Report drafts persist a UUID v4 client request identifier and the uploaded public evidence path before post creation.
+- `POST /posts` accepts the optional identifier, hashes the canonical report payload, and enforces per-user uniqueness in PostgreSQL. An identical retry returns the original post; reusing the identifier for different content returns 409.
+- Concurrent create races recover the unique-index winner. Voice transcript retries are checked against the idempotent post before the one-use transcript is rejected as consumed.
+- Backend unit coverage checks identifier validation, stable/content-sensitive hashing, race-recovery source contract, and schema migration. Mobile coverage checks the request ID is sent and persisted with drafts.
 
 ## Next engineering priority
 
-Add automatic, privacy-conscious draft recovery and submission-state reconciliation. The current draft is manually saved and restored, and the create flow reuses a successfully uploaded evidence path during an in-screen retry. The next step is to persist a stable client submission identifier and reconcile ambiguous network outcomes before considering a durable queue. First inventory mutation endpoints for idempotency and lifecycle conflicts. Never blindly replay destructive or state-transition mutations. Do not add a second sync mechanism until the existing server cursor API and current Flutter persistence layer have been inspected together.
+Add a reconciliation endpoint or equivalent lookup so a restored draft can check whether its client request ID already committed before attempting upload or post creation. Then inventory other mutation endpoints for idempotency and lifecycle conflicts before building a durable offline action queue. Never blindly replay destructive or state-transition mutations. Do not add a second sync mechanism until the existing server cursor API and current Flutter persistence layer have been inspected together.

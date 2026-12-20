@@ -33,7 +33,7 @@ test('voice submission schema and migration bind private audio to one owner and 
   assert.match(schema, /model VoiceSubmission\s*\{/);
   assert.match(schema, /uploadId\s+String\s+@unique/);
   assert.match(schema, /consentVersion\s+String\s+@default/);
-  assert.match(schema, /voiceSubmissionId String\? @unique/);
+  assert.match(schema, /voiceSubmissionId\s+String\?\s+@unique/);
   assert.match(migration, /CREATE TABLE "VoiceSubmission"/);
   assert.match(migration, /VoiceSubmission_uploadId_key/);
   assert.match(migration, /Post_voiceSubmissionId_key/);

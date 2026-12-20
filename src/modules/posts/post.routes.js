@@ -1,5 +1,6 @@
 // src/modules/posts/post.routes.js
 const express = require('express');
+const { isValidClientRequestId, postRequestHash } = require('../../lib/postIdempotency');
 const router = express.Router();
 const prisma = require('../../config/prisma');
 const { authRequired, requireKycVerified, optionalAuth } = require('../../middleware/auth');
@@ -27,8 +28,14 @@ function isInsideIndia(lat, lng) {
 // auth+KYC (keyed by account).
 router.post('/', authRequired, requireKycVerified, postWriteLimiter, async (req, res) => {
   const voiceSubmissionId = req.body && req.body.voiceSubmissionId;
+  const clientRequestId = req.body && req.body.clientRequestId;
+  let clientRequestHash = null;
   try {
     const userId = req.user.id;
+    if (clientRequestId !== undefined && !isValidClientRequestId(clientRequestId)) {
+      return res.status(400).json({ error: 'clientRequestId must be a valid UUID v4' });
+    }
+
     const {
       imageUrl,
       attachments,
@@ -105,18 +112,6 @@ router.post('/', authRequired, requireKycVerified, postWriteLimiter, async (req,
     });
 
     let confirmedVoiceSubmission = null;
-    if (voiceSubmissionId !== undefined && voiceSubmissionId !== null) {
-      if (typeof voiceSubmissionId !== 'string' || voiceSubmissionId.length > 128) {
-        return res.status(400).json({ error: 'voiceSubmissionId must be a valid voice transcript ID' });
-      }
-      confirmedVoiceSubmission = await prisma.voiceSubmission.findFirst({
-        where: { id: voiceSubmissionId, userId, status: 'confirmed', post: null },
-        select: { id: true },
-      });
-      if (!confirmedVoiceSubmission) {
-        return res.status(409).json({ error: 'Voice transcript must be confirmed and unused before it can be attached to an issue' });
-      }
-    }
 
     // If client sends isAnonymous explicitly, use that; otherwise use user.defaultAnonymous
     let finalIsAnonymous;
@@ -127,6 +122,76 @@ router.post('/', authRequired, requireKycVerified, postWriteLimiter, async (req,
       finalIsAnonymous = String(isAnonymous).toLowerCase() === 'true';
     } else {
       finalIsAnonymous = !!user?.defaultAnonymous;
+    }
+
+    if (clientRequestId) {
+      clientRequestHash = postRequestHash({
+        imageUrl,
+        attachments: extraAttachments,
+        description,
+        category,
+        lat: latNum,
+        lng: lngNum,
+        state,
+        district,
+        pincode,
+        isAnonymous: finalIsAnonymous,
+        voiceSubmissionId: voiceSubmissionId || null,
+      });
+      const existing = await prisma.post.findUnique({
+        where: { userId_clientRequestId: { userId, clientRequestId } },
+        include: {
+          attachments: {
+            orderBy: { position: 'asc' },
+            select: {
+              position: true,
+              upload: { select: { storageName: true, mimeType: true, sizeBytes: true } },
+            },
+          },
+        },
+      });
+      if (existing) {
+        if (existing.clientRequestHash !== clientRequestHash) {
+          return res.status(409).json({ error: 'clientRequestId was already used for a different report' });
+        }
+        return res.json(publicPostView(existing));
+      }
+    }
+
+    if (voiceSubmissionId !== undefined && voiceSubmissionId !== null) {
+      if (typeof voiceSubmissionId !== 'string' || voiceSubmissionId.length > 128) {
+        return res.status(400).json({ error: 'voiceSubmissionId must be a valid voice transcript ID' });
+      }
+      confirmedVoiceSubmission = await prisma.voiceSubmission.findFirst({
+        where: { id: voiceSubmissionId, userId, status: 'confirmed', post: null },
+        select: { id: true },
+      });
+      if (!confirmedVoiceSubmission) {
+        // A concurrent retry may have committed the same request and attached
+        // this transcript after our first idempotency lookup. Resolve that
+        // winner before treating the transcript as already consumed.
+        if (clientRequestId && clientRequestHash) {
+          const winner = await prisma.post.findUnique({
+            where: { userId_clientRequestId: { userId, clientRequestId } },
+            include: {
+              attachments: {
+                orderBy: { position: 'asc' },
+                select: {
+                  position: true,
+                  upload: { select: { storageName: true, mimeType: true, sizeBytes: true } },
+                },
+              },
+            },
+          });
+          if (winner) {
+            if (winner.clientRequestHash !== clientRequestHash) {
+              return res.status(409).json({ error: 'clientRequestId was already used for a different report' });
+            }
+            return res.json(publicPostView(winner));
+          }
+        }
+        return res.status(409).json({ error: 'Voice transcript must be confirmed and unused before it can be attached to an issue' });
+      }
     }
 
     const post = await prisma.$transaction(async tx => {
@@ -144,6 +209,8 @@ router.post('/', authRequired, requireKycVerified, postWriteLimiter, async (req,
           status: 'active', // for now we auto-approve
           isAnonymous: finalIsAnonymous,
           voiceSubmissionId: confirmedVoiceSubmission ? confirmedVoiceSubmission.id : null,
+          clientRequestId: clientRequestId || null,
+          clientRequestHash,
         },
         select: { id: true }
       });
@@ -181,6 +248,30 @@ router.post('/', authRequired, requireKycVerified, postWriteLimiter, async (req,
     // from GET /posts/:id as the authenticated owner (ownerPostView).
     res.json(publicPostView(post));
   } catch (err) {
+    if (clientRequestId && clientRequestHash && err && err.code === 'P2002') {
+      try {
+        const winner = await prisma.post.findUnique({
+          where: { userId_clientRequestId: { userId: req.user.id, clientRequestId } },
+          include: {
+            attachments: {
+              orderBy: { position: 'asc' },
+              select: {
+                position: true,
+                upload: { select: { storageName: true, mimeType: true, sizeBytes: true } },
+              },
+            },
+          },
+        });
+        if (winner) {
+          if (winner.clientRequestHash !== clientRequestHash) {
+            return res.status(409).json({ error: 'clientRequestId was already used for a different report' });
+          }
+          return res.json(publicPostView(winner));
+        }
+      } catch (lookupError) {
+        log.error({ mod: 'post' }, 'Could not resolve concurrent idempotent post creation:', lookupError);
+      }
+    }
     if (voiceSubmissionId && err && err.code === 'P2002') {
       return res.status(409).json({ error: 'Voice transcript has already been attached to another issue' });
     }
