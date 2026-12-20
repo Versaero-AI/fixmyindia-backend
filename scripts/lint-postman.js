@@ -23,6 +23,7 @@ const REQUIRED = [
   ['POST', '/auth/verify-otp'],
   ['POST', '/posts'],
   ['GET', '/posts'],
+  ['GET', '/posts/submissions/'],
   ['POST', '/moderation/report'],
   ['GET', '/moderation/reports'],
   ['POST', '/users/kyc'],

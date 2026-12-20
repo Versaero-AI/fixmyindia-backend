@@ -670,6 +670,24 @@ GET /users/check-username?username=shakti_01
 
 Returns up to five nearby active reports in the same category from the last 30 days. Matching combines approximate proximity and description-token overlap. Anonymous candidates use the same public location/identity sanitizer as the feed. The response includes an advisory `duplicateScore` (0–100), never exact distance. This endpoint does **not** block submission; citizens decide whether their issue is already represented.
 
+#### 7.6.1.2 Reconcile a Report Submission
+
+**Endpoint:** `GET /posts/submissions/:clientRequestId`
+
+**Authorization:** Authenticated user
+
+Use this endpoint after a timeout, app restart or connection interruption to determine whether a report submitted with the same UUID v4 `clientRequestId` already committed. The lookup is scoped to the authenticated user. It returns `{ "found": false }` when no report exists, or `{ "found": true, "post": ... }` with the original report passed through the public privacy serializer. Invalid identifiers return **400**. The endpoint never exposes another user's report, even if they happen to know its request ID.
+
+**Sample request:**
+```http
+GET /posts/submissions/550e8400-e29b-41d4-a716-446655440000
+```
+
+**Not found:**
+```json
+{ "found": false }
+```
+
 #### 7.6.2 List Posts  
 **Endpoint:** `/posts`  
 **Method:** `GET`  

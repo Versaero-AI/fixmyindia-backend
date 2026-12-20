@@ -155,6 +155,27 @@
       "response": []
     },
     {
+      "name": "Reconcile Report Submission",
+      "id": "f32d9d7a-91be-4e8c-8d6c-7b71edc24b5a",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": {
+          "raw": "{{baseUrl}}/posts/submissions/550e8400-e29b-41d4-a716-446655440000",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "posts",
+            "submissions",
+            "550e8400-e29b-41d4-a716-446655440000"
+          ]
+        },
+        "description": "Authenticated, caller-scoped lookup for an ambiguous post creation attempt. Reuse the exact clientRequestId sent to POST /posts."
+      },
+      "response": []
+    },
+    {
       "name": "Post",
       "id": "3236260a-6334-43fb-b8ec-d8fa9196c2e1",
       "request": {
