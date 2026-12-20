@@ -178,6 +178,20 @@ test('admin, support and government mutations create structured before/after aud
     }
   });
   assert.equal(delivery.status, 201, JSON.stringify(delivery.body));
+
+  const citizenEvidence = await api(
+    `/govt/posts/${post.id}/events/${delivery.body.id}/evidence`,
+    { as: citizen }
+  );
+  assert.equal(citizenEvidence.status, 403);
+  const reviewerEvidence = await api(
+    `/govt/posts/${post.id}/events/${delivery.body.id}/evidence`,
+    { as: admin }
+  );
+  assert.equal(reviewerEvidence.status, 200, JSON.stringify(reviewerEvidence.body));
+  assert.equal(reviewerEvidence.body.visibility, 'private');
+  assert.match(reviewerEvidence.body.path, /^\/files\//);
+
   const acknowledgement = await api('/govt/posts/' + post.id + '/events', {
     method: 'POST', as: govt,
     body: { eventType: 'acknowledged', authorityName: 'Nayagarh Municipality', note: 'Received' }
