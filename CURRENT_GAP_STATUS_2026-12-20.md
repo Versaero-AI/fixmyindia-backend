@@ -39,7 +39,7 @@ These capabilities are implemented at the tested backend/API level. They should 
 
 ## Latest test evidence recorded
 
-- Backend unit suite after report, upload, comment and chat-message idempotency: 509 passed, 0 failed.
+- Backend unit suite after report, upload, comment and chat-message idempotency plus support transition compare-and-set coverage: 514 passed, 0 failed.
 - Initiative integration suite: 3 passed, 0 failed.
 - Flutter test suite after the account-scoped delta store and lifecycle integration: 42 passed, 0 failed (latest run).
 - Full Flutter analyzer: no compile/analyzer errors; informational style/SDK notices remain across the repository (latest run reported 173 infos).
@@ -73,6 +73,7 @@ These capabilities are implemented at the tested backend/API level. They should 
 - Follow creation uses a unique `(followerId, followingId)` upsert; unfollow uses owner-scoped `deleteMany`. These operations are effect-idempotent, but a delayed follow must not be replayed after a newer unfollow intent.
 - Notification mark-read uses owner-scoped `updateMany` to set `isRead=true`, which is monotonic and safe to repeat.
 - Device registration is owner-scoped and converges on the existing device row. Push-token updates are owner-scoped; unregister operations clear state and are repeatable.
+- Support ticket assignment and status changes now use compare-and-set updates against the previously observed assignment/status inside the same transaction as notification and privileged audit writes. A stale competing transition returns 409 without emitting a notification or audit; repeating an unchanged assignment/status is a no-op.
 - These properties are not a licence to replay every queued action. Follow/unfollow ordering and other lifecycle/state transitions need an explicit latest-intent or conflict policy before they enter the durable outbox.
 
 ## Next engineering priority

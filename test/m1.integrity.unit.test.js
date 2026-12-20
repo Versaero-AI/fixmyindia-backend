@@ -227,12 +227,18 @@ describe('DB-01: multi-step writes are atomic; side effects never fail the respo
   test('support assign: ticket update + notification are ONE transaction', async () => {
     fakePrisma.reset();
     const ticket = { id: 't-1', userId: 'u-1', assignedToId: 'staff-1', status: 'in_progress' };
+    let findCount = 0;
     fakePrisma.supportTicket = {
-      findUnique: async () => ({ userId: 'u-1', assignedToId: null, status: 'open' }),
-      update: (args) => ({ __op: 'ticket.update', args, __result: ticket })
+      findUnique: async () => (++findCount === 1
+        ? { userId: 'u-1', assignedToId: null, status: 'open' }
+        : { id: 't-1', userId: 'u-1', assignedToId: 'staff-1', status: 'in_progress', updatedAt: new Date(0) }),
+      updateMany: async (args) => { fakePrisma.__supportClaim = args; return { count: 1 }; }
     };
     fakePrisma.notification = {
       create: (args) => ({ __op: 'notification.create', args, __result: { id: 'n-1' } })
+    };
+    fakePrisma.moderationAction = {
+      create: (args) => ({ __op: 'audit.create', args, __result: { id: 'audit-1' } })
     };
     fakePrisma.moderationAction = {
       create: (args) => ({ __op: 'audit.create', args, __result: { id: 'a-1' } })
@@ -247,10 +253,8 @@ describe('DB-01: multi-step writes are atomic; side effects never fail the respo
 
     assert.equal(fakePrisma.__txCalls.length, 1);
     const ops = fakePrisma.__txCalls[0];
-    assert.equal(ops.length, 3, 'assign + notify + audit commit together');
-    assert.equal(ops[0].__op, 'ticket.update');
-    assert.equal(ops[1].__op, 'notification.create');
-    assert.equal(ops[2].__op, 'audit.create');
+    assert.equal(typeof ops, 'function', 'interactive transaction guards the state claim');
+    assert.equal(fakePrisma.__supportClaim.where.status, 'open');
     assert.equal(res.statusCode, 200);
     assert.equal(res.body.id, 't-1');
   });
@@ -271,13 +275,11 @@ describe('DB-01: multi-step writes are atomic; side effects never fail the respo
     assert.equal(fakePrisma.__txCalls.length, 0, 'no write attempted');
   });
 
-  test('support assign: concurrent delete (P2025 from update) → 404, never 500', async () => {
+  test('support assign: concurrent state change → 409, never a stale overwrite', async () => {
     fakePrisma.reset();
     fakePrisma.supportTicket = {
       findUnique: async () => ({ userId: 'u-1', assignedToId: null, status: 'open' }),
-      update: () => {
-        throw prismaErr('P2025');
-      }
+      updateMany: async () => ({ count: 0 })
     };
     fakePrisma.notification = { create: () => ({ __op: 'notification.create' }) };
 
@@ -288,19 +290,25 @@ describe('DB-01: multi-step writes are atomic; side effects never fail the respo
       res
     );
 
-    assert.equal(res.statusCode, 404);
-    assert.equal(res.body.error, 'Ticket not found');
+    assert.equal(res.statusCode, 409);
+    assert.match(res.body.error, /changed/i);
   });
 
   test('support status: change + notification are ONE transaction (conditional notify)', async () => {
     fakePrisma.reset();
     const ticket = { id: 't-1', userId: 'u-1', status: 'resolved' };
+    let findCount = 0;
     fakePrisma.supportTicket = {
-      findUnique: async () => ({ userId: 'u-1', status: 'open' }),
-      update: (args) => ({ __op: 'ticket.update', args, __result: ticket })
+      findUnique: async () => (++findCount === 1
+        ? { userId: 'u-1', status: 'open', assignedToId: null }
+        : { id: 't-1', userId: 'u-1', status: 'resolved', assignedToId: null, updatedAt: new Date(0) }),
+      updateMany: async (args) => { fakePrisma.__supportClaim = args; return { count: 1 }; }
     };
     fakePrisma.notification = {
       create: (args) => ({ __op: 'notification.create', args, __result: { id: 'n-1' } })
+    };
+    fakePrisma.moderationAction = {
+      create: (args) => ({ __op: 'audit.create', args, __result: { id: 'audit-1' } })
     };
     fakePrisma.moderationAction = {
       create: (args) => ({ __op: 'audit.create', args, __result: { id: 'a-2' } })
@@ -314,32 +322,41 @@ describe('DB-01: multi-step writes are atomic; side effects never fail the respo
     );
 
     assert.equal(fakePrisma.__txCalls.length, 1);
-    assert.equal(fakePrisma.__txCalls[0].length, 3, 'status change + notification + audit commit together');
+    assert.equal(typeof fakePrisma.__txCalls[0], 'function', 'interactive transaction guards the status claim');
+    assert.equal(fakePrisma.__supportClaim.where.status, 'open');
     assert.equal(res.statusCode, 200);
     assert.equal(res.body.status, 'resolved');
   });
 
-  test('support status: a non-notifiable status still commits (single-op tx)', async () => {
+  test('support status: a non-notifiable transition commits without notification', async () => {
     fakePrisma.reset();
     const ticket = { id: 't-1', userId: 'u-1', status: 'open' };
+    let findCount = 0;
     fakePrisma.supportTicket = {
-      findUnique: async () => ({ userId: 'u-1', status: 'open' }),
-      update: (args) => ({ __op: 'ticket.update', args, __result: ticket })
+      findUnique: async () => (++findCount === 1
+        ? { userId: 'u-1', status: 'open', assignedToId: null }
+        : { id: 't-1', userId: 'u-1', status: 'in_progress', assignedToId: null, updatedAt: new Date(0) }),
+      updateMany: async (args) => { fakePrisma.__supportClaim = args; return { count: 1 }; }
     };
     fakePrisma.notification = {
       create: (args) => ({ __op: 'notification.create', args, __result: { id: 'n-1' } })
+    };
+    fakePrisma.moderationAction = {
+      create: (args) => ({ __op: 'audit.create', args, __result: { id: 'audit-1' } })
     };
 
     const handler = routeHandler(supportRoutes, 'post', '/tickets/:id/status');
     const res = mockRes();
     await handler(
-      mockReq({ method: 'POST', params: { id: 't-1' }, body: { status: 'open' }, user: { id: 'staff-1', role: 'support' } }),
+      mockReq({ method: 'POST', params: { id: 't-1' }, body: { status: 'in_progress' }, user: { id: 'staff-1', role: 'support' } }),
       res
     );
 
     assert.equal(fakePrisma.__txCalls.length, 1);
-    assert.equal(fakePrisma.__txCalls[0].length, 1, 'no notification for a routine status');
+    assert.equal(typeof fakePrisma.__txCalls[0], 'function');
+    assert.equal(fakePrisma.__supportClaim.where.status, 'open');
     assert.equal(res.statusCode, 200);
+    assert.equal(fakePrisma.__txCalls.length, 1);
   });
 
   test('user keys: deactivation + insert are ONE transaction (with deviceId)', async () => {

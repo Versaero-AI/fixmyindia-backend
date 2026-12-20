@@ -322,30 +322,27 @@ router.post('/tickets/:id/assign', authRequired, staffOnly, async (req, res) => 
             return res.status(404).json({ error: 'Ticket not found' });
         }
 
-        // Assignment + its notification commit together (DB-01): a failure
-        // in either step leaves no half-assigned ticket.
-        const ops = [
-            prisma.supportTicket.update({
-                where: { id: ticketId },
-                data: {
-                    assignedToId: newAssigneeId,
-                    status: 'in_progress'
-                },
-                select: { id: true, status: true, assignedToId: true, updatedAt: true }
-            }),
-            // Notify user that ticket is being handled
-            prisma.notification.create({
+        // Repeating the same assignment is a no-op. Competing assignments
+        // must claim the exact state observed above before emitting notices.
+        if (existing.assignedToId === newAssigneeId && existing.status === 'in_progress') {
+            return res.json({ id: ticketId, status: existing.status, assignedToId: existing.assignedToId });
+        }
+        const outcome = await prisma.$transaction(async (tx) => {
+            const claimed = await tx.supportTicket.updateMany({
+                where: { id: ticketId, assignedToId: existing.assignedToId, status: existing.status },
+                data: { assignedToId: newAssigneeId, status: 'in_progress' },
+            });
+            if (claimed.count !== 1) return { conflict: true };
+            await tx.notification.create({
                 data: {
                     userId: existing.userId,
                     type: 'support',
                     message: 'Your support ticket is being handled',
                     data: { ticketId },
                     outbox: { create: {} },
-                }
-            })
-        ];
-        if (existing.assignedToId !== newAssigneeId || existing.status !== 'in_progress') {
-            ops.push(createPrivilegedAudit(prisma, req, {
+                },
+            });
+            await createPrivilegedAudit(tx, req, {
                 sourceModule: 'support',
                 targetType: 'support_ticket',
                 targetId: ticketId,
@@ -353,11 +350,14 @@ router.post('/tickets/:id/assign', authRequired, staffOnly, async (req, res) => 
                 reason: 'Staff assigned the support ticket',
                 before: { assignedToId: existing.assignedToId, status: existing.status },
                 after: { assignedToId: newAssigneeId, status: 'in_progress' },
-            }));
-        }
-        const [ticket] = await prisma.$transaction(ops);
-
-        res.json(ticket);
+            });
+            return { ticket: await tx.supportTicket.findUnique({
+                where: { id: ticketId },
+                select: { id: true, status: true, assignedToId: true, updatedAt: true },
+            }) };
+        });
+        if (outcome.conflict) return res.status(409).json({ error: 'Ticket changed; refresh and retry assignment' });
+        res.json(outcome.ticket);
     } catch (err) {
         // Concurrent delete between check and update → 404 (API-05).
         if (isRecordMissing(err)) {
@@ -384,34 +384,36 @@ router.post('/tickets/:id/status', authRequired, staffOnly, async (req, res) => 
         // ticket id into a clean 404 (API-05).
         const existing = await prisma.supportTicket.findUnique({
             where: { id: ticketId },
-            select: { userId: true, status: true }
+            select: { userId: true, status: true, assignedToId: true }
         });
         if (!existing) {
             return res.status(404).json({ error: 'Ticket not found' });
         }
-
-        const ops = [prisma.supportTicket.update({
-            where: { id: ticketId },
-            data: { status },
-            select: { id: true, status: true, assignedToId: true, updatedAt: true }
-        })];
-
-        // Notify user on important changes — same transaction as the status
-        // change (DB-01): the ticket never changes state without its notice.
-        if (['escalated', 'resolved', 'closed'].includes(status)) {
-            ops.push(prisma.notification.create({
-                data: {
-                    userId: existing.userId,
-                    type: 'support',
-                    message: `Your support ticket is now "${status}"`,
-                    data: { ticketId },
-                    outbox: { create: {} },
-                }
-            }));
+        if (existing.status === status) {
+            return res.json({ id: ticketId, status, assignedToId: existing.assignedToId });
         }
 
-        if (existing.status !== status) {
-            ops.push(createPrivilegedAudit(prisma, req, {
+        // Compare-and-set the previously observed status inside the same
+        // transaction as notification and audit. A stale concurrent request
+        // cannot overwrite a newer transition or emit a false notification.
+        const outcome = await prisma.$transaction(async (tx) => {
+            const claimed = await tx.supportTicket.updateMany({
+                where: { id: ticketId, status: existing.status },
+                data: { status },
+            });
+            if (claimed.count !== 1) return { conflict: true };
+            if (['escalated', 'resolved', 'closed'].includes(status)) {
+                await tx.notification.create({
+                    data: {
+                        userId: existing.userId,
+                        type: 'support',
+                        message: `Your support ticket is now "${status}"`,
+                        data: { ticketId },
+                        outbox: { create: {} },
+                    },
+                });
+            }
+            await createPrivilegedAudit(tx, req, {
                 sourceModule: 'support',
                 targetType: 'support_ticket',
                 targetId: ticketId,
@@ -419,11 +421,14 @@ router.post('/tickets/:id/status', authRequired, staffOnly, async (req, res) => 
                 reason: `Staff changed ticket status from ${existing.status} to ${status}`,
                 before: { status: existing.status },
                 after: { status },
-            }));
-        }
-        const [ticket] = await prisma.$transaction(ops);
-
-        res.json(ticket);
+            });
+            return { ticket: await tx.supportTicket.findUnique({
+                where: { id: ticketId },
+                select: { id: true, status: true, assignedToId: true, updatedAt: true },
+            }) };
+        });
+        if (outcome.conflict) return res.status(409).json({ error: 'Ticket status changed; refresh and retry' });
+        res.json(outcome.ticket);
     } catch (err) {
         if (isRecordMissing(err)) {
             return res.status(404).json({ error: 'Ticket not found' });
