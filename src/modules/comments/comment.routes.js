@@ -41,13 +41,16 @@ router.post('/:postId', authRequired, requireKycVerified, commentWriteLimiter, a
       return res.status(403).json({ error: 'Commenting is not allowed due to a block between users' });
     }
 
-    const comment = await prisma.comment.create({
-      data: {
-        postId,
-        userId,
-        text
-      }
+    const comment = await prisma.$transaction(async tx => {
+      // Serialize comment creation with owner deletion of the post.
+      const claimed = await tx.post.updateMany({
+        where: { id: postId, status: 'active' },
+        data: { updatedAt: new Date() },
+      });
+      if (claimed.count !== 1) return null;
+      return tx.comment.create({ data: { postId, userId, text } });
     });
+    if (!comment) return res.status(404).json({ error: 'Post not found' });
 
     // The comment is committed at this point. Everything below is a
     // notification side effect: it is best-effort and can NEVER turn this

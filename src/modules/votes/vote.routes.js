@@ -32,26 +32,29 @@ router.post('/:postId', authRequired, requireKycVerified, voteWriteLimiter, asyn
       return res.status(404).json({ error: 'Post not found' });
     }
 
-    await prisma.postVote.upsert({
-      where: {
-        postId_userId: { postId, userId }
-      },
-      update: { voteType: vote },
-      create: {
-        postId,
-        userId,
-        voteType: vote
-      }
+    const result = await prisma.$transaction(async tx => {
+      // Lock the active post row before writing. If deletion wins the race,
+      // PostgreSQL rechecks the status predicate after the lock is released.
+      const claimed = await tx.post.updateMany({
+        where: { id: postId, status: 'active' },
+        data: { updatedAt: new Date() },
+      });
+      if (claimed.count !== 1) return null;
+
+      await tx.postVote.upsert({
+        where: { postId_userId: { postId, userId } },
+        update: { voteType: vote },
+        create: { postId, userId, voteType: vote },
+      });
+
+      const agg = await tx.postVote.aggregate({
+        where: { postId },
+        _sum: { voteType: true },
+      });
+      return agg._sum.voteType || 0;
     });
-
-    const agg = await prisma.postVote.aggregate({
-      where: { postId },
-      _sum: { voteType: true }
-    });
-
-    const score = agg._sum.voteType || 0;
-
-    res.json({ postId, score });
+    if (result === null) return res.status(404).json({ error: 'Post not found' });
+    return res.json({ postId, score: result });
   } catch (err) {
     // Belt-and-braces: the post can be deleted between the check and the
     // upsert (P2003), or the id may be malformed (P2023) — both are 404s.

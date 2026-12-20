@@ -118,7 +118,7 @@ describe('DB-01: multi-step writes are atomic; side effects never fail the respo
 
     const created = { id: 'c-1', postId: 'p-1', userId: 'commenter', text: 'hello there' };
     fakePrisma.post = {
-      findFirst: async () => ({ id: 'p-1', userId: 'owner', description: 'issue' })
+      findFirst: async () => ({ id: 'p-1', userId: 'owner', description: 'issue' }), updateMany: async () => ({ count: 1 })
     };
     fakePrisma.comment = { create: async () => created };
     fakePrisma.user = { findUnique: async () => ({ displayName: 'Rita', username: 'rita' }) };
@@ -142,7 +142,7 @@ describe('DB-01: multi-step writes are atomic; side effects never fail the respo
 
     const created = { id: 'c-2', postId: 'p-1', userId: 'commenter', text: 'fine text' };
     fakePrisma.post = {
-      findFirst: async () => ({ id: 'p-1', userId: 'owner', description: 'issue' })
+      findFirst: async () => ({ id: 'p-1', userId: 'owner', description: 'issue' }), updateMany: async () => ({ count: 1 })
     };
     fakePrisma.comment = { create: async () => created };
     fakePrisma.user = { findUnique: async () => ({ displayName: 'Rita', username: 'rita' }) };
@@ -553,7 +553,7 @@ describe('documented status codes under simulated failure', () => {
 
   test('API-01: vote on an existing post keeps the documented {postId, score} response', async () => {
     fakePrisma.reset();
-    fakePrisma.post = { findFirst: async () => ({ id: 'p-1' }) };
+    fakePrisma.post = { findFirst: async () => ({ id: 'p-1' }), updateMany: async () => ({ count: 1 }) };
     fakePrisma.postVote = {
       upsert: async () => ({ postId: 'p-1', userId: 'u-1', voteType: 1 }),
       aggregate: async () => ({ _sum: { voteType: 2 } })
@@ -572,7 +572,7 @@ describe('documented status codes under simulated failure', () => {
 
   test('API-01: post deleted between check and upsert (P2003) → 404, not 500', async () => {
     fakePrisma.reset();
-    fakePrisma.post = { findFirst: async () => ({ id: 'p-1' }) };
+    fakePrisma.post = { findFirst: async () => ({ id: 'p-1' }), updateMany: async () => ({ count: 0 }) };
     fakePrisma.postVote = {
       upsert: async () => {
         throw prismaErr('P2003');
