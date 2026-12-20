@@ -32,12 +32,15 @@ let apiProc = null;
 let apiOutput = '';
 let admin;
 let support;
+let moderator;
 let govt;
 let citizen;
 let targetUser;
 let ticket;
 let post;
+let reviewPost;
 let govtEvidenceUpload;
+let resolutionEvidenceUpload;
 
 function token(user) {
   return jwt.sign({ id: user.id }, JWT_SECRET, { expiresIn: '1h' });
@@ -77,6 +80,7 @@ before(async () => {
   const suffix = String(Date.now() % 100000000).padStart(8, '0');
   admin = await prisma.user.create({ data: { phone: '9' + suffix + '1', displayName: 'Audit Admin', role: 'admin' } });
   support = await prisma.user.create({ data: { phone: '9' + suffix + '2', displayName: 'Audit Support', role: 'support' } });
+  moderator = await prisma.user.create({ data: { phone: '9' + suffix + '6', displayName: 'Audit Moderator', role: 'moderator' } });
   govt = await prisma.user.create({ data: { phone: '9' + suffix + '3', displayName: 'Audit Govt', role: 'govt' } });
   citizen = await prisma.user.create({ data: { phone: '9' + suffix + '4', displayName: 'Audit Citizen' } });
   targetUser = await prisma.user.create({ data: { phone: '9' + suffix + '5', displayName: 'Audit Target' } });
@@ -97,6 +101,39 @@ before(async () => {
       status: 'active',
     }
   });
+  reviewPost = await prisma.post.create({
+    data: {
+      userId: citizen.id,
+      imageUrl: 'https://example.com/resolution-review-fixture.jpg',
+      description: 'Pending resolution verification fixture',
+      category: 'Infrastructure',
+      lat: 20.128,
+      lng: 85.832,
+      state: 'Odisha',
+      district: 'Nayagarh',
+      status: 'active',
+      govtStatus: 'pending_verification',
+    }
+  });
+  resolutionEvidenceUpload = await prisma.upload.create({
+    data: {
+      storageName: 'audit-resolution-evidence-' + String(Date.now()),
+      visibility: 'private',
+      ownerId: govt.id,
+      mimeType: 'image/jpeg',
+      sizeBytes: 1024
+    }
+  });
+  await prisma.governmentCaseEvent.create({
+    data: {
+      postId: reviewPost.id,
+      actorId: govt.id,
+      eventType: 'resolution_reported',
+      authorityName: 'Nayagarh Municipality',
+      note: 'Repair work completed',
+      uploadId: resolutionEvidenceUpload.id,
+    }
+  });
 
   apiProc = spawn(process.execPath, ['src/server.js'], {
     cwd: ROOT,
@@ -111,13 +148,14 @@ before(async () => {
 after(async () => {
   if (!SKIP) {
     try {
-      const actorIds = [admin.id, support.id, govt.id];
+      const actorIds = [admin.id, support.id, moderator.id, govt.id];
       await prisma.moderationAction.deleteMany({ where: { moderatorId: { in: actorIds } } });
-      await prisma.notification.deleteMany({ where: { userId: { in: [admin.id, support.id, govt.id, citizen.id, targetUser.id] } } });
+      await prisma.notification.deleteMany({ where: { userId: { in: [admin.id, support.id, moderator.id, govt.id, citizen.id, targetUser.id] } } });
       await prisma.supportTicket.deleteMany({ where: { id: ticket.id } });
-      await prisma.post.deleteMany({ where: { id: post.id } });
+      await prisma.post.deleteMany({ where: { id: { in: [post.id, reviewPost.id] } } });
+      if (resolutionEvidenceUpload) await prisma.upload.deleteMany({ where: { id: resolutionEvidenceUpload.id } });
       if (govtEvidenceUpload) await prisma.upload.deleteMany({ where: { id: govtEvidenceUpload.id } });
-      await prisma.user.deleteMany({ where: { id: { in: [admin.id, support.id, govt.id, citizen.id, targetUser.id] } } });
+      await prisma.user.deleteMany({ where: { id: { in: [admin.id, support.id, moderator.id, govt.id, citizen.id, targetUser.id] } } });
     } finally {
       if (apiProc) {
         apiProc.kill('SIGTERM');
@@ -224,6 +262,32 @@ test('admin, support and government mutations create structured before/after aud
     assert.ok(row.sourceModule);
     assert.equal(row.moderatorId, row.sourceModule === 'admin' ? admin.id : row.sourceModule === 'support' ? support.id : govt.id);
   }
+
+  const citizenQueue = await api('/govt/review/pending', { as: citizen });
+  assert.equal(citizenQueue.status, 403);
+  const govtQueue = await api('/govt/review/pending', { as: govt });
+  assert.equal(govtQueue.status, 403);
+  const reviewerQueue = await api('/govt/review/pending?limit=20&offset=0', { as: moderator });
+  assert.equal(reviewerQueue.status, 200, JSON.stringify(reviewerQueue.body));
+  const reviewItem = reviewerQueue.body.items.find(item => item.post.id === reviewPost.id);
+  assert.ok(reviewItem);
+  assert.equal(reviewItem.resolutionEvent.hasPrivateEvidence, true);
+  assert.equal('uploadId' in reviewItem.resolutionEvent, false);
+
+  const resolutionReviewerEvidence = await api(`/govt/posts/${reviewPost.id}/events/${reviewItem.resolutionEvent.id}/evidence`, { as: moderator });
+  assert.equal(resolutionReviewerEvidence.status, 200);
+  assert.equal(resolutionReviewerEvidence.body.visibility, 'private');
+
+  const verified = await api(`/govt/posts/${reviewPost.id}/events/verify-resolution`, {
+    method: 'POST', as: moderator, body: { note: 'Evidence independently confirms the completed repair.' }
+  });
+  assert.equal(verified.status, 201, JSON.stringify(verified.body));
+  const reviewStatus = await prisma.post.findUnique({ where: { id: reviewPost.id }, select: { govtStatus: true } });
+  assert.equal(reviewStatus.govtStatus, 'resolved');
+  const repeatVerification = await api(`/govt/posts/${reviewPost.id}/events/verify-resolution`, {
+    method: 'POST', as: admin, body: { note: 'Attempted duplicate verification.' }
+  });
+  assert.equal(repeatVerification.status, 409);
 });
 
 test('admin audit log is paginated, filterable and inaccessible to ordinary users', { skip: SKIP }, async () => {

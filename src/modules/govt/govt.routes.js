@@ -132,6 +132,59 @@ router.get('/posts', authRequired, govtOnly, async (req, res) => {
   }
 });
 
+// GET /govt/review/pending — independent moderator/admin queue for
+// government-reported resolutions awaiting evidence-backed verification.
+router.get('/review/pending', authRequired, requireAnyRole(['moderator', 'admin']), async (req, res) => {
+  const page = parsePagination(req.query, { defaultLimit: 20 });
+  if (!page.ok) return res.status(400).json({ error: page.error });
+  try {
+    const where = {
+      status: 'active',
+      govtStatus: 'pending_verification',
+      governmentEvents: { some: { eventType: 'resolution_reported', uploadId: { not: null } } }
+    };
+    const [posts, total] = await Promise.all([
+      prisma.post.findMany({
+        where,
+        orderBy: { govtStatusUpdatedAt: 'asc' },
+        take: page.limit,
+        skip: page.offset,
+        include: {
+          attachments: { orderBy: { position: 'asc' }, select: { position: true, upload: { select: { storageName: true, mimeType: true, sizeBytes: true } } } },
+          governmentEvents: {
+            where: { eventType: 'resolution_reported', uploadId: { not: null } },
+            orderBy: { createdAt: 'desc' },
+            take: 1,
+            select: { id: true, eventType: true, authorityName: true, note: true, createdAt: true, uploadId: true }
+          }
+        }
+      }),
+      prisma.post.count({ where })
+    ]);
+    const items = posts.map(post => {
+      const events = post.governmentEvents || [];
+      const event = events[0] || null;
+      const safePost = publicPostView(post);
+      delete safePost.governmentEvents;
+      return {
+        post: safePost,
+        resolutionEvent: event ? {
+          id: event.id,
+          eventType: event.eventType,
+          authorityName: event.authorityName,
+          note: event.note,
+          createdAt: event.createdAt,
+          hasPrivateEvidence: Boolean(event.uploadId)
+        } : null
+      };
+    });
+    return res.json({ items, pagination: { total, limit: page.limit, offset: page.offset } });
+  } catch (err) {
+    log.error({ mod: 'govt', reqId: req.id }, 'Pending government resolution review failed:', err);
+    return res.status(500).json({ error: 'Server error' });
+  }
+});
+
 // POST /govt/posts/:id/status
 // { govtStatus: "acknowledged"|"in_progress"|"pending_verification"|"resolved"|"rejected", govtNote? }
 // govtWriteLimiter: per-USER write budget (API-07) — 60/min, mounted BEFORE
