@@ -300,6 +300,10 @@ test('admin verification unlocks initiative publication, discovery and volunteer
     method: 'POST', as: users.admin, body: { status: 'verified', note: 'Partner organisation reviewed.' },
   });
   assert.equal(partnerVerified.status, 200);
+  const directory = await api('/initiatives/organizations/directory?search=community%20action&state=Odisha&district=Nayagarh', { as: users.owner });
+  assert.equal(directory.status, 200);
+  assert.ok(directory.body.some(row => row.id === partnerApplication.body.id));
+  assert.equal(directory.body[0].verificationStatus, undefined, 'directory returns only safe public fields');
   const contributionClaim = await api(`/initiatives/${initiative.body.id}/contributions`, {
     method: 'POST', as: users.owner,
     body: {

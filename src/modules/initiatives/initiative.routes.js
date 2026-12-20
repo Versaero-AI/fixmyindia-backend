@@ -71,6 +71,37 @@ router.post('/organizations', authRequired, requireKycVerified, postWriteLimiter
   }
 });
 
+// GET /initiatives/organizations/directory — public-safe verified partner lookup.
+router.get('/organizations/directory', authRequired, async (req, res) => {
+  const page = parsePagination(req.query, { defaultLimit: 20, maxLimit: 50 });
+  if (!page.ok) return res.status(400).json({ error: page.error });
+  const search = typeof req.query.search === 'string' ? req.query.search.trim().slice(0, 100) : '';
+  const state = typeof req.query.state === 'string' ? req.query.state.trim().slice(0, LIMITS.regionName) : '';
+  const district = typeof req.query.district === 'string' ? req.query.district.trim().slice(0, LIMITS.regionName) : '';
+  try {
+    const rows = await prisma.organization.findMany({
+      where: {
+        verificationStatus: 'verified',
+        ...(search ? { name: { contains: search, mode: 'insensitive' } } : {}),
+        ...(state ? { state: { equals: state, mode: 'insensitive' } } : {}),
+        ...(district ? { district: { equals: district, mode: 'insensitive' } } : {}),
+      },
+      orderBy: [{ name: 'asc' }, { createdAt: 'desc' }],
+      take: page.limit,
+      skip: page.offset,
+      select: {
+        id: true, name: true, slug: true, state: true, district: true,
+        focusAreas: true,
+        _count: { select: { initiatives: true } },
+      },
+    });
+    return res.json(rows.map(({ _count, ...row }) => ({ ...row, initiativeCount: _count.initiatives })));
+  } catch (err) {
+    log.error({ mod: 'initiatives', reqId: req.id }, 'Verified organisation directory lookup failed:', err);
+    return res.status(500).json({ error: 'Server error' });
+  }
+});
+
 router.get('/organizations/me', authRequired, async (req, res) => {
   try {
     const rows = await prisma.organization.findMany({ where: { members: { some: { userId: req.user.id } } }, include: { members: { where: { userId: req.user.id }, select: { role: true } }, _count: { select: { initiatives: true } } }, orderBy: { createdAt: 'desc' } });
