@@ -155,6 +155,7 @@ const activeUser = (phone, extra = {}) => ({
   id: 'user-0000-0000-0000-000000000001',
   phone,
   displayName: 'M3 User',
+  username: 'm3_user',
   status: 'active',
   role: 'user',
   ...extra
@@ -303,13 +304,22 @@ test('OBS-02: an unexpected user-lookup failure is counted and still surfaces', 
   const b = series('auth_login_total', { result: 'error' });
 
   const boom = new Error('database exploded');
-  prismaStub.user.findFirst = async () => { throw boom; };
+  let lookups = 0;
+  prismaStub.user.findFirst = async () => {
+    lookups += 1;
+    // The first lookup establishes that this is an existing account. The
+    // second is the post-OTP race-safe lookup whose unexpected failure must
+    // still reach the global error handler.
+    if (lookups === 1) return state.user;
+    throw boom;
+  };
   try {
     await assert.rejects(
       () => call(verifyOtp, { phone: '9876543200', otp: '123456' }),
       /database exploded/,
       'the documented 500 path must be preserved'
     );
+    assert.equal(lookups, 2);
   } finally {
     prismaStub.user.findFirst = async () => state.user;
   }

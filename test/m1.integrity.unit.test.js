@@ -120,7 +120,7 @@ describe('DB-01: multi-step writes are atomic; side effects never fail the respo
     fakePrisma.post = {
       findFirst: async () => ({ id: 'p-1', userId: 'owner', description: 'issue' }), updateMany: async () => ({ count: 1 })
     };
-    fakePrisma.comment = { create: async () => created };
+    fakePrisma.comment = { create: async () => created, findUnique: async () => ({ ...created, attachments: [] }) };
     fakePrisma.user = { findUnique: async () => ({ displayName: 'Rita', username: 'rita' }) };
     notifStub.shouldThrow = true; // simulated mid-sequence failure
 
@@ -144,7 +144,7 @@ describe('DB-01: multi-step writes are atomic; side effects never fail the respo
     fakePrisma.post = {
       findFirst: async () => ({ id: 'p-1', userId: 'owner', description: 'issue' }), updateMany: async () => ({ count: 1 })
     };
-    fakePrisma.comment = { create: async () => created };
+    fakePrisma.comment = { create: async () => created, findUnique: async () => ({ ...created, attachments: [] }) };
     fakePrisma.user = { findUnique: async () => ({ displayName: 'Rita', username: 'rita' }) };
 
     const handler = routeHandler(commentRoutes, 'post', '/:postId');
@@ -971,7 +971,7 @@ describe('M5 privacy controls', () => {
     await handler(mockReq({ method: 'DELETE', params: { id: 'post-1' }, user: { id: 'owner', role: 'user' } }), res);
     assert.equal(res.statusCode, 200);
     assert.deepEqual(where, { id: 'post-1', userId: 'owner', status: 'active' });
-    assert.deepEqual(data, { status: 'deleted' });
+    assert.deepEqual(data, { status: 'deleted', reasonRemoved: 'Removed by author' });
 
     fakePrisma.post.updateMany = async () => ({ count: 0 });
     const denied = mockRes();
@@ -1007,7 +1007,7 @@ describe('M5 privacy controls', () => {
     const res = mockRes();
     await handler(mockReq({ method: 'GET', params: { postId: 'deleted-post' }, query: {} }), res);
     assert.equal(res.statusCode, 200);
-    assert.deepEqual(query.where, { postId: 'deleted-post', status: 'active', post: { status: 'active' } });
+    assert.deepEqual(query.where, { postId: 'deleted-post', status: 'active', parentId: null, post: { status: 'active' } });
   });
 
   test('staff support reply writes a structured audit row in the same transaction', async () => {

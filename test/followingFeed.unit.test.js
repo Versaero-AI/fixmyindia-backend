@@ -66,7 +66,8 @@ test('profile reports enforce private-profile visibility before querying posts',
   const req = mockReq({ params: { userId: 'owner-1' }, user: { id: 'viewer-1', role: 'user' } });
   const res = mockRes();
   await profileHandler(req, res);
-  assert.equal(res.statusCode, 403);
+  assert.equal(res.statusCode, 200);
+  assert.deepEqual(res.body, []);
   assert.equal(query, null);
 });
 
@@ -83,6 +84,6 @@ test('profile reports return only the selected account active reports', async ()
   await profileHandler(req, res);
   assert.equal(res.statusCode, 200);
   assert.deepEqual(res.body, [{ id: 'profile-post', isAnonymous: true }]);
-  assert.deepEqual(query.where, { status: 'active', userId: 'owner-1' });
+  assert.deepEqual(query.where, { status: 'active', userId: 'owner-1', isAnonymous: false });
   assert.equal(query.take, 5);
 });
