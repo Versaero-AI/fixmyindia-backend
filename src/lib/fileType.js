@@ -11,6 +11,7 @@ const ALLOWED = {
   'image/png': { exts: ['.png'] },
   'image/webp': { exts: ['.webp'] },
   'image/gif': { exts: ['.gif'] },
+  'video/mp4': { exts: ['.mp4', '.m4v'] },
   'application/pdf': { exts: ['.pdf'] },
   'audio/mpeg': { exts: ['.mp3', '.mpeg', '.mpga'] },
   'audio/mp4': { exts: ['.m4a', '.mp4'] },
@@ -71,7 +72,10 @@ function sniffMime(buffer) {
   if (buffer.toString('ascii', 0, 4) === 'fLaC') return 'audio/flac';
   if (buffer.toString('ascii', 0, 3) === 'ID3' || (buffer[0] === 0xff && (buffer[1] & 0xe0) === 0xe0)) return 'audio/mpeg';
   if (buffer[0] === 0x1a && buffer[1] === 0x45 && buffer[2] === 0xdf && buffer[3] === 0xa3) return 'audio/webm';
-  if (buffer.toString('ascii', 4, 8) === 'ftyp') return 'audio/mp4';
+  if (buffer.toString('ascii', 4, 8) === 'ftyp') {
+    const brand = buffer.toString('ascii', 8, 12).toLowerCase();
+    return ['m4a ', 'm4b ', 'f4a ', 'f4b '].includes(brand) ? 'audio/mp4' : 'video/mp4';
+  }
 
   return null;
 }
