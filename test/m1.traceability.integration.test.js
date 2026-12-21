@@ -347,20 +347,22 @@ test('API-01: voting on an unknown post returns 404 (was a FK-violation 500)', {
   assert.equal(r.body.error, 'Post not found');
 });
 
-test('API-01: voting on an existing post stays idempotent (upsert, no double count)', { skip: SKIP }, async () => {
+test('API-01: voting toggles off and supports switching direction', { skip: SKIP }, async () => {
   const token = mintToken(U.voter);
 
   const first = await api(`/votes/${U.post.id}`, { method: 'POST', token, body: { vote: 1 } });
   assert.equal(first.status, 200);
-  assert.deepEqual(first.body, { postId: U.post.id, score: 1, voteCount: 1 });
+  assert.deepEqual(first.body, { postId: U.post.id, score: 1, upvotes: 1, downvotes: 0, myVote: 1, voteCount: 1 });
 
   const repeat = await api(`/votes/${U.post.id}`, { method: 'POST', token, body: { vote: 1 } });
   assert.equal(repeat.status, 200);
-  assert.equal(repeat.body.score, 1, 'same vote twice must not double-count');
+  assert.equal(repeat.body.score, 0, 'same vote twice toggles the vote off');
+  assert.equal(repeat.body.myVote, null);
 
   const flip = await api(`/votes/${U.post.id}`, { method: 'POST', token, body: { vote: -1 } });
   assert.equal(flip.status, 200);
-  assert.equal(flip.body.score, -1, 'changing a vote replaces it');
+  assert.equal(flip.body.score, -1, 'a new downvote is recorded');
+  assert.equal(flip.body.myVote, -1);
 });
 
 // ===========================================================================

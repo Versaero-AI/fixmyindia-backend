@@ -572,9 +572,10 @@ describe('documented status codes under simulated failure', () => {
     fakePrisma.reset();
     fakePrisma.post = { findFirst: async () => ({ id: 'p-1' }), updateMany: async () => ({ count: 1 }) };
     fakePrisma.postVote = {
+      findUnique: async () => null,
       upsert: async () => ({ postId: 'p-1', userId: 'u-1', voteType: 1 }),
       aggregate: async () => ({ _sum: { voteType: 2 } }),
-      count: async () => 2
+      count: async ({ where }) => where.voteType === 1 ? 2 : 0
     };
 
     const handler = routeHandler(voteRoutes, 'post', '/:postId');
@@ -585,7 +586,7 @@ describe('documented status codes under simulated failure', () => {
     );
 
     assert.equal(res.statusCode, 200);
-    assert.deepEqual(res.body, { postId: 'p-1', score: 2, voteCount: 2 });
+    assert.deepEqual(res.body, { postId: 'p-1', score: 2, upvotes: 2, downvotes: 0, myVote: 1, voteCount: 2 });
   });
 
   test('API-01: post deleted between check and upsert (P2003) → 404, not 500', async () => {

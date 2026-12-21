@@ -646,7 +646,7 @@ test('DB-04: concurrent duplicate reports both succeed, still one row', { skip: 
 // ===========================================================================
 // API-01 regression — voting still idempotent under the new budgets
 // ===========================================================================
-test('API-01: voting an unknown post is 404; real votes stay idempotent', { skip: SKIP }, async () => {
+test('API-01: voting an unknown post is 404; same vote toggles off', { skip: SKIP }, async () => {
   const token = mintToken(U.voter);
 
   const unknown = await api('/votes/00000000-0000-0000-0000-000000000008', {
@@ -658,10 +658,11 @@ test('API-01: voting an unknown post is 404; real votes stay idempotent', { skip
   assert.equal(v1.status, 200);
   const v2 = await api(`/votes/${U.post.id}`, { method: 'POST', token, body: { vote: 1 } });
   assert.equal(v2.status, 200);
-  assert.equal(v1.body.score, v2.body.score, 'repeat voting must not inflate the score');
+  assert.equal(v1.body.score, 1);
+  assert.equal(v2.body.score, 0, 'repeat vote toggles off');
 
   const rows = await prisma.postVote.count({ where: { postId: U.post.id, userId: U.voter.id } });
-  assert.equal(rows, 1, 'one vote row per user/post');
+  assert.equal(rows, 0, 'toggled-off vote row is removed');
 });
 
 test('follow: POST and DELETE both work through the shared write budget', { skip: SKIP }, async () => {

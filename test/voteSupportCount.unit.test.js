@@ -10,7 +10,7 @@ const read = relative => fs.readFileSync(path.join(__dirname, '..', relative), '
  test('vote endpoint returns the count of positive support votes, not total vote records', () => {
   const source = read('src/modules/votes/vote.routes.js');
   assert.match(source, /tx\.postVote\.count\(\{\s*where:\s*\{\s*postId,\s*voteType:\s*1\s*\}\s*\}\)/);
-  assert.match(source, /return res\.json\(\{ postId, score: result\.score, voteCount: result\.voteCount \}\)/);
+  assert.match(source, /return res\.json\(\{ postId, score: result\.score, upvotes: result\.upvotes, downvotes: result\.downvotes, myVote: result\.myVote, voteCount: result\.upvotes \}\)/);
   assert.match(source, /postVote\.upsert\(/, 'repeat votes update one user vote rather than creating duplicates');
   assert.match(source, /if \(!\[1, -1\]\.includes\(vote\)\)/);
 });

@@ -8,7 +8,7 @@ const { voteWriteLimiter } = require('../../middleware/rateLimit');
 const log = require('../../lib/logger');
 const { publishUserEvent } = require('../../lib/redis');
 
-// POST /votes/:postId  { vote: 1 | -1 }
+// POST /votes/:postId { vote: 1 | -1 }; repeating the same vote toggles it off.
 // voteWriteLimiter: per-USER write budget (API-07) — keyed by account after
 // auth, so one account can never flood the vote table past 120/min.
 router.post('/:postId', authRequired, requireKycVerified, voteWriteLimiter, async (req, res) => {
@@ -42,17 +42,28 @@ router.post('/:postId', authRequired, requireKycVerified, voteWriteLimiter, asyn
       });
       if (claimed.count !== 1) return null;
 
-      await tx.postVote.upsert({
+      const existing = await tx.postVote.findUnique({
         where: { postId_userId: { postId, userId } },
-        update: { voteType: vote },
-        create: { postId, userId, voteType: vote },
+        select: { voteType: true },
       });
+      let myVote = vote;
+      if (existing?.voteType === vote) {
+        await tx.postVote.delete({ where: { postId_userId: { postId, userId } } });
+        myVote = null;
+      } else {
+        await tx.postVote.upsert({
+          where: { postId_userId: { postId, userId } },
+          update: { voteType: vote },
+          create: { postId, userId, voteType: vote },
+        });
+      }
 
-      const [agg, voteCount] = await Promise.all([
+      const [agg, upvotes, downvotes] = await Promise.all([
         tx.postVote.aggregate({ where: { postId }, _sum: { voteType: true } }),
         tx.postVote.count({ where: { postId, voteType: 1 } }),
+        tx.postVote.count({ where: { postId, voteType: -1 } }),
       ]);
-      return { score: agg._sum.voteType || 0, voteCount };
+      return { score: agg._sum.voteType || 0, upvotes, downvotes, myVote };
     });
     if (result === null) return res.status(404).json({ error: 'Post not found' });
     // Votes change the public score without creating a notification. Send a
@@ -72,7 +83,7 @@ router.post('/:postId', authRequired, requireKycVerified, voteWriteLimiter, asyn
         log.warn({ mod: 'vote', reqId: req.id }, 'vote committed but realtime invalidation failed:', publishError);
       }
     }
-    return res.json({ postId, score: result.score, voteCount: result.voteCount });
+    return res.json({ postId, score: result.score, upvotes: result.upvotes, downvotes: result.downvotes, myVote: result.myVote, voteCount: result.upvotes });
   } catch (err) {
     // Belt-and-braces: the post can be deleted between the check and the
     // upsert (P2003), or the id may be malformed (P2023) — both are 404s.
