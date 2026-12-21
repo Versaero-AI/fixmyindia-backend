@@ -75,9 +75,13 @@ router.post('/:postId', authRequired, requireKycVerified, commentWriteLimiter, a
       return res.status(403).json({ error: 'Commenting is not allowed due to a block between users' });
     }
 
+    let parentComment = null;
     if (parentId) {
-      const parent = await prisma.comment.findFirst({ where: { id: String(parentId), postId, status: 'active', parentId: null }, select: { id: true, userId: true } });
-      if (!parent) return res.status(404).json({ error: 'Parent comment not found' });
+      parentComment = await prisma.comment.findFirst({ where: { id: String(parentId), postId, status: 'active', parentId: null }, select: { id: true, userId: true } });
+      if (!parentComment) return res.status(404).json({ error: 'Parent comment not found' });
+      if (parentComment.userId !== userId && await hasBlockBetween(prisma, userId, parentComment.userId)) {
+        return res.status(403).json({ error: 'Replying is not allowed due to a block between users' });
+      }
     }
 
     const comment = await prisma.$transaction(async tx => {
@@ -128,6 +132,23 @@ router.post('/:postId', authRequired, requireKycVerified, commentWriteLimiter, a
             postId: post.id,
             commentId: comment.id,
             deepLink: `app://post/${post.id}#comment-${comment.id}`
+          }
+        });
+      }
+
+      // Replies notify the author of the parent comment, not just the post owner.
+      if (parentComment?.userId && parentComment.userId !== userId) {
+        await createAndPushNotifications({
+          type: 'reply',
+          actorId: userId,
+          recipients: [parentComment.userId],
+          title: `${display} replied to your comment`,
+          body: shortPreview,
+          data: {
+            postId: post.id,
+            commentId: comment.id,
+            parentCommentId: parentComment.id,
+            deepLink: `app://post/${post.id}#comment-${parentComment.id}`
           }
         });
       }
