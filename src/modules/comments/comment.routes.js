@@ -19,7 +19,7 @@ const MENTION_REGEX = /@([a-z0-9_]{3,20})/gi;
 router.post('/:postId', authRequired, requireKycVerified, commentWriteLimiter, async (req, res) => {
   const userId = req.user.id;
   const postId = req.params.postId;
-  const { text, clientRequestId } = req.body;
+  const { text, clientRequestId, parentId } = req.body;
   let requestHash = null;
 
   if (clientRequestId !== undefined && !isValidCommentRequestId(clientRequestId)) {
@@ -59,6 +59,11 @@ router.post('/:postId', authRequired, requireKycVerified, commentWriteLimiter, a
       return res.status(403).json({ error: 'Commenting is not allowed due to a block between users' });
     }
 
+    if (parentId) {
+      const parent = await prisma.comment.findFirst({ where: { id: String(parentId), postId, status: 'active', parentId: null }, select: { id: true, userId: true } });
+      if (!parent) return res.status(404).json({ error: 'Parent comment not found' });
+    }
+
     const comment = await prisma.$transaction(async tx => {
       // Serialize comment creation with owner deletion of the post.
       const claimed = await tx.post.updateMany({
@@ -71,6 +76,7 @@ router.post('/:postId', authRequired, requireKycVerified, commentWriteLimiter, a
           postId,
           userId,
           text,
+          parentId: parentId ? String(parentId) : null,
           clientRequestId: clientRequestId || null,
           clientRequestHash: requestHash,
         },
@@ -123,13 +129,13 @@ router.post('/:postId', authRequired, requireKycVerified, commentWriteLimiter, a
           where: {
             username: { in: Array.from(mentionedUsernames) }
           },
-          select: { id: true, username: true }
+          select: { id: true, username: true, mentionPolicy: true, followers: { where: { followerId: userId }, select: { id: true } } }
         });
 
         // Filter out the commenter themself and the post owner if already notified (avoid duplicate)
         const mentionRecipients = users
-          .map(u => u.id)
-          .filter(id => id !== userId && id !== post.userId);
+          .filter(u => u.id !== userId && u.id !== post.userId && (u.mentionPolicy === 'everyone' || (u.mentionPolicy === 'following' && u.followers.length > 0)))
+          .map(u => u.id);
 
         if (mentionRecipients.length > 0) {
           await createAndPushNotifications({
@@ -173,6 +179,25 @@ router.post('/:postId', authRequired, requireKycVerified, commentWriteLimiter, a
     log.error({ mod: 'comment' }, 'Error creating comment:', err);
     res.status(500).json({ error: 'Server error' });
   }
+});
+
+
+// Like/unlike a comment. Unique constraint makes repeated likes idempotent.
+router.post('/:id/like', authRequired, async (req, res) => {
+  try {
+    const comment = await prisma.comment.findFirst({ where: { id: req.params.id, status: 'active', post: { status: 'active' } }, select: { id: true } });
+    if (!comment) return res.status(404).json({ error: 'Comment not found' });
+    await prisma.commentLike.upsert({ where: { commentId_userId: { commentId: comment.id, userId: req.user.id } }, create: { commentId: comment.id, userId: req.user.id }, update: {} });
+    const likeCount = await prisma.commentLike.count({ where: { commentId: comment.id } });
+    return res.json({ liked: true, likeCount });
+  } catch (err) { log.error({ mod: 'comment', reqId: req.id }, 'Error liking comment:', err); return res.status(500).json({ error: 'Server error' }); }
+});
+router.delete('/:id/like', authRequired, async (req, res) => {
+  try {
+    await prisma.commentLike.deleteMany({ where: { commentId: req.params.id, userId: req.user.id } });
+    const likeCount = await prisma.commentLike.count({ where: { commentId: req.params.id } });
+    return res.json({ liked: false, likeCount });
+  } catch (err) { log.error({ mod: 'comment', reqId: req.id }, 'Error unliking comment:', err); return res.status(500).json({ error: 'Server error' }); }
 });
 
 // DELETE /comments/:id — owner-only soft delete; the row remains for audit/report references.
@@ -231,19 +256,21 @@ router.get('/post/:postId', async (req, res) => {
       where: {
         postId,
         status: 'active',
+        parentId: null,
         post: { status: 'active' },
       },
       orderBy: { createdAt: 'asc' },
       take: page.limit,
       skip: page.offset,
       include: {
-        user: {
-          select: { id: true, displayName: true, username: true, avatarPath: true }
-        }
+        user: { select: { id: true, displayName: true, username: true, avatarPath: true } },
+        _count: { select: { likes: true, replies: { where: { status: 'active' } } } },
+        likes: req.user?.id ? { where: { userId: req.user.id }, select: { id: true } } : false,
+        replies: { where: { status: 'active' }, orderBy: { createdAt: 'asc' }, include: { user: { select: { id: true, displayName: true, username: true, avatarPath: true } }, _count: { select: { likes: true } }, likes: req.user?.id ? { where: { userId: req.user.id }, select: { id: true } } : false } }
       }
     });
 
-    res.json(comments);
+    res.json(comments.map(({ likes, ...comment }) => ({ ...comment, likeCount: comment._count.likes, replyCount: comment._count.replies, likedByMe: Boolean(likes?.length), replies: comment.replies.map(({ likes: replyLikes, ...reply }) => ({ ...reply, likeCount: reply._count.likes, likedByMe: Boolean(replyLikes?.length) })) })));
   } catch (err) {
     log.error({ mod: 'comment' }, 'Error listing comments:', err);
     res.status(500).json({ error: 'Server error' });

@@ -14,6 +14,7 @@ model User {
   avatarPath        String?
   bio               String?
   profileVisibility String  @default("public") // public, private
+  mentionPolicy     String  @default("everyone") // everyone, following, nobody
   defaultAnonymous  Boolean @default(false)
   role              String  @default("user") // user, moderator, support, govt, admin
   status            String  @default("active") // active, banned, suspended, disabled, deleted
@@ -32,6 +33,7 @@ model User {
   posts             Post[]
   votes             PostVote[]
   comments          Comment[]
+  commentLikes      CommentLike[]
   reports           Report[]           @relation("UserReports")
   moderationActions ModerationAction[] @relation("ModeratorActions")
   handledReports    Report[]           @relation("ReportHandledBy")
@@ -192,6 +194,10 @@ model Comment {
   post      Post     @relation(fields: [postId], references: [id])
   user      User     @relation(fields: [userId], references: [id])
   text              String
+  parentId          String?
+  parent            Comment?  @relation("CommentReplies", fields: [parentId], references: [id])
+  replies           Comment[] @relation("CommentReplies")
+  likes             CommentLike[]
   clientRequestId   String?
   clientRequestHash String?
   status            String   @default("active") // active, removed
@@ -201,6 +207,18 @@ model Comment {
   @@unique([userId, clientRequestId])
   @@index([postId, createdAt])
   @@index([userId])
+  @@index([parentId, createdAt])
+}
+
+model CommentLike {
+  id        String   @id @default(uuid())
+  commentId String
+  userId    String
+  comment   Comment  @relation(fields: [commentId], references: [id], onDelete: Cascade)
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  createdAt DateTime @default(now())
+  @@unique([commentId, userId])
+  @@index([userId, createdAt])
 }
 
 model Report {
@@ -266,11 +284,15 @@ model Follow {
 model Conversation {
   id        String   @id @default(uuid())
   pairKey   String?  @unique
+  status    String   @default("accepted") // pending, accepted, rejected
+  requestedById String?
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
   participants ConversationParticipant[]
   messages     Message[]
+
+  @@index([status, updatedAt])
 }
 
 model ConversationParticipant {

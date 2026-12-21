@@ -415,6 +415,91 @@ router.get('/kyc/appeals', async (req, res) => {
   }
 });
 
+// GET /admin/kyc?status=pending|verified|rejected|all&limit=&offset=
+// Exposes only masked identity metadata to the admin review queue.
+router.get('/kyc', async (req, res) => {
+  const page = parsePagination(req.query, { defaultLimit: 50 });
+  if (!page.ok) return res.status(400).json({ error: page.error });
+  const status = req.query.status || 'pending';
+  if (!['pending', 'verified', 'rejected', 'all'].includes(status)) {
+    return res.status(400).json({ error: 'Invalid KYC status' });
+  }
+  try {
+    const rows = await prisma.userKyc.findMany({
+      where: status === 'all' ? {} : { status },
+      orderBy: { createdAt: 'desc' },
+      take: page.limit,
+      skip: page.offset,
+      select: {
+        id: true, userId: true, docType: true, fullName: true, nameOnDoc: true,
+        maskedDocNumber: true, status: true, method: true, provider: true,
+        rejectionReason: true, createdAt: true, verifiedAt: true, reviewedAt: true,
+        user: { select: { id: true, displayName: true, username: true, role: true } },
+      },
+    });
+    return res.json(rows);
+  } catch (err) {
+    log.error({ mod: 'admin', reqId: req.id }, 'Error listing KYC records:', err);
+    return res.status(500).json({ error: 'Server error' });
+  }
+});
+
+// POST /admin/kyc/:id/review { status: verified|rejected, note }
+router.post('/kyc/:id/review', async (req, res) => {
+  const { status, note } = req.body || {};
+  if (!['verified', 'rejected'].includes(status)) {
+    return res.status(400).json({ error: 'status must be verified or rejected' });
+  }
+  if (typeof note !== 'string' || note.trim().length < 5 || note.trim().length > 1000) {
+    return res.status(400).json({ error: 'A review note between 5 and 1000 characters is required' });
+  }
+  const now = new Date();
+  try {
+    const result = await prisma.$transaction(async (tx) => {
+      const current = await tx.userKyc.findUnique({
+        where: { id: req.params.id },
+        select: { id: true, userId: true, status: true },
+      });
+      if (!current) return { missing: true };
+      const kyc = await tx.userKyc.update({
+        where: { id: current.id },
+        data: {
+          status,
+          verifiedAt: status === 'verified' ? now : null,
+          rejectionReason: status === 'rejected' ? note.trim() : null,
+          reviewedById: req.user.id,
+          reviewedAt: now,
+        },
+        select: { id: true, status: true, verifiedAt: true, rejectionReason: true, reviewedAt: true },
+      });
+      await createPrivilegedAudit(tx, req, {
+        sourceModule: 'admin', targetType: 'kyc', targetId: current.id,
+        action: `admin_kyc_${status}`,
+        reason: note.trim(),
+        before: { status: current.status }, after: { status },
+      });
+      await tx.notification.create({
+        data: {
+          userId: current.userId,
+          type: 'kyc_review',
+          message: status === 'verified'
+            ? 'Your identity verification was approved.'
+            : 'Your identity verification was not approved. Review the decision and submit again.',
+          data: { kycId: current.id, status, note: note.trim() },
+          outbox: { create: {} },
+        },
+      });
+      return { kyc };
+    });
+    if (result.missing) return res.status(404).json({ error: 'KYC record not found' });
+    return res.json(result.kyc);
+  } catch (err) {
+    if (isRecordMissing(err)) return res.status(404).json({ error: 'KYC record not found' });
+    log.error({ mod: 'admin', reqId: req.id }, 'Error reviewing KYC record:', err);
+    return res.status(500).json({ error: 'Server error' });
+  }
+});
+
 // POST /admin/kyc/appeals/:id/review { decision: approve|reject, note? }
 router.post('/kyc/appeals/:id/review', async (req, res) => {
   const { decision, note } = req.body || {};

@@ -361,13 +361,18 @@ router.get('/user/:userId', optionalAuth, async (req, res) => {
     if (req.user && await hasBlockBetween(prisma, req.user.id, owner.id)) {
       return res.status(404).json({ error: 'User not found' });
     }
-    if (!canViewProfile(req.user, owner)) {
-      return res.status(403).json({ error: 'Private profile' });
+    const isOwner = !!req.user && req.user.id === owner.id;
+    const isAdmin = !!req.user && String(req.user.role || '').toLowerCase() === 'admin';
+    // Private accounts are discoverable, but their activity is only visible
+    // to the account owner and administrators.
+    if (owner.profileVisibility === 'private' && !isOwner && !isAdmin) {
+      return res.json([]);
     }
+    const canSeeAnonymous = isOwner || isAdmin;
     const page = parsePagination(req.query, { defaultLimit: 20 });
     if (!page.ok) return res.status(400).json({ error: page.error });
     const posts = await prisma.post.findMany({
-      where: { status: 'active', userId: owner.id },
+      where: { status: 'active', userId: owner.id, ...(canSeeAnonymous ? {} : { isAnonymous: false }) },
       orderBy: { createdAt: 'desc' },
       take: page.limit,
       skip: page.offset,
@@ -380,7 +385,7 @@ router.get('/user/:userId', optionalAuth, async (req, res) => {
         },
       },
     });
-    return res.json(posts.map(publicPostView));
+    return res.json(posts.map(post => canSeeAnonymous ? ownerPostView(post) : publicPostView(post)));
   } catch (err) {
     log.error({ mod: 'post', reqId: req.id }, 'Error listing profile reports:', err);
     return res.status(500).json({ error: 'Server error' });
@@ -420,7 +425,7 @@ router.get('/following', authRequired, async (req, res) => {
 });
 
 // GET /posts?district=&state=&sort=&limit=&offset=
-router.get('/', async (req, res) => {
+router.get('/', optionalAuth, async (req, res) => {
   try {
     const { district, state, sort = 'recent' } = req.query;
 
@@ -476,7 +481,7 @@ router.get('/', async (req, res) => {
     // APPROXIMATE coordinates for anonymous posts (src/lib/locationPrivacy.js)
     // so the precise point of an anonymous report is never world-readable.
     // Non-anonymous posts are byte-identical to before.
-    const safePosts = posts.map(publicPostView);
+    const safePosts = posts.map(post => ({...publicPostView(post), canDelete: !!(req.user && (req.user.id === post.userId || req.user.role === 'admin'))}));
 
     res.json(safePosts);
   } catch (err) {
@@ -488,11 +493,21 @@ router.get('/', async (req, res) => {
 // DELETE /posts/:id — owner-only soft delete. Non-active states stay hidden from feed/detail.
 router.delete('/:id', authRequired, postWriteLimiter, async (req, res) => {
   try {
+    // Citizens may remove only their own posts. Admin authority is derived
+    // from the live database role populated by authRequired, never the client.
+    const isAdmin = req.user.role === 'admin';
     const result = await prisma.post.updateMany({
-      where: { id: req.params.id, userId: req.user.id, status: 'active' },
-      data: { status: 'deleted' },
+      where: {
+        id: req.params.id,
+        ...(isAdmin ? {} : { userId: req.user.id }),
+        status: isAdmin ? { not: 'deleted' } : 'active',
+      },
+      data: {
+        status: 'deleted',
+        reasonRemoved: isAdmin ? 'Removed by administrator' : 'Removed by author',
+      },
     });
-    if (result.count !== 1) return res.status(404).json({ error: 'Post not found' });
+    if (result.count !== 1) return res.status(404).json({ error: 'Post not found or you do not have permission to delete it' });
     return res.json({ success: true, id: req.params.id, status: 'deleted' });
   } catch (err) {
     log.error({ mod: 'post', reqId: req.id }, 'Error deleting post:', err);
@@ -582,7 +597,8 @@ router.get('/:id', optionalAuth, async (req, res) => {
     // owner of this very post. Everyone else sees the 2-dp approximation.
     // Non-anonymous posts are identical on both branches.
     const isOwner = !!(req.user && req.user.id === post.userId);
-    res.json(isOwner ? ownerPostView(post) : publicPostView(post));
+    const canDelete = !!(req.user && (isOwner || req.user.role === 'admin'));
+    res.json({ ...(isOwner ? ownerPostView(post) : publicPostView(post)), canDelete });
   } catch (err) {
     log.error({ mod: 'post' }, 'Error fetching post:', err);
     res.status(500).json({ error: 'Server error' });

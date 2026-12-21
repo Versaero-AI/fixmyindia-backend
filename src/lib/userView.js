@@ -2,7 +2,7 @@
 // Keep internal jurisdiction, deletion diagnostics and future model fields private.
 const USER_FIELDS = [
   'id', 'phone', 'username', 'displayName', 'avatarPath', 'bio',
-  'profileVisibility', 'defaultAnonymous', 'role', 'status', 'createdAt', 'updatedAt'
+  'profileVisibility', 'mentionPolicy', 'defaultAnonymous', 'role', 'status', 'createdAt', 'updatedAt'
 ];
 
 function safeUserView(user) {

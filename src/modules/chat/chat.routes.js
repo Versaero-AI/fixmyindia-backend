@@ -25,13 +25,30 @@ const MAX_CIPHERTEXT_BYTES = 64 * 1024;
 // local file reference.
 const MEDIA_URL_PATTERN = /^\/files\/[A-Za-z0-9._-]+$/;
 
+async function notifyMessageRequest(receiverId, conversationId, senderId) {
+  try {
+    await prisma.notification.create({
+      data: {
+        userId: receiverId,
+        type: 'message_request',
+        message: 'Someone sent you a message request.',
+        data: { conversationId, senderId },
+        outbox: { create: {} },
+      },
+    });
+  } catch (err) {
+    log.error({ mod: 'chat' }, 'Could not create message request notification:', err);
+  }
+}
+
 
 // Helper: ensure current user is participant in conversation
 async function ensureParticipant(conversationId, userId) {
   const participant = await prisma.conversationParticipant.findFirst({
     where: {
       conversationId,
-      userId
+      userId,
+      conversation: { status: 'accepted' },
     }
   });
   return !!participant;
@@ -39,7 +56,7 @@ async function ensureParticipant(conversationId, userId) {
 
 // POST /chat/conversations
 // { userId: "<other_user_id>" }
-// Creates (or returns existing) 1-1 conversation between me and other user
+// Creates a message request (or returns an existing accepted/requested pair).
 // chatWriteLimiter: per-USER write budget (API-07) — 240/min, shared with
 // message sends, so conversation-creation loops cannot flood the table.
 router.post('/conversations', authRequired, requireKycVerified, chatWriteLimiter, async (req, res) => {
@@ -79,7 +96,7 @@ router.post('/conversations', authRequired, requireKycVerified, chatWriteLimiter
     if (!pairKey) return res.status(400).json({ error: 'Invalid conversation participants' });
 
     const selectConversation = {
-      id: true, createdAt: true, updatedAt: true,
+      id: true, status: true, requestedById: true, createdAt: true, updatedAt: true,
       participants: {
         select: {
           id: true, userId: true,
@@ -91,12 +108,28 @@ router.post('/conversations', authRequired, requireKycVerified, chatWriteLimiter
       where: { pairKey },
       select: selectConversation,
     });
-    if (existing) return res.json(existing);
+    if (existing?.status === 'accepted') return res.json(existing);
+    if (existing?.status === 'pending') {
+      if (existing.requestedById === meId) return res.json(existing);
+      return res.status(409).json({ error: 'This person has already sent you a message request' });
+    }
+
+    if (existing?.status === 'rejected') {
+      const reopened = await prisma.conversation.update({
+        where: { id: existing.id },
+        data: { status: 'pending', requestedById: meId },
+        select: selectConversation,
+      });
+      await notifyMessageRequest(userId, reopened.id, meId);
+      return res.json(reopened);
+    }
 
     try {
       const conversation = await prisma.conversation.create({
         data: {
           pairKey,
+          status: 'pending',
+          requestedById: meId,
           participants: {
             create: [
               { userId: meId },
@@ -106,6 +139,7 @@ router.post('/conversations', authRequired, requireKycVerified, chatWriteLimiter
         },
         select: selectConversation,
       });
+      await notifyMessageRequest(userId, conversation.id, meId);
       return res.json(conversation);
     } catch (createErr) {
       // Concurrent creator won the unique pairKey race. Return that canonical
@@ -126,7 +160,7 @@ router.post('/conversations', authRequired, requireKycVerified, chatWriteLimiter
 });
 
 // GET /chat/conversations
-// List my conversations (other user + last message)
+// List accepted conversations only. New contacts are kept in message requests.
 // API-02: paginated (default 50, cap 100) — previously unbounded.
 router.get('/conversations', authRequired, async (req, res) => {
   const meId = req.user.id;
@@ -137,6 +171,7 @@ router.get('/conversations', authRequired, async (req, res) => {
   try {
     const conversations = await prisma.conversation.findMany({
       where: {
+        status: 'accepted',
         participants: {
           some: { userId: meId }
         }
@@ -183,6 +218,65 @@ router.get('/conversations', authRequired, async (req, res) => {
     res.status(500).json({ error: 'Server error' });
   }
 });
+
+// GET /chat/requests — incoming message requests that still need a decision.
+router.get('/requests', authRequired, async (req, res) => {
+  const page = parsePagination(req.query, { defaultLimit: 50 });
+  if (!page.ok) return res.status(400).json({ error: page.error });
+  try {
+    const rows = await prisma.conversation.findMany({
+      where: {
+        status: 'pending',
+        requestedById: { not: req.user.id },
+        participants: { some: { userId: req.user.id } },
+      },
+      orderBy: { createdAt: 'desc' },
+      take: page.limit,
+      skip: page.offset,
+      select: {
+        id: true, status: true, createdAt: true,
+        participants: {
+          select: { user: { select: { id: true, displayName: true, username: true, avatarPath: true } } },
+        },
+      },
+    });
+    return res.json(rows.map((row) => ({
+      ...row,
+      otherUser: row.participants.map((p) => p.user).find((u) => u.id !== req.user.id) || null,
+    })));
+  } catch (err) {
+    log.error({ mod: 'chat', reqId: req.id }, 'Error listing message requests:', err);
+    return res.status(500).json({ error: 'Server error' });
+  }
+});
+
+// POST /chat/requests/:id/accept | /reject
+async function decideMessageRequest(req, res, decision) {
+  const meId = req.user.id;
+  try {
+    const current = await prisma.conversation.findFirst({
+      where: {
+        id: req.params.id,
+        status: 'pending',
+        requestedById: { not: meId },
+        participants: { some: { userId: meId } },
+      },
+      select: { id: true, requestedById: true },
+    });
+    if (!current) return res.status(404).json({ error: 'Message request not found' });
+    const changed = await prisma.conversation.updateMany({
+      where: { id: current.id, status: 'pending', requestedById: current.requestedById },
+      data: { status: decision },
+    });
+    if (changed.count !== 1) return res.status(409).json({ error: 'Message request was already handled' });
+    return res.json({ success: true, conversationId: current.id, status: decision });
+  } catch (err) {
+    log.error({ mod: 'chat', reqId: req.id }, `Error ${decision}ing message request:`, err);
+    return res.status(500).json({ error: 'Server error' });
+  }
+}
+router.post('/requests/:id/accept', authRequired, requireKycVerified, chatWriteLimiter, (req, res) => decideMessageRequest(req, res, 'accepted'));
+router.post('/requests/:id/reject', authRequired, requireKycVerified, chatWriteLimiter, (req, res) => decideMessageRequest(req, res, 'rejected'));
 
 // GET /chat/conversations/:id/mute — only a conversation participant can inspect their own mute.
 router.get('/conversations/:id/mute', authRequired, async (req, res) => {

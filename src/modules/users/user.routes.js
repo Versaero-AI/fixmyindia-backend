@@ -277,6 +277,7 @@ router.patch('/me', authRequired, async (req, res) => {
     bio,
     avatarPath,
     profileVisibility,
+    mentionPolicy,
     defaultAnonymous
   } = req.body;
 
@@ -340,6 +341,13 @@ router.patch('/me', authRequired, async (req, res) => {
     data.profileVisibility = profileVisibility;
   }
 
+  if (mentionPolicy !== undefined) {
+    if (!["everyone", "following", "nobody"].includes(mentionPolicy)) {
+      return res.status(400).json({ error: 'Invalid mentionPolicy' });
+    }
+    data.mentionPolicy = mentionPolicy;
+  }
+
   if (defaultAnonymous !== undefined) {
     data.defaultAnonymous = !!defaultAnonymous;
   }
@@ -359,6 +367,31 @@ router.patch('/me', authRequired, async (req, res) => {
       return res.status(409).json({ error: 'Username already taken' });
     }
     log.error({ mod: 'user', reqId: req.id }, 'Error updating user:', err);
+    res.status(500).json({ error: 'Server error' });
+  }
+});
+
+// GET /users/mention-suggestions?q=username — privacy-aware @mention lookup.
+router.get('/mention-suggestions', authRequired, async (req, res) => {
+  const q = String(req.query.q || '').replace(/^@/, '').trim().toLowerCase();
+  if (q.length < 1 || q.length > 20 || !/^[a-z0-9_]+$/.test(q)) return res.json([]);
+  try {
+    const users = await prisma.user.findMany({
+      where: {
+        username: { contains: q, mode: 'insensitive' },
+        status: 'active',
+        NOT: { id: req.user.id },
+        OR: [
+          { mentionPolicy: 'everyone' },
+          { mentionPolicy: 'following', followers: { some: { followerId: req.user.id } } },
+        ],
+      },
+      select: { id: true, username: true, displayName: true, avatarPath: true },
+      orderBy: { username: 'asc' }, take: 10,
+    });
+    res.json(users);
+  } catch (err) {
+    log.error({ mod: 'user', reqId: req.id }, 'Mention suggestions failed:', err);
     res.status(500).json({ error: 'Server error' });
   }
 });
@@ -397,7 +430,7 @@ router.post('/ws-ticket', wsTicketLimiter, authRequired, async (req, res) => {
 });
 
 // GET /users/check-username?username=...
-router.get('/check-username', async (req, res) => {
+router.get('/check-username', optionalAuth, async (req, res) => {
   const { username } = req.query;
   if (!username) {
     return res.status(400).json({ error: 'username query param required' });
@@ -409,8 +442,14 @@ router.get('/check-username', async (req, res) => {
     });
   }
   const normalized = normalizeUsername(username);
-  const existing = await prisma.user.findUnique({ where: { username: normalized } });
-  res.json({ available: !existing });
+  const existing = await prisma.user.findUnique({
+    where: { username: normalized },
+    select: { id: true },
+  });
+  res.json({
+    username: normalized,
+    available: !existing || (req.user && existing.id === req.user.id),
+  });
 });
 
 // ---------- KYC (Smart OCR via Cashfree) ----------
@@ -1208,6 +1247,42 @@ router.post('/me/delete-request', authRequired, async (req, res) => {
 
 // ---------- Public profile (LAST) ----------
 
+// GET /users/search?q=... — public people search for message requests.
+router.get('/search', optionalAuth, async (req, res) => {
+  const q = typeof req.query.q === 'string' ? req.query.q.trim() : '';
+  if (q.length < 2 || q.length > 80) {
+    return res.status(400).json({ error: 'Search text must be 2–80 characters' });
+  }
+  const page = parsePagination(req.query, { defaultLimit: 30, maxLimit: 50 });
+  if (!page.ok) return res.status(400).json({ error: page.error });
+  try {
+    const rows = await prisma.user.findMany({
+      where: {
+        status: 'active',
+        profileVisibility: 'public',
+        deletedAt: null,
+        OR: [
+          { username: { contains: q, mode: 'insensitive' } },
+          { displayName: { contains: q, mode: 'insensitive' } },
+        ],
+      },
+      orderBy: { displayName: 'asc' },
+      take: page.limit,
+      skip: page.offset,
+      select: { id: true, username: true, displayName: true, avatarPath: true, bio: true },
+    });
+    if (!req.user) return res.json(rows);
+    const visible = [];
+    for (const row of rows) {
+      if (!(await hasBlockBetween(prisma, req.user.id, row.id))) visible.push(row);
+    }
+    return res.json(visible);
+  } catch (err) {
+    log.error({ mod: 'user', reqId: req.id }, 'Error searching users:', err);
+    return res.status(500).json({ error: 'Server error' });
+  }
+});
+
 // GET /users/:id
 // Public profile. profileVisibility='private' profiles are only returned to
 // the owner and to staff (moderator/support/admin); everyone else gets 403.
@@ -1243,10 +1318,8 @@ router.get('/:id', optionalAuth, async (req, res) => {
       return res.status(404).json({ error: 'User not found' });
     }
 
-    if (!canViewProfile(req.user, user)) {
-      return res.status(403).json({ error: 'Private profile' });
-    }
-
+    // Profile identity remains discoverable. Privacy is enforced on profile
+    // content (posts), not by hiding the account itself from search.
     res.json(user);
   } catch (err) {
     log.error({ mod: 'user' }, 'Error fetching user:', err);
