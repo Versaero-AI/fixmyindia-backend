@@ -268,7 +268,7 @@ router.post('/verify-otp', bodyLimit(OTP_BODY_LIMIT), async (req, res) => {
     existingAccount = await findUserByPhone(phone, req.body?.phone);
   } catch (err) {
     countLogin('error');
-    log.error({ mod: 'auth', reqId: req.id }, 'Account lookup before sign-in failed');
+    log.error({ mod: 'auth', reqId: req.id, errorName: err?.name || 'UnknownError', errorCode: err?.code || 'unknown' }, 'Account lookup before sign-in failed');
     return res.status(500).json({ error: 'Server error' });
   }
   const needsUsername = !existingAccount?.username;
@@ -280,7 +280,7 @@ router.post('/verify-otp', bodyLimit(OTP_BODY_LIMIT), async (req, res) => {
       const taken = await prisma.user.findUnique({ where: { username: requestedUsername }, select: { id: true } });
       if (taken) return res.status(409).json({ error: 'Username already taken' });
     } catch (err) {
-      log.error({ mod: 'auth', reqId: req.id }, 'Username lookup before sign-in failed');
+      log.error({ mod: 'auth', reqId: req.id, errorName: err?.name || 'UnknownError', errorCode: err?.code || 'unknown' }, 'Username lookup before sign-in failed');
       return res.status(500).json({ error: 'Server error' });
     }
   }
