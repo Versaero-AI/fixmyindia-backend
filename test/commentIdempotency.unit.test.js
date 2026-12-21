@@ -23,12 +23,23 @@ test('comment request hash is stable and binds the post and exact text', () => {
   assert.notEqual(commentRequestHash({ ...payload, text: 'Different comment.' }), hash);
 });
 
+test('comment request hash binds replies and ordered media attachments', () => {
+  const payload = { postId: 'post-1', text: 'See this damage', parentId: 'comment-1', attachments: ['/files/a.jpg', '/files/b.gif'] };
+  const hash = commentRequestHash(payload);
+  assert.equal(commentRequestHash({ ...payload }), hash);
+  assert.notEqual(commentRequestHash({ ...payload, attachments: ['/files/a.jpg'] }), hash);
+  assert.notEqual(commentRequestHash({ ...payload, attachments: ['/files/b.gif', '/files/a.jpg'] }), hash);
+  assert.notEqual(commentRequestHash({ ...payload, parentId: null }), hash);
+});
+
 test('comment route reconciles existing keys before notification and handles unique races', () => {
   const source = fs.readFileSync(path.join(__dirname, '../src/modules/comments/comment.routes.js'), 'utf8');
   assert.match(source, /where: \{ userId_clientRequestId: \{ userId, clientRequestId \} \}/);
   assert.match(source, /existing\.clientRequestHash !== requestHash/);
   assert.match(source, /winner\.clientRequestHash !== requestHash/);
   assert.match(source, /clientRequestId: clientRequestId \|\| null/);
+  assert.match(source, /public upload owned by you/);
+  assert.match(source, /attachments: media\(comment\.attachments\)/);
   assert.ok(source.indexOf('if (existing)') < source.indexOf('await createAndPushNotifications')); 
 });
 
@@ -44,5 +55,7 @@ test('comment schema and migration enforce per-user request uniqueness', () => {
   const migration = fs.readFileSync(path.join(__dirname, '../prisma/migrations/20261220130000_add_comment_idempotency/migration.sql'), 'utf8');
   assert.match(schema, /clientRequestId\s+String\?/);
   assert.match(schema, /@@unique\(\[userId, clientRequestId\]\)/);
+  assert.match(schema, /model CommentAttachment/);
+  assert.match(schema, /commentAttachments\s+CommentAttachment\[\]/);
   assert.match(migration, /CREATE UNIQUE INDEX "Comment_userId_clientRequestId_key"/);
 });

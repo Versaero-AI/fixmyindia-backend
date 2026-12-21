@@ -19,23 +19,28 @@ const MENTION_REGEX = /@([a-z0-9_]{3,20})/gi;
 router.post('/:postId', authRequired, requireKycVerified, commentWriteLimiter, async (req, res) => {
   const userId = req.user.id;
   const postId = req.params.postId;
-  const { text, clientRequestId, parentId } = req.body;
+  const { text = '', clientRequestId, parentId } = req.body;
+  const attachments = req.body.attachments === undefined ? [] : req.body.attachments;
   let requestHash = null;
 
   if (clientRequestId !== undefined && !isValidCommentRequestId(clientRequestId)) {
     return res.status(400).json({ error: 'clientRequestId must be a valid UUID v4' });
   }
-  if (!text || text.trim().length < 2) {
-    return res.status(400).json({ error: 'Comment too short' });
+  if (!Array.isArray(attachments) || attachments.length > 4) {
+    return res.status(400).json({ error: 'A comment may contain at most 4 attachments' });
   }
-  const capErr = boundedText(text, { min: 2, max: LIMITS.commentText, name: 'text' });
-  if (capErr) {
-    return res.status(400).json({ error: capErr });
+  if ((!text || text.trim().length < 2) && attachments.length === 0) {
+    return res.status(400).json({ error: 'Add comment text or an attachment' });
+  }
+  if (typeof text !== 'string') return res.status(400).json({ error: 'text must be a string' });
+  if (text.trim().length >= 2) {
+    const capErr = boundedText(text, { min: 2, max: LIMITS.commentText, name: 'text' });
+    if (capErr) return res.status(400).json({ error: capErr });
   }
 
   try {
     if (clientRequestId) {
-      requestHash = commentRequestHash({ postId, text });
+      requestHash = commentRequestHash({ postId, text, parentId: parentId || null, attachments });
       const existing = await prisma.comment.findUnique({
         where: { userId_clientRequestId: { userId, clientRequestId } },
       });
@@ -46,6 +51,17 @@ router.post('/:postId', authRequired, requireKycVerified, commentWriteLimiter, a
         return res.json(existing);
       }
     }
+
+    const storageNames = attachments.map(item => typeof item === 'string' && /^\/files\/[A-Za-z0-9][A-Za-z0-9._-]*$/.test(item) ? item.slice(7) : null);
+    if (storageNames.some(name => !name) || new Set(storageNames).size !== storageNames.length) {
+      return res.status(400).json({ error: 'Attachments must be unique /files/<name> upload paths' });
+    }
+    const uploads = storageNames.length ? await prisma.upload.findMany({
+      where: { storageName: { in: storageNames }, visibility: 'public', ownerId: userId },
+      select: { id: true, storageName: true, mimeType: true, sizeBytes: true },
+    }) : [];
+    if (uploads.length !== storageNames.length) return res.status(400).json({ error: 'Every attachment must be a public upload owned by you' });
+    const uploadByName = new Map(uploads.map(upload => [upload.storageName, upload]));
 
     const post = await prisma.post.findFirst({
       where: { id: postId, status: 'active' },
@@ -75,8 +91,9 @@ router.post('/:postId', authRequired, requireKycVerified, commentWriteLimiter, a
         data: {
           postId,
           userId,
-          text,
+          text: text.trim(),
           parentId: parentId ? String(parentId) : null,
+          attachments: { create: storageNames.map((name, position) => ({ uploadId: uploadByName.get(name).id, position })) },
           clientRequestId: clientRequestId || null,
           clientRequestHash: requestHash,
         },
@@ -157,7 +174,8 @@ router.post('/:postId', authRequired, requireKycVerified, commentWriteLimiter, a
       log.error({ mod: 'comment', reqId: req.id }, 'comment created but notification failed:', notifyErr);
     }
 
-    res.json(comment);
+    const savedComment = await prisma.comment.findUnique({ where: { id: comment.id }, include: { attachments: { orderBy: { position: 'asc' }, select: { position: true, upload: { select: { storageName: true, mimeType: true, sizeBytes: true } } } } } });
+    res.json({ ...savedComment, attachments: savedComment.attachments.map(row => ({ position: row.position, path: '/files/' + row.upload.storageName, mimeType: row.upload.mimeType, sizeBytes: row.upload.sizeBytes })) });
   } catch (err) {
     // A concurrent retry may win the per-user request-key unique index.
     // Return that committed comment and never emit duplicate notifications.
@@ -265,12 +283,14 @@ router.get('/post/:postId', async (req, res) => {
       include: {
         user: { select: { id: true, displayName: true, username: true, avatarPath: true } },
         _count: { select: { likes: true, replies: { where: { status: 'active' } } } },
+        attachments: { orderBy: { position: 'asc' }, select: { position: true, upload: { select: { storageName: true, mimeType: true, sizeBytes: true } } } },
         likes: req.user?.id ? { where: { userId: req.user.id }, select: { id: true } } : false,
-        replies: { where: { status: 'active' }, orderBy: { createdAt: 'asc' }, include: { user: { select: { id: true, displayName: true, username: true, avatarPath: true } }, _count: { select: { likes: true } }, likes: req.user?.id ? { where: { userId: req.user.id }, select: { id: true } } : false } }
+        replies: { where: { status: 'active' }, orderBy: { createdAt: 'asc' }, include: { user: { select: { id: true, displayName: true, username: true, avatarPath: true } }, _count: { select: { likes: true } }, attachments: { orderBy: { position: 'asc' }, select: { position: true, upload: { select: { storageName: true, mimeType: true, sizeBytes: true } } } }, likes: req.user?.id ? { where: { userId: req.user.id }, select: { id: true } } : false } }
       }
     });
 
-    res.json(comments.map(({ likes, ...comment }) => ({ ...comment, likeCount: comment._count.likes, replyCount: comment._count.replies, likedByMe: Boolean(likes?.length), replies: comment.replies.map(({ likes: replyLikes, ...reply }) => ({ ...reply, likeCount: reply._count.likes, likedByMe: Boolean(replyLikes?.length) })) })));
+    const media = rows => rows.map(row => ({ position: row.position, path: '/files/' + row.upload.storageName, mimeType: row.upload.mimeType, sizeBytes: row.upload.sizeBytes }));
+    res.json(comments.map(({ likes, ...comment }) => ({ ...comment, attachments: media(comment.attachments), likeCount: comment._count.likes, replyCount: comment._count.replies, likedByMe: Boolean(likes?.length), replies: comment.replies.map(({ likes: replyLikes, ...reply }) => ({ ...reply, attachments: media(reply.attachments), likeCount: reply._count.likes, likedByMe: Boolean(replyLikes?.length) })) })));
   } catch (err) {
     log.error({ mod: 'comment' }, 'Error listing comments:', err);
     res.status(500).json({ error: 'Server error' });

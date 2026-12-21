@@ -188,26 +188,41 @@ model PostVote {
 }
 
 model Comment {
-  id        String   @id @default(uuid())
-  postId    String
-  userId    String
-  post      Post     @relation(fields: [postId], references: [id])
-  user      User     @relation(fields: [userId], references: [id])
+  id                String              @id @default(uuid())
+  postId            String
+  userId            String
+  post              Post                @relation(fields: [postId], references: [id])
+  user              User                @relation(fields: [userId], references: [id])
   text              String
   parentId          String?
-  parent            Comment?  @relation("CommentReplies", fields: [parentId], references: [id])
-  replies           Comment[] @relation("CommentReplies")
+  parent            Comment?            @relation("CommentReplies", fields: [parentId], references: [id])
+  replies           Comment[]           @relation("CommentReplies")
   likes             CommentLike[]
+  attachments       CommentAttachment[]
   clientRequestId   String?
   clientRequestHash String?
-  status            String   @default("active") // active, removed
-  createdAt         DateTime @default(now())
-  updatedAt         DateTime @updatedAt
+  status            String              @default("active") // active, removed
+  createdAt         DateTime            @default(now())
+  updatedAt         DateTime            @updatedAt
 
   @@unique([userId, clientRequestId])
   @@index([postId, createdAt])
   @@index([userId])
   @@index([parentId, createdAt])
+}
+
+model CommentAttachment {
+  id        String   @id @default(uuid())
+  commentId String
+  uploadId  String
+  position  Int      @default(0)
+  createdAt DateTime @default(now())
+  comment   Comment  @relation(fields: [commentId], references: [id], onDelete: Cascade)
+  upload    Upload   @relation(fields: [uploadId], references: [id], onDelete: Restrict)
+
+  @@unique([commentId, uploadId])
+  @@unique([commentId, position])
+  @@index([uploadId])
 }
 
 model CommentLike {
@@ -217,6 +232,7 @@ model CommentLike {
   comment   Comment  @relation(fields: [commentId], references: [id], onDelete: Cascade)
   user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
   createdAt DateTime @default(now())
+
   @@unique([commentId, userId])
   @@index([userId, createdAt])
 }
@@ -282,12 +298,12 @@ model Follow {
 }
 
 model Conversation {
-  id        String   @id @default(uuid())
-  pairKey   String?  @unique
-  status    String   @default("accepted") // pending, accepted, rejected
+  id            String   @id @default(uuid())
+  pairKey       String?  @unique
+  status        String   @default("accepted") // pending, accepted, rejected
   requestedById String?
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
 
   participants ConversationParticipant[]
   messages     Message[]
@@ -546,6 +562,7 @@ model Upload {
   initiativeContributionEvidence InitiativeContributionEvidence[]
   governmentCaseEvidence         GovernmentCaseEvent[]
   postAttachments                PostAttachment[]
+  commentAttachments             CommentAttachment[]
   voiceSubmission                VoiceSubmission?
 
   @@unique([ownerId, uploadRequestId])

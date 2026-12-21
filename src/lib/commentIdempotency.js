@@ -7,9 +7,9 @@ function isValidCommentRequestId(value) {
   return typeof value === 'string' && CLIENT_REQUEST_ID.test(value);
 }
 
-function commentRequestHash({ postId, text }) {
+function commentRequestHash({ postId, text, parentId = null, attachments = [] }) {
   return crypto.createHash('sha256')
-    .update(JSON.stringify([postId, text]))
+    .update(JSON.stringify([postId, text, parentId, attachments]))
     .digest('hex');
 }
 
