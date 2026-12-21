@@ -8,6 +8,7 @@ const { followWriteLimiter } = require('../../middleware/rateLimit');
 const { parsePagination } = require('../../lib/pagination');
 const log = require('../../lib/logger');
 const { hasBlockBetween } = require('../../lib/blocks');
+const { createAndPushNotifications } = require('../notifications/service');
 
 // POST /follow/:userId  → follow a user
 // followWriteLimiter: per-USER write budget (API-07) — POST and DELETE share
@@ -38,19 +39,42 @@ router.post('/:userId', authRequired, requireKycVerified, followWriteLimiter, as
         .json({ error: 'Follow not allowed due to block between users' });
     }
 
-    const follow = await prisma.follow.upsert({
-      where: {
-        followerId_followingId: {
-          followerId,
-          followingId,
-        },
-      },
-      update: {}, // no fields to update, just ensure it exists
-      create: {
-        followerId,
-        followingId,
-      },
-    });
+    // Create only once. A repeated follow remains idempotent and must not
+    // generate another notification for the same relationship.
+    let follow;
+    let newlyCreated = false;
+    try {
+      follow = await prisma.follow.create({ data: { followerId, followingId } });
+      newlyCreated = true;
+    } catch (createErr) {
+      if (createErr?.code !== 'P2002') throw createErr;
+      follow = await prisma.follow.findUnique({
+        where: { followerId_followingId: { followerId, followingId } },
+      });
+      if (!follow) throw createErr;
+    }
+
+    if (newlyCreated) {
+      try {
+        const actor = await prisma.user.findUnique({
+          where: { id: followerId },
+          select: { displayName: true, username: true },
+        });
+        const display = actor?.displayName || actor?.username || 'Someone';
+        await createAndPushNotifications({
+          type: 'follow',
+          actorId: followerId,
+          recipients: [followingId],
+          title: `${display} started following you`,
+          body: `${display} is now following you.`,
+          data: { followerId, deepLink: `app://profile/${followerId}` },
+        });
+      } catch (notifyErr) {
+        // The follow is already committed. Notification failure must not
+        // convert a successful follow into an apparent API failure.
+        log.error({ mod: 'follow', reqId: req.id }, 'follow created but notification failed:', notifyErr);
+      }
+    }
 
     res.json(follow);
   } catch (err) {
