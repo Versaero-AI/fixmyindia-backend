@@ -10,6 +10,7 @@ const { boundedText, LIMITS } = require('../../lib/validators');
 const log = require('../../lib/logger');
 const { hasBlockBetween } = require('../../lib/blocks');
 const { isValidCommentRequestId, commentRequestHash } = require('../../lib/commentIdempotency');
+const { allowsMention } = require('../users/mentionPolicy');
 
 // simple username pattern: @username
 const MENTION_REGEX = /@([a-z0-9_]{3,20})/gi;
@@ -165,14 +166,15 @@ router.post('/:postId', authRequired, requireKycVerified, commentWriteLimiter, a
         // Load mentioned users
         const users = await prisma.user.findMany({
           where: {
-            username: { in: Array.from(mentionedUsernames) }
+            username: { in: Array.from(mentionedUsernames) },
+            status: 'active'
           },
           select: { id: true, username: true, mentionPolicy: true, followers: { where: { followerId: userId }, select: { id: true } } }
         });
 
         // Filter out the commenter themself and the post owner if already notified (avoid duplicate)
         const mentionRecipients = users
-          .filter(u => u.id !== userId && u.id !== post.userId && (u.mentionPolicy === 'everyone' || (u.mentionPolicy === 'following' && u.followers.length > 0)))
+          .filter(u => u.id !== userId && u.id !== post.userId && allowsMention(u.mentionPolicy, u.followers.length > 0))
           .map(u => u.id);
 
         if (mentionRecipients.length > 0) {

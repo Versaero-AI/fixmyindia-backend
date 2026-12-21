@@ -11,6 +11,7 @@ const { publicPostView } = require('../../lib/locationPrivacy');
 const log = require('../../lib/logger');
 const { createPrivilegedAudit } = require('../../lib/privilegedAudit');
 const { createAndPushNotifications } = require('../notifications/service');
+const { allowsMention } = require('../users/mentionPolicy');
 const MENTION_REGEX = /@([a-z0-9_]{3,20})/gi;
 
 // PRIV-03: the reported target must actually exist. targetId is a bare
@@ -86,10 +87,10 @@ router.post('/report', authRequired, requireKycVerified, reportLimiter, async (r
           const mentioned = await prisma.user.findMany({
             where: { username: { in: names }, status: 'active', NOT: { id: reporterId },
               OR: [{ mentionPolicy: 'everyone' }, { mentionPolicy: 'following', followers: { some: { followerId: reporterId } } }] },
-            select: { id: true },
+            select: { id: true, mentionPolicy: true, followers: { where: { followerId: reporterId }, select: { id: true } } },
           });
           if (mentioned.length) await createAndPushNotifications({
-            type: 'mention', actorId: reporterId, recipients: mentioned.map(u => u.id),
+            type: 'mention', actorId: reporterId, recipients: mentioned.filter(u => allowsMention(u.mentionPolicy, u.followers.length > 0)).map(u => u.id),
             title: 'You were mentioned in a report', body: 'Someone mentioned you in a report note.',
             data: { reportId: report.id, targetType, targetId, deepLink: `app://report/${report.id}` },
           });

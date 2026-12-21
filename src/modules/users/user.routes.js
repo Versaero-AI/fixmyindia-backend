@@ -1,6 +1,7 @@
 // src/modules/users/user.routes.js
 const express = require('express');
 const router = express.Router();
+const { allowsMention } = require('./mentionPolicy');
 const crypto = require('crypto');
 const prisma = require('../../config/prisma');
 const { authRequired, optionalAuth } = require('../../middleware/auth');
@@ -386,10 +387,13 @@ router.get('/mention-suggestions', authRequired, async (req, res) => {
           { mentionPolicy: 'following', followers: { some: { followerId: req.user.id } } },
         ],
       },
-      select: { id: true, username: true, displayName: true, avatarPath: true },
+      select: { id: true, username: true, displayName: true, avatarPath: true, mentionPolicy: true, followers: { where: { followerId: req.user.id }, select: { id: true } } },
       orderBy: { username: 'asc' }, take: 10,
     });
-    res.json(users);
+    const visibleUsers = users
+      .filter(user => allowsMention(user.mentionPolicy, user.followers?.length > 0))
+      .map(({ id, username, displayName, avatarPath }) => ({ id, username, displayName, avatarPath }));
+    res.json(visibleUsers);
   } catch (err) {
     log.error({ mod: 'user', reqId: req.id }, 'Mention suggestions failed:', err);
     res.status(500).json({ error: 'Server error' });
