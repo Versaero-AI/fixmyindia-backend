@@ -192,7 +192,10 @@ before(async () => {
     env: {
       ...process.env,
       DATABASE_URL: TEST_DATABASE_URL,
-      PORT: String(PORT)
+      PORT: String(PORT),
+      // Integration tests assert the deterministic dev fallback log. Never
+      // inherit a live WhatsApp bridge from the developer's shell/.env.
+      ENABLE_WHATSAPP: 'false'
     },
     stdio: ['ignore', 'pipe', 'pipe']
   });
@@ -330,13 +333,19 @@ test('DB-M4: concurrent direct-conversation creation converges on one canonical 
     })
   ]);
 
-  assert.ok([200, 201].includes(fromReporter.status), JSON.stringify(fromReporter.body));
-  assert.ok([200, 201].includes(fromVoter.status), JSON.stringify(fromVoter.body));
-  assert.equal(fromReporter.body.id, fromVoter.body.id);
+  // Depending on the interleaving, the losing request either observes the
+  // pending pair and receives the intentional 409, or loses the unique-index
+  // race and receives the canonical row. Both outcomes must leave one thread.
+  assert.ok([200, 201, 409].includes(fromReporter.status), JSON.stringify(fromReporter.body));
+  assert.ok([200, 201, 409].includes(fromVoter.status), JSON.stringify(fromVoter.body));
 
   const pairKey = canonicalConversationPair(U.reporter.id, U.voter.id);
-  const rows = await prisma.conversation.findMany({ where: { pairKey }, select: { id: true } });
+  const rows = await prisma.conversation.findMany({ where: { pairKey }, select: { id: true, status: true } });
   assert.equal(rows.length, 1);
+  assert.equal(rows[0].status, 'pending');
+  for (const response of [fromReporter, fromVoter]) {
+    if ([200, 201].includes(response.status)) assert.equal(response.body.id, rows[0].id);
+  }
   created.conversations.push(rows[0].id);
 });
 

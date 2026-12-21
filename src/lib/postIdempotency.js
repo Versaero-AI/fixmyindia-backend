@@ -20,6 +20,9 @@ function postRequestHash({
   pincode,
   isAnonymous,
   voiceSubmissionId = null,
+  evidenceMetadata = [],
+  incidentAddress = "",
+  locationSource = "gps_captured",
 }) {
   const canonical = JSON.stringify([
     imageUrl,
@@ -33,6 +36,9 @@ function postRequestHash({
     pincode || null,
     Boolean(isAnonymous),
     voiceSubmissionId,
+    evidenceMetadata,
+    incidentAddress,
+    locationSource,
   ]);
   return crypto.createHash('sha256').update(canonical).digest('hex');
 }

@@ -12,6 +12,41 @@ const { canViewProfile } = require('../../lib/profilePrivacy');
 const { hasBlockBetween } = require('../../lib/blocks');
 const { rankDuplicateCandidates } = require('../../lib/duplicateDetection');
 const log = require('../../lib/logger');
+const { publishUserEvent } = require('../../lib/redis');
+const { validateEvidenceMetadata } = require('../../lib/evidenceMetadata');
+
+// Deliver report invalidations only to active government accounts whose
+// admin-assigned jurisdiction matches the report. Events contain identifiers
+// only; clients refetch through the existing permission-checked API.
+async function publishGovernmentReportInvalidation(post) {
+  try {
+    const norm = value => String(value || '').trim().toLocaleLowerCase('en-IN');
+    const state = norm(post.state);
+    const district = norm(post.district);
+    if (!state || state === 'unknown') return;
+    const officers = await prisma.user.findMany({
+      where: {
+        role: 'govt',
+        status: 'active',
+        govtState: { equals: post.state, mode: 'insensitive' }
+      },
+      select: { id: true, govtState: true, govtDistrict: true }
+    });
+    const recipients = officers.filter(officer =>
+      norm(officer.govtState) === state &&
+      (!norm(officer.govtDistrict) || norm(officer.govtDistrict) === district)
+    );
+    await Promise.allSettled(recipients.map(officer => publishUserEvent(officer.id, {
+      type: 'domain_invalidation',
+      domain: 'post',
+      action: 'report_created',
+      postId: post.id,
+      ts: Date.now()
+    })));
+  } catch (err) {
+    log.warn({ mod: 'post' }, 'Report committed but government realtime invalidation failed:', err);
+  }
+}
 
 // India bounds (approx)
 function isInsideIndia(lat, lng) {
@@ -47,6 +82,9 @@ router.post('/', authRequired, requireKycVerified, postWriteLimiter, async (req,
       district,
       pincode,
       isAnonymous,
+      evidenceMetadata,
+      incidentAddress = "",
+      locationSource = "gps_captured",
     } = req.body;
 
     if (!imageUrl || !description || !category || lat == null || lng == null) {
@@ -83,6 +121,17 @@ router.post('/', authRequired, requireKycVerified, postWriteLimiter, async (req,
     if (attachmentPaths.some(item => typeof item !== 'string' || !/^\/files\/[A-Za-z0-9][A-Za-z0-9._-]*$/.test(item))) {
       return res.status(400).json({ error: 'Every attachment must be a /files/<name> upload path' });
     }
+    if (evidenceMetadata !== undefined) {
+      const evidenceError = validateEvidenceMetadata(evidenceMetadata, attachmentPaths.length);
+      if (evidenceError) return res.status(400).json({ error: evidenceError });
+    }
+    if (typeof incidentAddress !== 'string' || incidentAddress.length > 500) {
+      return res.status(400).json({ error: 'incidentAddress must be a string of at most 500 characters' });
+    }
+    if (!['gps_captured', 'user_corrected_address', 'map_selected'].includes(locationSource)) {
+      return res.status(400).json({ error: 'locationSource is invalid' });
+    }
+
     const storageNames = attachmentPaths.map(item => item.slice(7));
     if (new Set(storageNames).size !== storageNames.length) {
       return res.status(400).json({ error: 'Duplicate attachments are not allowed' });
@@ -137,6 +186,9 @@ router.post('/', authRequired, requireKycVerified, postWriteLimiter, async (req,
         pincode,
         isAnonymous: finalIsAnonymous,
         voiceSubmissionId: voiceSubmissionId || null,
+        evidenceMetadata: evidenceMetadata || [],
+        incidentAddress,
+        locationSource,
       });
       const existing = await prisma.post.findUnique({
         where: { userId_clientRequestId: { userId, clientRequestId } },
@@ -211,6 +263,9 @@ router.post('/', authRequired, requireKycVerified, postWriteLimiter, async (req,
           voiceSubmissionId: confirmedVoiceSubmission ? confirmedVoiceSubmission.id : null,
           clientRequestId: clientRequestId || null,
           clientRequestHash,
+          evidenceMetadata: evidenceMetadata || undefined,
+          incidentAddress: incidentAddress || null,
+          locationSource,
         },
         select: { id: true }
       });
@@ -246,6 +301,8 @@ router.post('/', authRequired, requireKycVerified, postWriteLimiter, async (req,
     // get logged, cached and screenshotted, so the precise point is not
     // echoed here. The author retrieves the original coordinates on demand
     // from GET /posts/:id as the authenticated owner (ownerPostView).
+    // Realtime is best-effort and must never add latency to report creation.
+    void publishGovernmentReportInvalidation(post);
     res.json(publicPostView(post));
   } catch (err) {
     if (clientRequestId && clientRequestHash && err && err.code === 'P2002') {
@@ -331,6 +388,14 @@ router.get('/duplicates', sensitiveLimiter, async (req, res) => {
         }
       }
     });
+    const supportCounts = posts.length
+      ? await prisma.postVote.groupBy({
+          by: ['postId'],
+          where: { postId: { in: posts.map(post => post.id) }, voteType: 1 },
+          _count: { _all: true },
+        })
+      : [];
+    const supportCountByPost = new Map(supportCounts.map(row => [row.postId, row._count._all]));
     const candidates = rankDuplicateCandidates(posts, {
       lat, lng,
       category: req.query.category,
@@ -339,7 +404,10 @@ router.get('/duplicates', sensitiveLimiter, async (req, res) => {
       maxResults: 5
     });
     return res.json(candidates.map(({ post, score }) => ({
-      ...publicPostView(post),
+      ...publicPostView({
+        ...post,
+        _count: { ...post._count, votes: supportCountByPost.get(post.id) ?? 0 },
+      }),
       duplicateScore: score
     })));
   } catch (err) {
@@ -349,8 +417,8 @@ router.get('/duplicates', sensitiveLimiter, async (req, res) => {
 });
 
 // GET /posts/user/:userId?limit=&offset=
-// Public profile activity. Private-profile and symmetric block rules match
-// GET /users/:id and the follow lists. Anonymous reports remain sanitised.
+// Profile activity. Private profiles expose no posts to non-owners/non-staff.
+// Anonymous posts are visible only to their owner and administrators.
 router.get('/user/:userId', optionalAuth, async (req, res) => {
   try {
     const owner = await prisma.user.findUnique({
@@ -361,26 +429,48 @@ router.get('/user/:userId', optionalAuth, async (req, res) => {
     if (req.user && await hasBlockBetween(prisma, req.user.id, owner.id)) {
       return res.status(404).json({ error: 'User not found' });
     }
-    if (!canViewProfile(req.user, owner)) {
-      return res.status(403).json({ error: 'Private profile' });
+    const isOwner = !!req.user && req.user.id === owner.id;
+    const role = String(req.user?.role || '').toLowerCase();
+    const isStaff = ['moderator', 'support', 'admin'].includes(role);
+    const isAdmin = role === 'admin';
+    if (owner.profileVisibility === 'private' && !isOwner && !isStaff) {
+      return res.json([]);
     }
+    const canSeeAnonymous = isOwner || isAdmin;
     const page = parsePagination(req.query, { defaultLimit: 20 });
     if (!page.ok) return res.status(400).json({ error: page.error });
     const posts = await prisma.post.findMany({
-      where: { status: 'active', userId: owner.id },
+      where: { status: 'active', userId: owner.id, ...(canSeeAnonymous ? {} : { isAnonymous: false }) },
       orderBy: { createdAt: 'desc' },
       take: page.limit,
       skip: page.offset,
       include: {
         user: { select: { id: true, displayName: true, username: true, avatarPath: true } },
         _count: { select: { votes: true, comments: true } },
+        ...(req.user ? { votes: { where: { userId: req.user.id }, select: { voteType: true }, take: 1 } } : {}),
         attachments: {
           orderBy: { position: 'asc' },
           select: { position: true, upload: { select: { storageName: true, mimeType: true, sizeBytes: true } } },
         },
       },
     });
-    return res.json(posts.map(publicPostView));
+    const supportCounts = posts.length
+      ? await prisma.postVote.groupBy({
+          by: ['postId'],
+          where: { postId: { in: posts.map(post => post.id) }, voteType: 1 },
+          _count: { _all: true },
+        })
+      : [];
+    const supportCountByPost = new Map(supportCounts.map(row => [row.postId, row._count._all]));
+    return res.json(posts.map(post => {
+      const safe = canSeeAnonymous ? ownerPostView(post) : publicPostView(post);
+      const { votes, ...publicFields } = safe;
+      return {
+        ...publicFields,
+        _count: { ...safe._count, votes: supportCountByPost.get(post.id) ?? 0 },
+        ...(req.user ? { myVote: votes?.[0]?.voteType ?? null } : {}),
+      };
+    }));
   } catch (err) {
     log.error({ mod: 'post', reqId: req.id }, 'Error listing profile reports:', err);
     return res.status(500).json({ error: 'Server error' });
@@ -406,13 +496,30 @@ router.get('/following', authRequired, async (req, res) => {
       include: {
         user: { select: { id: true, displayName: true, username: true, avatarPath: true } },
         _count: { select: { votes: true, comments: true } },
+        votes: { where: { userId: req.user.id }, select: { voteType: true }, take: 1 },
         attachments: {
           orderBy: { position: 'asc' },
           select: { position: true, upload: { select: { storageName: true, mimeType: true, sizeBytes: true } } },
         },
       },
     });
-    return res.json(posts.map(publicPostView));
+    const supportCounts = posts.length
+      ? await prisma.postVote.groupBy({
+          by: ['postId'],
+          where: { postId: { in: posts.map(post => post.id) }, voteType: 1 },
+          _count: { _all: true },
+        })
+      : [];
+    const supportCountByPost = new Map(supportCounts.map(row => [row.postId, row._count._all]));
+    return res.json(posts.map(post => {
+      const safe = publicPostView(post);
+      const { votes, ...publicFields } = safe;
+      return {
+        ...publicFields,
+        _count: { ...safe._count, votes: supportCountByPost.get(post.id) ?? 0 },
+        myVote: votes?.[0]?.voteType ?? null,
+      };
+    }));
   } catch (err) {
     log.error({ mod: 'post', reqId: req.id }, 'Error listing followed-account reports:', err);
     return res.status(500).json({ error: 'Server error' });
@@ -420,7 +527,7 @@ router.get('/following', authRequired, async (req, res) => {
 });
 
 // GET /posts?district=&state=&sort=&limit=&offset=
-router.get('/', async (req, res) => {
+router.get('/', optionalAuth, async (req, res) => {
   try {
     const { district, state, sort = 'recent' } = req.query;
 
@@ -457,6 +564,7 @@ router.get('/', async (req, res) => {
         _count: {
           select: { votes: true, comments: true },
         },
+        ...(req.user ? { votes: { where: { userId: req.user.id }, select: { voteType: true }, take: 1 } } : {}),
         attachments: {
           orderBy: { position: 'asc' },
           select: {
@@ -467,16 +575,31 @@ router.get('/', async (req, res) => {
       },
     });
 
-    // Mask author info for anonymous posts (and avoid leaking userId).
-    // Shared helper (src/lib/postSanitizer.js) — identical behaviour to the
-    // previous inline version, now also used by the create response and the
-    // government listing so the paths cannot drift apart.
-    //
-    // LOC-2 (location privacy): the public feed additionally receives
-    // APPROXIMATE coordinates for anonymous posts (src/lib/locationPrivacy.js)
-    // so the precise point of an anonymous report is never world-readable.
-    // Non-anonymous posts are byte-identical to before.
-    const safePosts = posts.map(publicPostView);
+    // Support counts represent positive support votes only, not every vote
+    // record. Aggregate once for the page to avoid per-post queries.
+    const supportCounts = posts.length
+      ? await prisma.postVote.groupBy({
+          by: ['postId'],
+          where: { postId: { in: posts.map(post => post.id) }, voteType: 1 },
+          _count: { _all: true },
+        })
+      : [];
+    const supportCountByPost = new Map(supportCounts.map(row => [row.postId, row._count._all]));
+
+    // Mask author info for anonymous posts and attach only the current caller's
+    // own vote state. Never expose other users' vote records.
+    const safePosts = posts.map(post => {
+      const safe = publicPostView(post);
+      const { votes, ...publicFields } = safe;
+      const isOwner = !!(req.user && req.user.id === post.userId);
+      const canDelete = !!(req.user && (isOwner || req.user.role === 'admin'));
+      return {
+        ...publicFields,
+        _count: { ...safe._count, votes: supportCountByPost.get(post.id) ?? 0 },
+        ...(req.user ? { myVote: votes?.[0]?.voteType ?? null } : {}),
+        canDelete,
+      };
+    });
 
     res.json(safePosts);
   } catch (err) {
@@ -488,9 +611,17 @@ router.get('/', async (req, res) => {
 // DELETE /posts/:id — owner-only soft delete. Non-active states stay hidden from feed/detail.
 router.delete('/:id', authRequired, postWriteLimiter, async (req, res) => {
   try {
+    const isAdmin = req.user.role === 'admin';
     const result = await prisma.post.updateMany({
-      where: { id: req.params.id, userId: req.user.id, status: 'active' },
-      data: { status: 'deleted' },
+      where: {
+        id: req.params.id,
+        ...(isAdmin ? {} : { userId: req.user.id }),
+        status: isAdmin ? { not: 'deleted' } : 'active',
+      },
+      data: {
+        status: 'deleted',
+        reasonRemoved: isAdmin ? 'Removed by administrator' : 'Removed by author',
+      },
     });
     if (result.count !== 1) return res.status(404).json({ error: 'Post not found' });
     return res.json({ success: true, id: req.params.id, status: 'deleted' });
@@ -561,6 +692,7 @@ router.get('/:id', optionalAuth, async (req, res) => {
         _count: {
           select: { votes: true, comments: true },
         },
+        ...(req.user ? { votes: { where: { userId: req.user.id }, select: { voteType: true }, take: 1 } } : {}),
         attachments: {
           orderBy: { position: 'asc' },
           select: {
@@ -582,7 +714,16 @@ router.get('/:id', optionalAuth, async (req, res) => {
     // owner of this very post. Everyone else sees the 2-dp approximation.
     // Non-anonymous posts are identical on both branches.
     const isOwner = !!(req.user && req.user.id === post.userId);
-    res.json(isOwner ? ownerPostView(post) : publicPostView(post));
+    const supportCount = await prisma.postVote.count({ where: { postId: post.id, voteType: 1 } });
+    const safe = isOwner ? ownerPostView(post) : publicPostView(post);
+    const { votes, ...publicFields } = safe;
+    const canDelete = !!(req.user && (isOwner || req.user.role === 'admin'));
+    return res.json({
+      ...publicFields,
+      _count: { ...safe._count, votes: supportCount },
+      ...(req.user ? { myVote: votes?.[0]?.voteType ?? null } : {}),
+      canDelete,
+    });
   } catch (err) {
     log.error({ mod: 'post' }, 'Error fetching post:', err);
     res.status(500).json({ error: 'Server error' });

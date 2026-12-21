@@ -177,7 +177,7 @@ function findUserByPhone(phone, rawPhone) {
 // The loser gets P2002 (User.phone is @unique) and RE-FETCHES the winner's
 // row instead of failing the login with a 500. `client` is injectable so the
 // race path is unit-testable without a real database.
-async function findOrCreateUserByPhone(phone, rawPhone, client = prisma) {
+async function findOrCreateUserByPhone(phone, rawPhone, client = prisma, username = null) {
   const where = { phone: { in: [phone, rawPhone].filter(Boolean) } };
 
   const existing = await client.user.findFirst({ where });
@@ -187,7 +187,8 @@ async function findOrCreateUserByPhone(phone, rawPhone, client = prisma) {
     return await client.user.create({
       data: {
         phone,
-        displayName: `User${phone.slice(-4)}`
+        displayName: `User${phone.slice(-4)}`,
+        ...(username ? { username } : {}),
       }
     });
   } catch (err) {
@@ -252,9 +253,36 @@ router.post('/request-otp', bodyLimit(OTP_BODY_LIMIT), async (req, res) => {
 router.post('/verify-otp', bodyLimit(OTP_BODY_LIMIT), async (req, res) => {
   const phone = normalizePhone(req.body?.phone);
   const otp = req.body?.otp != null ? String(req.body.otp).trim() : '';
+  const requestedUsername = typeof req.body?.username === 'string'
+    ? req.body.username.trim().toLowerCase()
+    : '';
 
   if (!phone || !otp) {
     return res.status(400).json({ error: 'Phone & OTP required' });
+  }
+
+  // First-time accounts must claim an available public username before the
+  // OTP is consumed. Existing users continue to sign in with phone + OTP.
+  let existingAccount;
+  try {
+    existingAccount = await findUserByPhone(phone, req.body?.phone);
+  } catch (err) {
+    countLogin('error');
+    log.error({ mod: 'auth', reqId: req.id }, 'Account lookup before sign-in failed');
+    return res.status(500).json({ error: 'Server error' });
+  }
+  const needsUsername = !existingAccount?.username;
+  if (needsUsername) {
+    if (!requestedUsername || !/^[a-z0-9_]{3,20}$/.test(requestedUsername)) {
+      return res.status(400).json({ error: 'New accounts need a username (3–20 lowercase letters, numbers or underscores).' });
+    }
+    try {
+      const taken = await prisma.user.findUnique({ where: { username: requestedUsername }, select: { id: true } });
+      if (taken) return res.status(409).json({ error: 'Username already taken' });
+    } catch (err) {
+      log.error({ mod: 'auth', reqId: req.id }, 'Username lookup before sign-in failed');
+      return res.status(500).json({ error: 'Server error' });
+    }
   }
 
   let result;
@@ -284,8 +312,17 @@ router.post('/verify-otp', bodyLimit(OTP_BODY_LIMIT), async (req, res) => {
   // (DB-03) instead of one request failing with a 500.
   let user;
   try {
-    user = await findOrCreateUserByPhone(phone, req.body?.phone);
+    user = await findOrCreateUserByPhone(phone, req.body?.phone, prisma, existingAccount ? null : requestedUsername);
+    if (existingAccount && needsUsername) {
+      user = await prisma.user.update({
+        where: { id: existingAccount.id },
+        data: { username: requestedUsername },
+      });
+    }
   } catch (err) {
+    if (err?.code === 'P2002') {
+      return res.status(409).json({ error: 'Username already taken. Choose another username.' });
+    }
     // OBS-02: an unexpected failure is a signal, not a silent 500 — count it
     // and rethrow so the documented 500 path (global handler) is unchanged.
     countLogin('error');

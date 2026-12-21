@@ -6,6 +6,25 @@ datasource db {
   provider = "postgresql"
 }
 
+model PlatformSetting {
+  key         String   @id
+  value       Json
+  updatedById String?
+  updatedAt   DateTime @updatedAt
+}
+
+model ProviderUsageEvent {
+  id        String   @id @default(uuid())
+  provider  String
+  operation String
+  status    String
+  costPaise Int      @default(0)
+  createdAt DateTime @default(now())
+
+  @@index([provider, createdAt])
+  @@index([status, createdAt])
+}
+
 model User {
   id                String  @id @default(uuid())
   phone             String  @unique
@@ -165,6 +184,10 @@ model Post {
   voiceSubmission   VoiceSubmission?      @relation(fields: [voiceSubmissionId], references: [id], onDelete: SetNull)
   clientRequestId   String?
   clientRequestHash String?
+  // Exact per-photo capture metadata is retained privately for evidence review.
+  evidenceMetadata  Json?
+  incidentAddress   String?
+  locationSource    String                @default("gps_captured")
 
   @@unique([userId, clientRequestId])
   @@index([status, createdAt])
@@ -186,11 +209,11 @@ model PostVote {
 }
 
 model Comment {
-  id        String   @id @default(uuid())
-  postId    String
-  userId    String
-  post      Post     @relation(fields: [postId], references: [id])
-  user      User     @relation(fields: [userId], references: [id])
+  id                String   @id @default(uuid())
+  postId            String
+  userId            String
+  post              Post     @relation(fields: [postId], references: [id])
+  user              User     @relation(fields: [userId], references: [id])
   text              String
   clientRequestId   String?
   clientRequestHash String?
@@ -264,13 +287,17 @@ model Follow {
 }
 
 model Conversation {
-  id        String   @id @default(uuid())
-  pairKey   String?  @unique
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
+  id            String   @id @default(uuid())
+  pairKey       String?  @unique
+  status        String   @default("accepted") // pending, accepted, rejected
+  requestedById String?
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
 
   participants ConversationParticipant[]
   messages     Message[]
+
+  @@index([status, updatedAt])
 }
 
 model ConversationParticipant {

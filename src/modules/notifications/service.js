@@ -148,14 +148,30 @@ async function pushExistingNotificationRow(notificationRow) {
   if (!notificationRow || !notificationRow.userId) return false;
 
   const uId = notificationRow.userId;
+  const notificationTitles = {
+    kyc_review: 'Identity verification',
+    kyc_appeal_review: 'KYC appeal reviewed',
+    message_request: 'New message request',
+    dm: 'New message',
+    follow: 'New follower',
+    comment: 'New comment',
+    reply: 'New reply',
+    mention: 'You were mentioned',
+  };
+  const readableType = String(notificationRow.type || 'activity')
+    .replace(/[_-]+/g, ' ')
+    .replace(/\b\w/g, letter => letter.toUpperCase());
+  const messageData = notificationRow.data && typeof notificationRow.data === 'object'
+    ? notificationRow.data
+    : {};
   const payload = {
     type: 'notification',
     notificationType: notificationRow.type,
     actorId: (notificationRow.data && notificationRow.data.actorId) || null,
     conversationId: (notificationRow.data && notificationRow.data.conversationId) || null,
     messageId: (notificationRow.data && notificationRow.data.messageId) || null,
-    title: (notificationRow.data && notificationRow.data.title) || notificationRow.message || null,
-    body: (notificationRow.data && notificationRow.data.body) || notificationRow.message || null,
+    title: messageData.title || notificationTitles[notificationRow.type] || readableType,
+    body: messageData.body || notificationRow.message || 'You have a new update.',
     data: notificationRow.data,
     ts: notificationRow.createdAt ? new Date(notificationRow.createdAt).getTime() : Date.now()
   };

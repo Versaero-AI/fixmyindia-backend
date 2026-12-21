@@ -15,7 +15,8 @@ test('legacy government status updates lock the post and validate lifecycle evid
   assert.match(block, /canTransitionGovernmentStatus\(previousStatus, govtStatus, events, nextNote\)/);
   assert.doesNotMatch(block, /tx\.notification\.create\(/);
   assert.match(block, /createPrivilegedAudit\(tx, req/);
-  assert.match(block, /postVote\.findMany\(/);
+  assert.match(block, /postStakeholderIds\(postId, result\.post\.userId\)/);
+  assert.match(block, /publishPostInvalidation\(postId, recipients, 'govt_status_changed'\)/);
   assert.match(block, /createAndPushNotifications\(/);
   assert.ok(block.indexOf('createAndPushNotifications') > block.indexOf('return { post }'), 'notifications run after the status transaction commits');
 });
@@ -32,4 +33,15 @@ test('independent resolution verification is serialized and updates the public s
   assert.match(block, /createPrivilegedAudit\(tx, req/);
   assert.match(block, /createAndPushNotifications\(/);
   assert.ok(block.indexOf('createAndPushNotifications') > block.indexOf('return { row }'), 'notifications run after the verification transaction commits');
+});
+
+test('government realtime invalidations are user-scoped and contain no voter identity or location', () => {
+  assert.match(source, /async function publishPostInvalidation\(postId, recipients, action\)/);
+  assert.match(source, /type: 'domain_invalidation',[\s\S]*?domain: 'post',[\s\S]*?action,[\s\S]*?postId,[\s\S]*?ts: Date\.now\(\)/);
+  assert.match(source, /async function postStakeholderIds\(postId, ownerId\)/);
+  assert.match(source, /where: \{ postId \},[\s\S]*?select: \{ userId: true \}/);
+  const helperStart = source.indexOf('async function publishPostInvalidation');
+  const helperEnd = source.indexOf('async function postStakeholderIds', helperStart);
+  const helper = source.slice(helperStart, helperEnd);
+  assert.doesNotMatch(helper, /latitude|longitude|voterId|userId:/i);
 });

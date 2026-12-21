@@ -2,7 +2,7 @@
 const express = require('express');
 const router = express.Router();
 const prisma = require('../../config/prisma');
-const { authRequired, requireKycVerified , requireRole } = require('../../middleware/auth');
+const { authRequired, requireKycVerified, requireAnyRole, requireRole } = require('../../middleware/auth');
 const { reportLimiter } = require('../../middleware/rateLimit');
 const { parsePagination } = require('../../lib/pagination');
 const { boundedText, LIMITS } = require('../../lib/validators');
@@ -10,6 +10,30 @@ const { isUniqueViolation, isRecordMissing } = require('../../lib/prismaErrors')
 const { publicPostView } = require('../../lib/locationPrivacy');
 const log = require('../../lib/logger');
 const { createPrivilegedAudit } = require('../../lib/privilegedAudit');
+const { publishUserEvent } = require('../../lib/redis');
+
+// Moderation queues are private workspaces. Fan out only data-free
+// invalidations to moderator/admin accounts; clients refetch via the
+// permission-checked queue endpoint.
+async function publishModerationInvalidation(action, reportId, reporterId = null) {
+  try {
+    const staff = await prisma.user.findMany({
+      where: { role: { in: ['moderator', 'admin'] }, status: 'active' },
+      select: { id: true }
+    });
+    const recipients = new Set(staff.map(user => user.id));
+    if (reporterId) recipients.add(reporterId);
+    await Promise.allSettled([...recipients].map(userId => publishUserEvent(userId, {
+      type: 'domain_invalidation',
+      domain: 'moderation',
+      action,
+      reportId,
+      ts: Date.now()
+    })));
+  } catch (err) {
+    log.warn({ mod: 'moderation' }, 'Moderation committed but realtime invalidation failed:', err);
+  }
+}
 
 // PRIV-03: the reported target must actually exist. targetId is a bare
 // String in the schema (no FK), so the check is per targetType here. A
@@ -76,6 +100,8 @@ router.post('/report', authRequired, requireKycVerified, reportLimiter, async (r
       },
     });
 
+    // Best-effort notification; never delay or fail a successful report.
+    void publishModerationInvalidation('report_created', report.id);
     res.json(report);
   } catch (err) {
     // DB-04: @@unique([reporterId, targetType, targetId]) — one report per
@@ -107,7 +133,7 @@ router.post('/report', authRequired, requireKycVerified, reportLimiter, async (r
 // GET /moderation/reports (later: only for moderators)
 // API-02: paginated (default 50, cap 100) — the pending queue was
 // unbounded, so report spam could make it unusable (PRIV-03 impact).
-router.get('/reports', authRequired, requireRole('MODERATOR'), async (req, res) => {
+router.get('/reports', authRequired, requireAnyRole(['moderator', 'admin']), async (req, res) => {
   const page = parsePagination(req.query, { defaultLimit: 50 });
   if (!page.ok) {
     return res.status(400).json({ error: page.error });
@@ -187,7 +213,7 @@ const RESOLVE_ACTIONS = {
 
 // POST /moderation/reports/:id/resolve
 // { action: 'approve_post'|'remove_post'|'remove_comment'|'ban_user', note? }
-router.post('/reports/:id/resolve', authRequired, requireRole('MODERATOR'), async (req, res) => {
+router.post('/reports/:id/resolve', authRequired, requireRole('moderator'), async (req, res) => {
   const moderatorId = req.user.id;
   const reportId = req.params.id;
   const { action, note } = req.body;
@@ -319,6 +345,9 @@ router.post('/reports/:id/resolve', authRequired, requireRole('MODERATOR'), asyn
     // Exact coordinates for an anonymous post are NOT revealed here.
     const safeTarget =
       report.targetType === 'post' ? publicPostView(outcome.targetUpdated) : outcome.targetUpdated;
+
+    // Refresh the private queue without disclosing moderator notes or target details.
+    void publishModerationInvalidation('report_resolved', report.id);
 
     res.json({
       report: outcome.report,

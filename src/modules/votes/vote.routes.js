@@ -6,6 +6,7 @@ const { authRequired, requireKycVerified } = require('../../middleware/auth');
 const { isNotFound } = require('../../lib/prismaErrors');
 const { voteWriteLimiter } = require('../../middleware/rateLimit');
 const log = require('../../lib/logger');
+const { publishUserEvent } = require('../../lib/redis');
 
 // POST /votes/:postId  { vote: 1 | -1 }
 // voteWriteLimiter: per-USER write budget (API-07) — keyed by account after
@@ -26,7 +27,7 @@ router.post('/:postId', authRequired, requireKycVerified, voteWriteLimiter, asyn
     // (Phase 2 finding API-01).
     const post = await prisma.post.findFirst({
       where: { id: postId, status: 'active' },
-      select: { id: true }
+      select: { id: true, userId: true }
     });
     if (!post) {
       return res.status(404).json({ error: 'Post not found' });
@@ -47,14 +48,31 @@ router.post('/:postId', authRequired, requireKycVerified, voteWriteLimiter, asyn
         create: { postId, userId, voteType: vote },
       });
 
-      const agg = await tx.postVote.aggregate({
-        where: { postId },
-        _sum: { voteType: true },
-      });
-      return agg._sum.voteType || 0;
+      const [agg, voteCount] = await Promise.all([
+        tx.postVote.aggregate({ where: { postId }, _sum: { voteType: true } }),
+        tx.postVote.count({ where: { postId, voteType: 1 } }),
+      ]);
+      return { score: agg._sum.voteType || 0, voteCount };
     });
     if (result === null) return res.status(404).json({ error: 'Post not found' });
-    return res.json({ postId, score: result });
+    // Votes change the public score without creating a notification. Send a
+    // private, data-free invalidation to the report owner so their feed/profile
+    // refreshes immediately on every connected device. Redis stream replay
+    // also covers an owner who reconnects after the vote.
+    if (post.userId && post.userId !== userId) {
+      try {
+        await publishUserEvent(post.userId, {
+          type: 'domain_invalidation',
+          domain: 'post',
+          action: 'vote_changed',
+          postId,
+          ts: Date.now(),
+        });
+      } catch (publishError) {
+        log.warn({ mod: 'vote', reqId: req.id }, 'vote committed but realtime invalidation failed:', publishError);
+      }
+    }
+    return res.json({ postId, score: result.score, voteCount: result.voteCount });
   } catch (err) {
     // Belt-and-braces: the post can be deleted between the check and the
     // upsert (P2003), or the id may be malformed (P2023) — both are 404s.

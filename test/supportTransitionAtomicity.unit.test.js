@@ -9,6 +9,7 @@ const errorsPath = require.resolve('../src/lib/prismaErrors');
 const validatorsPath = require.resolve('../src/lib/validators');
 const logPath = require.resolve('../src/lib/logger');
 const auditPath = require.resolve('../src/lib/privilegedAudit');
+const redisPath = require.resolve('../src/lib/redis');
 
 function load({ current = { userId: 'user-1', status: 'open', assignedToId: null }, changed = 1 } = {}) {
   const writes = { updates: [], notifications: [], audits: [] };
@@ -31,6 +32,8 @@ function load({ current = { userId: 'user-1', status: 'open', assignedToId: null
   stubModule(validatorsPath, { boundedText: () => null, LIMITS: { supportSubject: { min: 5, max: 200 }, supportCategory: 40, supportText: { min: 2, max: 5000 } } });
   stubModule(logPath, { error() {} });
   stubModule(auditPath, { createPrivilegedAudit: async (client, _req, data) => client.audit.create({ data }) });
+  // Avoid creating real Redis clients in this route unit test.
+  stubModule(redisPath, { publishUserEvent: async () => 'test-event-id' });
   const routerPath = require.resolve('../src/modules/support/support.routes');
   delete require.cache[routerPath];
   return { router: require(routerPath), writes };

@@ -8,6 +8,39 @@ const { isRecordMissing, isNotFound } = require('../../lib/prismaErrors');
 const { boundedText, LIMITS } = require('../../lib/validators');
 const log = require('../../lib/logger');
 const { createPrivilegedAudit } = require('../../lib/privilegedAudit');
+const { publishUserEvent } = require('../../lib/redis');
+
+// Send data-free invalidations only to the ticket owner, its assignee, and
+// authorised support staff. Clients re-fetch through their normal permission
+// checked endpoints; no ticket text or internal-note content crosses the bus.
+async function publishTicketInvalidation(ticketId, action, { includeOwner = true, includeStaff = true } = {}) {
+    try {
+        const ticket = await prisma.supportTicket.findUnique({
+            where: { id: ticketId },
+            select: { userId: true, assignedToId: true }
+        });
+        if (!ticket) return;
+        const recipients = new Set();
+        if (includeOwner && ticket.userId) recipients.add(ticket.userId);
+        if (ticket.assignedToId) recipients.add(ticket.assignedToId);
+        if (includeStaff) {
+            const staff = await prisma.user.findMany({
+                where: { role: { in: staffRoles } },
+                select: { id: true }
+            });
+            for (const member of staff) recipients.add(member.id);
+        }
+        await Promise.allSettled([...recipients].map(userId => publishUserEvent(userId, {
+            type: 'domain_invalidation',
+            domain: 'support',
+            action,
+            ticketId,
+            ts: Date.now()
+        })));
+    } catch (err) {
+        log.warn?.({ mod: 'support', ticketId }, 'ticket committed but realtime invalidation failed:', err);
+    }
+}
 
 // Helpers
 const staffRoles = ['support', 'moderator', 'admin'];
@@ -76,8 +109,7 @@ router.post('/tickets', authRequired, async (req, res) => {
             }
         });
 
-        // (Optional) Notify staff: you can later assign to a default support user
-
+        await publishTicketInvalidation(ticket.id, 'ticket_created', { includeOwner: false });
         res.json(ticket);
     } catch (err) {
         log.error({ mod: 'support' }, 'Error creating ticket:', err);
@@ -252,6 +284,7 @@ router.post('/tickets/:id/messages', authRequired, async (req, res) => {
         }
 
         const [msg] = await prisma.$transaction(ops);
+        await publishTicketInvalidation(ticketId, 'ticket_message');
 
         res.json(msg);
     } catch (err) {
@@ -357,6 +390,7 @@ router.post('/tickets/:id/assign', authRequired, staffOnly, async (req, res) => 
             }) };
         });
         if (outcome.conflict) return res.status(409).json({ error: 'Ticket changed; refresh and retry assignment' });
+        await publishTicketInvalidation(ticketId, 'ticket_assigned');
         res.json(outcome.ticket);
     } catch (err) {
         // Concurrent delete between check and update → 404 (API-05).
@@ -428,6 +462,7 @@ router.post('/tickets/:id/status', authRequired, staffOnly, async (req, res) => 
             }) };
         });
         if (outcome.conflict) return res.status(409).json({ error: 'Ticket status changed; refresh and retry' });
+        await publishTicketInvalidation(ticketId, 'ticket_status_changed');
         res.json(outcome.ticket);
     } catch (err) {
         if (isRecordMissing(err)) {
@@ -473,6 +508,7 @@ router.post('/tickets/:id/internal-note', authRequired, staffOnly, async (req, r
             return created;
         });
 
+        await publishTicketInvalidation(ticketId, 'internal_note_added', { includeOwner: false });
         res.json(msg);
     } catch (err) {
         // A note on a ticket that does not exist (FK violation) is a 404.

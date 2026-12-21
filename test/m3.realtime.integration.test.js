@@ -217,7 +217,7 @@ function newPhone(i) {
 
 async function makeUser(key, { status = 'active', role = 'user' } = {}) {
   const user = await prisma.user.create({
-    data: { phone: newPhone(Object.keys(U).length), displayName: `m3-${key}`, status, role }
+    data: { phone: newPhone(Object.keys(U).length), username: `m3_${key}`, displayName: `m3-${key}`, status, role }
   });
   created.users.push(user.id);
   U[key] = user;
