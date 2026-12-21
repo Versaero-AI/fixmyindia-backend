@@ -26,3 +26,33 @@ test('tampered platform provider secret fails authentication', () => {
   envelope.data = Buffer.from('tampered').toString('base64');
   assert.throws(() => decryptSecret(envelope));
 });
+
+const { normalizeWorkspaceConfig, WORKSPACE_DEFAULTS } = require('../src/lib/platformConfig');
+
+test('workspace configuration accepts only known roles and modules', () => {
+  const config = Object.fromEntries(
+    Object.entries(WORKSPACE_DEFAULTS).map(([role, modules]) => [role, [...modules]])
+  );
+  assert.deepEqual(normalizeWorkspaceConfig(config), config);
+});
+
+test('workspace configuration rejects unknown roles and modules', () => {
+  assert.throws(() => normalizeWorkspaceConfig({ ...WORKSPACE_DEFAULTS, superuser: [] }), /unsupported role/);
+  const invalid = Object.fromEntries(
+    Object.entries(WORKSPACE_DEFAULTS).map(([role, modules]) => [role, [...modules]])
+  );
+  invalid.citizen.push('root_console');
+  assert.throws(() => normalizeWorkspaceConfig(invalid), /unsupported module/);
+});
+
+test('workspace configuration requires arrays for every supported role', () => {
+  assert.throws(() => normalizeWorkspaceConfig({ citizen: ['feed'] }), /must be a module array/);
+});
+
+test('workspace configuration removes duplicate module entries', () => {
+  const config = Object.fromEntries(
+    Object.entries(WORKSPACE_DEFAULTS).map(([role, modules]) => [role, [...modules]])
+  );
+  config.citizen = ['feed', 'feed', 'map'];
+  assert.deepEqual(normalizeWorkspaceConfig(config).citizen, ['feed', 'map']);
+});

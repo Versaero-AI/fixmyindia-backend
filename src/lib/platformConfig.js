@@ -3,6 +3,19 @@
 const crypto = require('crypto');
 const prisma = require('../config/prisma');
 
+const WORKSPACE_DEFAULTS = Object.freeze({
+  citizen: ['feed', 'map', 'voice_report', 'initiatives', 'support'],
+  moderator: ['feed', 'map', 'moderation', 'government_review', 'initiative_review', 'support_staff'],
+  admin: ['feed', 'map', 'admin', 'government', 'support_staff', 'moderation', 'government_review', 'initiative_review'],
+  govt: ['feed', 'map', 'government'],
+  support: ['feed', 'map', 'support_staff'],
+});
+
+const WORKSPACE_MODULES = new Set([
+  'feed', 'map', 'voice_report', 'initiatives', 'support', 'moderation',
+  'government_review', 'initiative_review', 'support_staff', 'admin', 'government',
+]);
+
 const DEFAULTS = Object.freeze({
   kyc_enabled: true,
   cashfree_enabled: true,
@@ -52,6 +65,43 @@ async function setSetting(tx, key, value, updatedById) {
   });
 }
 
+function normalizeWorkspaceConfig(input) {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) {
+    throw new TypeError('workspaceConfig must be an object');
+  }
+  const result = {};
+  for (const role of Object.keys(WORKSPACE_DEFAULTS)) {
+    const modules = input[role];
+    if (!Array.isArray(modules) || modules.length > WORKSPACE_MODULES.size) {
+      throw new TypeError('workspaceConfig.' + role + ' must be a module array');
+    }
+    const unique = [...new Set(modules)];
+    if (unique.some((module) => typeof module !== 'string' || !WORKSPACE_MODULES.has(module))) {
+      throw new TypeError('workspaceConfig.' + role + ' contains an unsupported module');
+    }
+    result[role] = unique;
+  }
+  if (Object.keys(input).some((role) => !Object.prototype.hasOwnProperty.call(WORKSPACE_DEFAULTS, role))) {
+    throw new TypeError('workspaceConfig contains an unsupported role');
+  }
+  return result;
+}
+
+async function getWorkspaceConfig() {
+  const stored = await getSetting('workspace_config', null);
+  if (stored == null) return Object.fromEntries(
+    Object.entries(WORKSPACE_DEFAULTS).map(([role, modules]) => [role, [...modules]])
+  );
+  try {
+    return normalizeWorkspaceConfig(stored);
+  } catch {
+    // Fail safely to known-good defaults if a manually edited DB value is malformed.
+    return Object.fromEntries(
+      Object.entries(WORKSPACE_DEFAULTS).map(([role, modules]) => [role, [...modules]])
+    );
+  }
+}
+
 async function getPublicConfig() {
   const keys = Object.keys(DEFAULTS);
   const rows = await prisma.platformSetting.findMany({
@@ -60,7 +110,9 @@ async function getPublicConfig() {
   });
   const values = { ...DEFAULTS };
   for (const row of rows) values[row.key] = row.value;
+  const workspaces = await getWorkspaceConfig();
   return {
+    workspaces,
     features: {
       kyc: values.kyc_enabled === true,
       videoUploads: values.video_uploads_enabled === true,
@@ -121,6 +173,10 @@ async function getAdminConfig() {
 
 module.exports = {
   DEFAULTS,
+  WORKSPACE_DEFAULTS,
+  WORKSPACE_MODULES,
+  normalizeWorkspaceConfig,
+  getWorkspaceConfig,
   encryptSecret,
   decryptSecret,
   getSetting,

@@ -314,3 +314,57 @@ test('admin audit log is paginated, filterable and inaccessible to ordinary user
   const invalid = await api('/admin/audit-log?sourceModule=' + 'x'.repeat(129), { as: admin });
   assert.equal(invalid.status, 400);
 });
+
+
+test('workspace configuration is admin-only, validated, public and audited', { skip: SKIP }, async () => {
+  const deniedRead = await api('/admin/platform-settings', { as: citizen });
+  assert.equal(deniedRead.status, 403);
+  const deniedWrite = await api('/admin/platform-settings', {
+    method: 'PATCH', as: citizen,
+    body: { workspaceConfig: { citizen: [], moderator: [], admin: [], govt: [], support: [] } },
+  });
+  assert.equal(deniedWrite.status, 403);
+
+  const before = await api('/platform/config');
+  assert.equal(before.status, 200);
+  assert.ok(Array.isArray(before.body.workspaces.citizen));
+
+  const workspaceConfig = {
+    citizen: ['feed', 'support'],
+    moderator: ['feed', 'moderation'],
+    admin: ['feed', 'admin', 'support_staff'],
+    govt: ['feed', 'government'],
+    support: ['feed', 'support_staff'],
+  };
+  const updated = await api('/admin/platform-settings', {
+    method: 'PATCH', as: admin, body: { workspaceConfig },
+  });
+  assert.equal(updated.status, 200);
+  assert.deepEqual(updated.body.settings.workspaces, workspaceConfig);
+
+  const publicAfter = await api('/platform/config');
+  assert.equal(publicAfter.status, 200);
+  assert.deepEqual(publicAfter.body.workspaces, workspaceConfig);
+
+  const invalid = await api('/admin/platform-settings', {
+    method: 'PATCH', as: admin,
+    body: { workspaceConfig: { ...workspaceConfig, citizen: ['unknown_module'] } },
+  });
+  assert.equal(invalid.status, 400);
+
+  const audit = await api('/admin/audit-log?targetType=platform_setting&targetId=workspace_config&action=platform_setting_updated', { as: admin });
+  assert.equal(audit.status, 200);
+  assert.ok(audit.body.pagination.total >= 1);
+  assert.deepEqual(audit.body.items[0].after.value, workspaceConfig);
+
+  // Restore the canonical defaults for the next test run.
+  const defaults = {
+    citizen: ['feed', 'map', 'voice_report', 'initiatives', 'support'],
+    moderator: ['feed', 'map', 'moderation', 'government_review', 'initiative_review', 'support_staff'],
+    admin: ['feed', 'map', 'admin', 'government', 'support_staff', 'moderation', 'government_review', 'initiative_review'],
+    govt: ['feed', 'map', 'government'],
+    support: ['feed', 'map', 'support_staff'],
+  };
+  const restored = await api('/admin/platform-settings', { method: 'PATCH', as: admin, body: { workspaceConfig: defaults } });
+  assert.equal(restored.status, 200);
+});

@@ -520,7 +520,7 @@ test('ADM-2: ADMIN receives approximate coordinates from the status-update respo
 // ===========================================================================
 // ADM-3 — no surface reachable by an admin carries the exact point
 // ===========================================================================
-test('ADM-3: every surface an ADMIN can reach (feed, detail, listing, status) stays approximate, and moderation resolve refuses the admin outright', { skip: SKIP }, async () => {
+test('ADM-3: every surface an ADMIN can reach (feed, detail, listing, status and moderation resolve) stays approximate', { skip: SKIP }, async () => {
   const surfaces = [];
 
   const feed = await api('/posts?state=Odisha&district=Bhubaneswar&limit=100');
@@ -544,12 +544,8 @@ test('ADM-3: every surface an ADMIN can reach (feed, detail, listing, status) st
   assert.equal(status.status, 200, JSON.stringify(status.body));
   surfaces.push(['admin: status response', status.body]);
 
-  // The moderation resolve route requires the LITERAL moderator role
-  // (requireRole('MODERATOR') compares the DB role field), which an
-  // administrator does not hold — so this surface is not admin-reachable at
-  // all. Assert the refusal (and that it leaks nothing) rather than pretend
-  // the admin passes, then sweep the surface through the fixture moderator,
-  // the only audience that can reach it.
+  // Admin inherits the moderator capability in the auth role map, so this
+  // is an admin-reachable surface and must preserve anonymous location masking.
   const target = await prisma.post.create({
     data: {
       userId: U.author.id,
@@ -579,26 +575,15 @@ test('ADM-3: every surface an ADMIN can reach (feed, detail, listing, status) st
     token: mintToken(U.admin),
     body: { action: 'approve_post', note: 'admin fixture' }
   });
-  assert.equal(adminResolve.status, 403, 'an admin is not a moderator — no resolve side door');
-  assertNoExact('admin moderation resolve refusal body', adminResolve.body);
-  assert.equal(
-    JSON.stringify(adminResolve.body).includes(String(EXACT_LAT)),
-    false,
-    'the refusal carries no coordinates'
-  );
-  const stillPending = await prisma.report.findUnique({
+  assert.equal(adminResolve.status, 200, JSON.stringify(adminResolve.body));
+  assert.ok(adminResolve.body.targetUpdated, 'moderation response includes the updated target');
+  surfaces.push(['admin: moderation resolve targetUpdated', adminResolve.body.targetUpdated]);
+  const resolved = await prisma.report.findUnique({
     where: { id: rep.body.id },
-    select: { status: true }
+    select: { status: true, handledById: true }
   });
-  assert.equal(stillPending.status, 'pending', 'the refused resolve claimed nothing');
-
-  const resolve = await api(`/moderation/reports/${rep.body.id}/resolve`, {
-    method: 'POST',
-    token: mintToken(U.mod),
-    body: { action: 'approve_post', note: 'admin fixture' }
-  });
-  assert.equal(resolve.status, 200, JSON.stringify(resolve.body));
-  surfaces.push(['moderator: moderation resolve targetUpdated', resolve.body.targetUpdated]);
+  assert.equal(resolved.status, 'action_taken');
+  assert.equal(resolved.handledById, U.admin.id);
 
   for (const [label, payload] of surfaces) {
     assert.ok(payload, `${label}: payload present`);

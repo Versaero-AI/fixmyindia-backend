@@ -349,8 +349,6 @@ router.post('/reports/:id/resolve', authRequired, requireAnyRole(['moderator', '
     // Exact coordinates for an anonymous post are NOT revealed here.
     const safeTarget =
       report.targetType === 'post' ? publicPostView(outcome.targetUpdated) : outcome.targetUpdated;
-    void publishModerationInvalidation('report_resolved', report.id);
-
     // Refresh the private queue without disclosing moderator notes or target details.
     void publishModerationInvalidation('report_resolved', report.id);
 

@@ -9,7 +9,7 @@ const { publishUserRevocation } = require('../../lib/redis');
 const log = require('../../lib/logger');
 const { resolveKycAppeal } = require('../../lib/kycAppealLifecycle');
 const { createPrivilegedAudit } = require('../../lib/privilegedAudit');
-const { encryptSecret, getAdminConfig, setSetting } = require('../../lib/platformConfig');
+const { encryptSecret, getAdminConfig, setSetting, normalizeWorkspaceConfig } = require('../../lib/platformConfig');
 
 // All routes here are admin-only
 router.use(authRequired, requireRole('admin'));
@@ -681,6 +681,14 @@ router.patch('/platform-settings', async (req, res) => {
     integrationsEnabled: 'integrations_enabled',
   };
   const changes = [];
+  if (Object.prototype.hasOwnProperty.call(body, 'workspaceConfig')) {
+    try {
+      const workspaceConfig = normalizeWorkspaceConfig(body.workspaceConfig);
+      changes.push({ key: 'workspace_config', value: workspaceConfig, auditValue: workspaceConfig });
+    } catch (err) {
+      return res.status(400).json({ error: err.message || 'Invalid workspace configuration' });
+    }
+  }
   for (const [field, key] of Object.entries(boolFields)) {
     if (Object.prototype.hasOwnProperty.call(body, field)) {
       if (typeof body[field] !== 'boolean') {

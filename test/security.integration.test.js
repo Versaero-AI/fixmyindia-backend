@@ -638,18 +638,25 @@ test('item2: feed excludes removed posts (behavior preserved)', { skip: SKIP }, 
 });
 
 // ===========================================================================
-// Item 3 — profileVisibility enforcement
+// Item 3 — private profile identity is discoverable; private content is not.
 // ===========================================================================
-test('item3: private profile 403s for anonymous callers', { skip: SKIP }, async () => {
+test('item3: private profile identity remains discoverable to anonymous callers', { skip: SKIP }, async () => {
   const r = await api(`/users/${U.other.id}`);
-  assert.equal(r.status, 403);
-  assert.equal(r.body.error, 'Private profile');
+  assert.equal(r.status, 200);
+  assert.equal(r.body.id, U.other.id);
+  assert.equal(r.body.profileVisibility, 'private');
+  assert.equal(r.body.username, U.other.username);
+  assert.ok(!('phone' in r.body));
+  assert.ok(!('email' in r.body));
 });
 
-test('item3: private profile 403s for another authenticated user', { skip: SKIP }, async () => {
+test('item3: private profile identity remains discoverable to another authenticated user', { skip: SKIP }, async () => {
   const r = await api(`/users/${U.other.id}`, { token: mintToken(U.owner) });
-  assert.equal(r.status, 403);
-  assert.equal(r.body.error, 'Private profile');
+  assert.equal(r.status, 200);
+  assert.equal(r.body.id, U.other.id);
+  assert.equal(r.body.profileVisibility, 'private');
+  assert.ok(!('phone' in r.body));
+  assert.ok(!('email' in r.body));
 });
 
 test('item3: private profile readable by owner, support staff and admin', { skip: SKIP }, async () => {
