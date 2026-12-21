@@ -8,8 +8,12 @@ function isValidCommentRequestId(value) {
 }
 
 function commentRequestHash({ postId, text, parentId = null, attachments = [] }) {
+  // Preserve hashes issued by earlier app versions for plain top-level comments.
+  const payload = parentId === null && attachments.length === 0
+    ? [postId, text]
+    : [postId, text, parentId, attachments];
   return crypto.createHash('sha256')
-    .update(JSON.stringify([postId, text, parentId, attachments]))
+    .update(JSON.stringify(payload))
     .digest('hex');
 }
 

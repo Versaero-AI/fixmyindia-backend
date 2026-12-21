@@ -21,6 +21,7 @@ test('comment request hash is stable and binds the post and exact text', () => {
   assert.equal(commentRequestHash({ ...payload }), hash);
   assert.notEqual(commentRequestHash({ ...payload, postId: 'post-2' }), hash);
   assert.notEqual(commentRequestHash({ ...payload, text: 'Different comment.' }), hash);
+  assert.equal(commentRequestHash({ ...payload, parentId: null, attachments: [] }), hash, 'plain comment hashes remain compatible with older app versions');
 });
 
 test('comment request hash binds replies and ordered media attachments', () => {
