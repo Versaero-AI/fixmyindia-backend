@@ -274,7 +274,7 @@ async function makePost(data) {
 async function createFixtures() {
   await makeUser('owner', { displayName: 'Fixture Owner' });
   await makeUser('other', { displayName: 'Private Person', profileVisibility: 'private' });
-  await makeUser('suspended', { displayName: 'Suspended Sam', status: 'suspended' });
+  await makeUser('suspended', { displayName: 'Suspended Sam', username: 'suspended_sam', status: 'suspended' });
   await makeUser('staff', { displayName: 'Support Staff', role: 'support' });
   await makeUser('admin', { displayName: 'Admin Ada', role: 'admin' });
   await makeUser('mod', { displayName: 'Mod Mira', role: 'moderator' });
@@ -405,6 +405,9 @@ before(async () => {
       // Explicit: the spawned API server must use the same isolated test DB.
       DATABASE_URL: TEST_DATABASE_URL,
       PORT: String(PORT),
+      // Keep OTP delivery deterministic; integration assertions consume the
+      // fallback log and must not depend on a live WhatsApp session.
+      ENABLE_WHATSAPP: 'false',
       // Exercise the PRODUCTION OTP backend over HTTP (Redis-backed, shared,
       // HMAC'd). Development would otherwise silently use the process-local
       // store and leave that path untested end to end.
@@ -530,7 +533,7 @@ test('item6: suspended user cannot obtain a token via OTP login', { skip: SKIP }
   const otp = m[1];
 
   const req2 = await api('/auth/verify-otp', { method: 'POST', body: { phone, otp } });
-  assert.equal(req2.status, 403);
+  assert.equal(req2.status, 403, JSON.stringify(req2.body));
   assert.equal(req2.body.error, 'Account suspended');
 });
 
@@ -1484,11 +1487,18 @@ test('group5: chat enforces input validation and block checks on create + send',
   assert.equal(good.status, 200);
   assert.equal(good.body.type, 'text');
 
+  // Seed the accepted state for this pagination-focused test. The separate
+  // request-acceptance flow has its own KYC-gated integration coverage.
+  await prisma.conversation.update({
+    where: { id: convoId },
+    data: { status: 'accepted' }
+  });
+
   // Message-list paging is validated too (participant-scoped, non-sensitive).
   const badPage = await api(`/chat/conversations/${convoId}/messages?limit=abc`, { token: me });
   assert.equal(badPage.status, 400);
   const goodPage = await api(`/chat/conversations/${convoId}/messages?limit=10`, { token: me });
-  assert.equal(goodPage.status, 200);
+  assert.equal(goodPage.status, 200, JSON.stringify(goodPage.body));
   assert.ok(Array.isArray(goodPage.body));
   const latestPage = await api(`/chat/conversations/${convoId}/messages?limit=10&cursor=latest`, { token: me });
   assert.equal(latestPage.status, 200);

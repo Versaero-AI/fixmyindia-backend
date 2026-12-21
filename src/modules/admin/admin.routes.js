@@ -9,6 +9,7 @@ const { publishUserRevocation } = require('../../lib/redis');
 const log = require('../../lib/logger');
 const { resolveKycAppeal } = require('../../lib/kycAppealLifecycle');
 const { createPrivilegedAudit } = require('../../lib/privilegedAudit');
+const { encryptSecret, getAdminConfig, setSetting } = require('../../lib/platformConfig');
 
 // All routes here are admin-only
 router.use(authRequired, requireRole('admin'));
@@ -634,6 +635,123 @@ router.post('/notification-outbox/:id/retry', async (req, res) => {
   } catch (err) {
     log.error({ mod: 'admin', reqId: req.id }, 'Error retrying dead notification job:', err);
     return res.status(500).json({ error: 'Server error' });
+  }
+});
+
+// Platform-wide feature and provider controls. Values are read by the API at
+// request time, so toggles and credential rotations do not require a restart.
+router.get('/provider-usage', async (req, res) => {
+  try {
+    const since = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
+    const rows = await prisma.providerUsageEvent.findMany({
+      where: { provider: 'cashfree', createdAt: { gte: since } },
+      select: { status: true, costPaise: true, createdAt: true },
+      orderBy: { createdAt: 'desc' },
+      take: 5000,
+    });
+    const summary = rows.reduce((acc, row) => {
+      acc.total += 1;
+      if (row.status === 'success') acc.successful += 1;
+      if (row.status === 'error') acc.failed += 1;
+      acc.estimatedCostPaise += row.costPaise || 0;
+      return acc;
+    }, { total: 0, successful: 0, failed: 0, estimatedCostPaise: 0 });
+    return res.json({ periodDays: 30, capped: rows.length === 5000, ...summary });
+  } catch (err) {
+    log.error({ mod: 'admin', reqId: req.id }, 'Error reading provider usage:', err);
+    return res.status(500).json({ error: 'Could not read provider usage' });
+  }
+});
+router.get('/platform-settings', async (req, res) => {
+  try {
+    return res.json(await getAdminConfig());
+  } catch (err) {
+    log.error({ mod: 'admin', reqId: req.id }, 'Error reading platform settings:', err);
+    return res.status(500).json({ error: 'Server error' });
+  }
+});
+
+router.patch('/platform-settings', async (req, res) => {
+  const body = req.body || {};
+  const boolFields = {
+    kycEnabled: 'kyc_enabled',
+    cashfreeEnabled: 'cashfree_enabled',
+    videoUploadsEnabled: 'video_uploads_enabled',
+    liveStreamingEnabled: 'live_streaming_enabled',
+    integrationsEnabled: 'integrations_enabled',
+  };
+  const changes = [];
+  for (const [field, key] of Object.entries(boolFields)) {
+    if (Object.prototype.hasOwnProperty.call(body, field)) {
+      if (typeof body[field] !== 'boolean') {
+        return res.status(400).json({ error: field + ' must be a boolean' });
+      }
+      changes.push({ key, value: body[field], auditValue: body[field] });
+    }
+  }
+
+  if (Object.prototype.hasOwnProperty.call(body, 'cashfreeClientId')) {
+    if (typeof body.cashfreeClientId !== 'string' || body.cashfreeClientId.trim().length < 5 || body.cashfreeClientId.length > 200) {
+      return res.status(400).json({ error: 'cashfreeClientId must be a valid non-empty string (max 200 chars)' });
+    }
+    changes.push({ key: 'cashfree_client_id', value: body.cashfreeClientId.trim(), auditValue: 'updated' });
+  }
+  if (Object.prototype.hasOwnProperty.call(body, 'cashfreeClientSecret')) {
+    if (typeof body.cashfreeClientSecret !== 'string' || body.cashfreeClientSecret.length < 8 || body.cashfreeClientSecret.length > 500) {
+      return res.status(400).json({ error: 'cashfreeClientSecret must be a valid non-empty string (max 500 chars)' });
+    }
+    try {
+      changes.push({ key: 'cashfree_client_secret', value: encryptSecret(body.cashfreeClientSecret), auditValue: 'rotated' });
+    } catch (err) {
+      log.error({ mod: 'admin', reqId: req.id }, 'Could not encrypt provider credential');
+      return res.status(503).json({ error: 'Secure credential storage is unavailable' });
+    }
+  }
+  if (Object.prototype.hasOwnProperty.call(body, 'cashfreeCostPaise')) {
+    if (!Number.isInteger(body.cashfreeCostPaise) || body.cashfreeCostPaise < 0 || body.cashfreeCostPaise > 1000000) {
+      return res.status(400).json({ error: 'cashfreeCostPaise must be an integer between 0 and 1000000' });
+    }
+    changes.push({ key: 'cashfree_cost_paise', value: body.cashfreeCostPaise, auditValue: body.cashfreeCostPaise });
+  }
+
+  if (Object.prototype.hasOwnProperty.call(body, 'cashfreeBaseUrl')) {
+    const allowed = ['https://sandbox.cashfree.com', 'https://api.cashfree.com'];
+    if (typeof body.cashfreeBaseUrl !== 'string' || !allowed.includes(body.cashfreeBaseUrl.trim())) {
+      return res.status(400).json({ error: 'cashfreeBaseUrl must be a supported Cashfree API URL' });
+    }
+    changes.push({ key: 'cashfree_base_url', value: body.cashfreeBaseUrl.trim(), auditValue: body.cashfreeBaseUrl.trim() });
+  }
+
+  if (changes.length === 0) {
+    return res.status(400).json({ error: 'No supported platform settings supplied' });
+  }
+
+  try {
+    await prisma.$transaction(async (tx) => {
+      for (const change of changes) {
+        const current = await tx.platformSetting.findUnique({
+          where: { key: change.key },
+          select: { value: true },
+        });
+        await setSetting(tx, change.key, change.value, req.user.id);
+        const beforeValue = change.key === 'cashfree_client_secret'
+          ? (current ? 'configured' : 'not_configured')
+          : (change.key === 'cashfree_client_id' ? (current ? 'configured' : 'not_configured') : (current ? current.value : null));
+        await createPrivilegedAudit(tx, req, {
+          sourceModule: 'admin',
+          targetType: 'platform_setting',
+          targetId: change.key,
+          action: 'platform_setting_updated',
+          reason: 'Super admin updated a platform setting',
+          before: { value: beforeValue },
+          after: { value: change.auditValue },
+        });
+      }
+    });
+    return res.json({ success: true, settings: await getAdminConfig() });
+  } catch (err) {
+    log.error({ mod: 'admin', reqId: req.id }, 'Error updating platform settings:', err);
+    return res.status(500).json({ error: 'Could not update platform settings' });
   }
 });
 

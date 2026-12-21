@@ -352,7 +352,7 @@ test('API-01: voting on an existing post stays idempotent (upsert, no double cou
 
   const first = await api(`/votes/${U.post.id}`, { method: 'POST', token, body: { vote: 1 } });
   assert.equal(first.status, 200);
-  assert.deepEqual(first.body, { postId: U.post.id, score: 1 });
+  assert.deepEqual(first.body, { postId: U.post.id, score: 1, voteCount: 1 });
 
   const repeat = await api(`/votes/${U.post.id}`, { method: 'POST', token, body: { vote: 1 } });
   assert.equal(repeat.status, 200);
@@ -451,7 +451,10 @@ test('DB-03: OTP login creates the account exactly once and issues a working tok
   }, 8000, 'fallback OTP line');
   const otp = m;
 
-  const verify = await api('/auth/verify-otp', { method: 'POST', body: { phone, otp } });
+  const verify = await api('/auth/verify-otp', {
+    method: 'POST',
+    body: { phone, otp, username: `trace${phone.slice(-6)}` },
+  });
   assert.equal(verify.status, 200, `verify-otp failed: ${JSON.stringify(verify.body)}`);
   assert.ok(verify.body.token, 'token issued');
   assert.ok(verify.body.user && verify.body.user.id, 'user returned');

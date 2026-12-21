@@ -556,42 +556,21 @@ async function sendOtpViaWhatsApp(toPhone, otp) {
 
   const jid = toJid(toPhone);
 
-  // Randomly select template and warning
-  const headerLine = pickRandom(OTP_TEMPLATES)(otp);
-  const warningLine = pickRandom(OTP_WARNINGS);
-  const signOff = pickRandom(SIGN_OFFS);
-  const signature = addSignature();
-
-  // Add time-based greeting
-  const hour = new Date().getHours();
-  let timeGreeting = "";
-  if (hour < 12) timeGreeting = "🌅 Good morning!\n";
-  else if (hour < 17) timeGreeting = "🌞 Good afternoon!\n";
-  else if (hour < 21) timeGreeting = "🌇 Good evening!\n";
-  else timeGreeting = "🌙 Good night!\n";
-
-  // Add small fun fact (1 in 3 chance)
-  const funFacts = [
-    "💡 Did you know? This OTP is unique among 1,000,000 possibilities!",
-    "🎯 Pro tip: OTPs prevent 99.9% of automated attacks!",
-    "🦸 Fun fact: Your OTP is a digital superhero with a 5-minute lifespan!",
-    "🔢 Math magic: 6 digits = 1,000,000 possible combinations!",
-    "⏱️ Time check: You have 300 seconds of digital power!"
-  ];
-  const funFact = Math.random() < 0.3 ? `\n\n${pickRandom(funFacts)}` : "";
-
-  // Construct final message
+  // Authentication messages must be short, consistent and unambiguous.
+  // Never inject random template text, jokes, fabricated security claims,
+  // or a second/generated OTP into a real login message.
   const body = [
-  `🔐 *OTP From FixMyIndia* 🔐\n\n`,
-  "",
-  timeGreeting + headerLine,
-  "",
-  warningLine,
-  "",
-  signOff,
-  signature,
-  funFact
-].filter(line => line).join('\n');
+    '🔐 *FixMyIndia login verification*',
+    '',
+    `Your one-time password (OTP): *${otp}*`,
+    '',
+    'This code expires in 5 minutes.',
+    '*Never share this code with anyone.* FixMyIndia staff will never ask you for it.',
+    '',
+    "If you did not request this code, ignore this message. Do not forward it.",
+    '',
+    '_FixMyIndia Security Team_'
+  ].join('\n');
 
   try {
     await sock.sendMessage(jid, { text: body });

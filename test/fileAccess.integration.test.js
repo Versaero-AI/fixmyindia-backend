@@ -712,10 +712,10 @@ test('KYC documents never land in uploads/ and get no file URL', { skip: SKIP },
   fd.append('fullName', 'File Access');
   const r = await api('/users/kyc', { method: 'POST', token: U.outsiderToken, body: fd });
 
-  // Provider is unconfigured on this server: the request can only fail —
-  // and regardless of the status, NOTHING may be written to uploads/.
-  assert.equal(r.status, 500);
-  assert.equal(r.body.error, 'KYC provider not configured');
+  // Provider is unconfigured or disabled on this server: the request can
+  // only fail — and regardless of the status, NOTHING may be written to uploads/.
+  assert.equal(r.status, 503);
+  assert.equal(r.body.error, 'KYC provider is currently unavailable');
   assert.ok(!r.body.path, 'KYC must never return a /files/ URL');
 
   const after = dirListing();

@@ -1,0 +1,131 @@
+'use strict';
+
+const crypto = require('crypto');
+const prisma = require('../config/prisma');
+
+const DEFAULTS = Object.freeze({
+  kyc_enabled: true,
+  cashfree_enabled: true,
+  video_uploads_enabled: false,
+  live_streaming_enabled: false,
+  integrations_enabled: true,
+  cashfree_cost_paise: 0,
+});
+
+function encryptionKey() {
+  // Stable deployment secret. JWT_SECRET is retained as a backwards-compatible
+  // fallback; set PLATFORM_CONFIG_ENCRYPTION_KEY before rotating JWT_SECRET.
+  const source = process.env.PLATFORM_CONFIG_ENCRYPTION_KEY || process.env.JWT_SECRET;
+  if (!source || source.length < 32) throw new Error('Platform configuration encryption key is unavailable');
+  return crypto.createHash('sha256').update('fixmyindia:platform-config:v1:').update(source).digest();
+}
+
+function encryptSecret(value) {
+  if (typeof value !== 'string' || !value) throw new TypeError('A non-empty secret is required');
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', encryptionKey(), iv);
+  const ciphertext = Buffer.concat([cipher.update(value, 'utf8'), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  return { v: 1, iv: iv.toString('base64'), tag: tag.toString('base64'), data: ciphertext.toString('base64') };
+}
+
+function decryptSecret(envelope) {
+  if (!envelope || envelope.v !== 1 || !envelope.iv || !envelope.tag || !envelope.data) return null;
+  const decipher = crypto.createDecipheriv('aes-256-gcm', encryptionKey(), Buffer.from(envelope.iv, 'base64'));
+  decipher.setAuthTag(Buffer.from(envelope.tag, 'base64'));
+  return Buffer.concat([
+    decipher.update(Buffer.from(envelope.data, 'base64')),
+    decipher.final(),
+  ]).toString('utf8');
+}
+
+async function getSetting(key, fallback = DEFAULTS[key]) {
+  const row = await prisma.platformSetting.findUnique({ where: { key }, select: { value: true } });
+  return row ? row.value : fallback;
+}
+
+async function setSetting(tx, key, value, updatedById) {
+  return tx.platformSetting.upsert({
+    where: { key },
+    create: { key, value, updatedById },
+    update: { value, updatedById },
+  });
+}
+
+async function getPublicConfig() {
+  const keys = Object.keys(DEFAULTS);
+  const rows = await prisma.platformSetting.findMany({
+    where: { key: { in: keys } },
+    select: { key: true, value: true },
+  });
+  const values = { ...DEFAULTS };
+  for (const row of rows) values[row.key] = row.value;
+  return {
+    features: {
+      kyc: values.kyc_enabled === true,
+      videoUploads: values.video_uploads_enabled === true,
+      liveStreaming: values.live_streaming_enabled === true,
+    },
+    integrations: {
+      cashfree: values.integrations_enabled === true && values.cashfree_enabled === true,
+      all: values.integrations_enabled === true,
+    },
+  };
+}
+
+async function getCashfreeConfig() {
+  const [masterEnabled, enabled] = await Promise.all([
+    getSetting('integrations_enabled', true),
+    getSetting('cashfree_enabled', true),
+  ]);
+  if (masterEnabled !== true || enabled !== true) return { enabled: false, clientId: null, clientSecret: null, baseUrl: null };
+  const [idRow, secretRow, baseUrlRow] = await Promise.all([
+    prisma.platformSetting.findUnique({ where: { key: 'cashfree_client_id' }, select: { value: true } }),
+    prisma.platformSetting.findUnique({ where: { key: 'cashfree_client_secret' }, select: { value: true } }),
+    prisma.platformSetting.findUnique({ where: { key: 'cashfree_base_url' }, select: { value: true } }),
+  ]);
+  const clientId = idRow && typeof idRow.value === 'string' ? idRow.value : process.env.CASHFREE_CLIENT_ID;
+  const storedSecret = secretRow && secretRow.value ? decryptSecret(secretRow.value) : null;
+  return {
+    enabled: true,
+    clientId: clientId || null,
+    clientSecret: storedSecret || process.env.CASHFREE_CLIENT_SECRET || null,
+    baseUrl: (baseUrlRow && baseUrlRow.value) || process.env.CASHFREE_BASE_URL || 'https://sandbox.cashfree.com',
+  };
+}
+
+async function getAdminConfig() {
+  const publicConfig = await getPublicConfig();
+  const [clientIdRow, secretRow, baseUrlRow, costRow] = await Promise.all([
+    prisma.platformSetting.findUnique({ where: { key: 'cashfree_client_id' }, select: { value: true } }),
+    prisma.platformSetting.findUnique({ where: { key: 'cashfree_client_secret' }, select: { value: true } }),
+    prisma.platformSetting.findUnique({ where: { key: 'cashfree_base_url' }, select: { value: true } }),
+    prisma.platformSetting.findUnique({ where: { key: 'cashfree_cost_paise' }, select: { value: true } }),
+  ]);
+  const clientId = (clientIdRow && clientIdRow.value) || process.env.CASHFREE_CLIENT_ID || '';
+  const hasStoredSecret = !!(secretRow && secretRow.value);
+  const hasEnvSecret = !!process.env.CASHFREE_CLIENT_SECRET;
+  return {
+    ...publicConfig,
+    cashfree: {
+      configured: !!clientId && (hasStoredSecret || hasEnvSecret),
+      clientId: clientId ? String(clientId).slice(0, 4) + '••••' : null,
+      secretConfigured: hasStoredSecret || hasEnvSecret,
+      baseUrl: (baseUrlRow && baseUrlRow.value) || process.env.CASHFREE_BASE_URL || 'https://sandbox.cashfree.com',
+      source: hasStoredSecret || clientIdRow ? 'database' : 'environment',
+      estimatedCostPaise: Number.isInteger(costRow?.value) ? costRow.value : 0,
+      masterEnabled: await getSetting('integrations_enabled', true),
+    },
+  };
+}
+
+module.exports = {
+  DEFAULTS,
+  encryptSecret,
+  decryptSecret,
+  getSetting,
+  setSetting,
+  getPublicConfig,
+  getCashfreeConfig,
+  getAdminConfig,
+};

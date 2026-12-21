@@ -18,6 +18,9 @@ const prisma = {
       return [{ id: 'post-followed', status: 'active', isAnonymous: true }];
     },
   },
+  postVote: {
+    groupBy: async () => [],
+  },
 };
 
 stubModule(prismaPath, prisma);
@@ -39,7 +42,10 @@ test('following feed queries only active posts from followed accounts and uses p
   await handler(req, res);
 
   assert.equal(res.statusCode, 200);
-  assert.deepEqual(res.body, [{ id: 'post-followed', isAnonymous: true }]);
+  assert.equal(res.body.length, 1);
+  assert.equal(res.body[0].id, 'post-followed');
+  assert.equal(res.body[0].isAnonymous, true);
+  assert.equal(res.body[0].myVote, null);
   assert.deepEqual(query.where, {
     status: 'active',
     user: { followers: { some: { followerId: 'viewer-1' } } },
@@ -83,7 +89,10 @@ test('profile reports return only the selected account active reports', async ()
   const res = mockRes();
   await profileHandler(req, res);
   assert.equal(res.statusCode, 200);
-  assert.deepEqual(res.body, [{ id: 'profile-post', isAnonymous: true }]);
+  assert.equal(res.body.length, 1);
+  assert.equal(res.body[0].id, 'profile-post');
+  assert.equal(res.body[0].isAnonymous, true);
+  assert.equal(res.body[0].myVote, null);
   assert.deepEqual(query.where, { status: 'active', userId: 'owner-1', isAnonymous: false });
   assert.equal(query.take, 5);
 });

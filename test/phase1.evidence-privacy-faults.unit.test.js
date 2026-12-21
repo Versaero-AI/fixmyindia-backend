@@ -204,6 +204,8 @@ after(async () => {
       /* already gone */
     }
   }
+  // Close Prisma's pool so this standalone unit/integration harness exits cleanly.
+  if (dbOk) await prisma.$disconnect().catch(() => {});
 });
 
 // ===========================================================================

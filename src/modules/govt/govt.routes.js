@@ -14,6 +14,7 @@ const log = require('../../lib/logger');
 const { createPrivilegedAudit } = require('../../lib/privilegedAudit');
 const { publicGovernmentCaseEventView } = require('../../lib/governmentCaseView');
 const { createAndPushNotifications } = require('../notifications/service');
+const { publishUserEvent } = require('../../lib/redis');
 
 // Middleware: only govt (or admin) users, and loads the requester's
 // authoritative jurisdiction assignment from the DB (never from the client).
@@ -24,6 +25,27 @@ const { createAndPushNotifications } = require('../notifications/service');
 // through publicPostView(), so an admin reads the same 2-dp approximation as
 // everyone else. Admin access to unrelated govt management operations is
 // deliberately left untouched.
+// User-scoped invalidation: only the reporter and people who supported this
+// issue receive the event. The payload carries no voter identity or location.
+async function publishPostInvalidation(postId, recipients, action) {
+  const unique = [...new Set((recipients || []).filter(Boolean))];
+  await Promise.allSettled(unique.map(userId => publishUserEvent(userId, {
+    type: 'domain_invalidation',
+    domain: 'post',
+    action,
+    postId,
+    ts: Date.now()
+  })));
+}
+
+async function postStakeholderIds(postId, ownerId) {
+  const voters = await prisma.postVote.findMany({
+    where: { postId },
+    select: { userId: true }
+  });
+  return [...new Set([ownerId, ...voters.map(row => row.userId)].filter(Boolean))];
+}
+
 async function govtOnly(req, res, next) {
   if (
     !req.user ||
@@ -129,6 +151,41 @@ router.get('/posts', authRequired, govtOnly, async (req, res) => {
   } catch (err) {
     log.error({ mod: 'govt' }, 'Error listing govt posts:', err);
     res.status(500).json({ error: 'Server error' });
+  }
+});
+
+// Exact capture metadata is restricted to the assigned government jurisdiction.
+// Every read is audited; general post/feed serializers never include these fields.
+router.get('/posts/:id/evidence-metadata', authRequired, govtOnly, async (req, res) => {
+  try {
+    const post = await prisma.post.findFirst({
+      where: { id: req.params.id, status: 'active' },
+      select: { id: true, state: true, district: true, evidenceMetadata: true, incidentAddress: true, locationSource: true }
+    });
+    if (!post) return res.status(404).json({ error: 'Active post not found' });
+    if (!isPostInJurisdiction({
+      isAdmin: req.user.roles.includes('ADMIN'),
+      jurisdiction: req.govtJurisdiction,
+      post
+    })) return res.status(403).json({ error: 'Post is outside your assigned jurisdiction' });
+
+    await createPrivilegedAudit(prisma, req, {
+      sourceModule: 'govt',
+      targetType: 'post',
+      targetId: post.id,
+      action: 'view_private_evidence_metadata',
+      reason: 'Viewed exact evidence capture metadata within assigned jurisdiction',
+      after: { captureCount: Array.isArray(post.evidenceMetadata) ? post.evidenceMetadata.length : 0 }
+    });
+    return res.json({
+      postId: post.id,
+      evidenceMetadata: Array.isArray(post.evidenceMetadata) ? post.evidenceMetadata : [],
+      incidentAddress: post.incidentAddress,
+      locationSource: post.locationSource
+    });
+  } catch (err) {
+    log.error({ mod: 'govt', reqId: req.id }, 'Private evidence metadata access failed:', err);
+    return res.status(500).json({ error: 'Server error' });
   }
 });
 
@@ -259,11 +316,8 @@ router.post('/posts/:id/status', authRequired, govtWriteLimiter, govtOnly, async
     // post-commit side effect: delivery failure must never undo a valid case
     // transition or turn a committed update into a 500 response.
     try {
-      const voters = await prisma.postVote.findMany({
-        where: { postId },
-        select: { userId: true }
-      });
-      const recipients = [...new Set([result.post.userId, ...voters.map(row => row.userId)])];
+      const recipients = await postStakeholderIds(postId, result.post.userId);
+      await publishPostInvalidation(postId, recipients, 'govt_status_changed');
       await createAndPushNotifications({
         type: 'govt_update',
         actorId: req.user.id,
@@ -352,6 +406,16 @@ router.post('/posts/:id/events', authRequired, govtWriteLimiter, govtOnly, async
     });
     if (result.missingUpload) return res.status(404).json({ error: 'Owned private government case evidence upload not found' });
     if (result.conflict) return res.status(409).json({ error: 'The required preceding government case event is missing or this event already exists' });
+    try {
+      const target = await prisma.post.findUnique({
+        where: { id: post.id },
+        select: { userId: true }
+      });
+      const recipients = await postStakeholderIds(post.id, target && target.userId);
+      await publishPostInvalidation(post.id, recipients, 'govt_case_event_created');
+    } catch (publishErr) {
+      log.warn({ mod: 'govt', reqId: req.id }, 'case event committed but realtime invalidation failed:', publishErr);
+    }
     return res.status(201).json(result.row);
   } catch (err) {
     if (err.code === 'P2002') return res.status(409).json({ error: 'This government case event has already been recorded' });

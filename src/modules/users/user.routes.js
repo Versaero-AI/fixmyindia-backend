@@ -22,13 +22,11 @@ const FormData = require('form-data');
 const log = require('../../lib/logger');
 const { hasBlockBetween } = require('../../lib/blocks');
 const { safeUserView } = require('../../lib/userView');
+const { getSetting, getCashfreeConfig } = require('../../lib/platformConfig');
 const upload = multer({ limits: { fileSize: 10 * 1024 * 1024 } }); // in-memory upload, 10MB max (README §6)
 
 // ---------- Cashfree config ----------
 
-const CF_BASE_URL = process.env.CASHFREE_BASE_URL || 'https://sandbox.cashfree.com';
-const CF_CLIENT_ID = process.env.CASHFREE_CLIENT_ID;
-const CF_CLIENT_SECRET = process.env.CASHFREE_CLIENT_SECRET;
 const CF_API_VERSION = process.env.CASHFREE_API_VERSION || '2024-12-01';
 
 // Provider timeout (finding 2C): never leave a KYC request hanging
@@ -496,6 +494,17 @@ router.post(
     const { docType, docNumber, fullName } = req.body;
     const file = req.file;
 
+    let kycEnabled;
+    try {
+      kycEnabled = await getSetting('kyc_enabled', true);
+    } catch (err) {
+      log.error({ mod: 'user', reqId: req.id }, 'Could not read KYC platform setting');
+      return res.status(503).json({ error: 'KYC availability could not be determined' });
+    }
+    if (kycEnabled !== true) {
+      return res.status(503).json({ error: 'KYC submissions are temporarily disabled' });
+    }
+
     let pendingAppeal;
     try {
       pendingAppeal = await prisma.kycAppeal.findFirst({
@@ -549,9 +558,16 @@ router.post(
       });
     }
 
-    if (!CF_CLIENT_ID || !CF_CLIENT_SECRET) {
-      log.error({ mod: 'user' }, 'Cashfree config missing');
-      return res.status(500).json({ error: 'KYC provider not configured' });
+    let cashfree;
+    try {
+      cashfree = await getCashfreeConfig();
+    } catch (err) {
+      log.error({ mod: 'user', reqId: req.id }, 'Could not load Cashfree configuration');
+      return res.status(503).json({ error: 'KYC provider configuration is unavailable' });
+    }
+    if (!cashfree.enabled || !cashfree.clientId || !cashfree.clientSecret) {
+      log.warn({ mod: 'user' }, 'Cashfree is disabled or not configured');
+      return res.status(503).json({ error: 'KYC provider is currently unavailable' });
     }
 
     const verificationId = `kyc_${userId}_${Date.now()}`.slice(0, 50); // Smart OCR limit 50 chars
@@ -570,17 +586,32 @@ router.post(
 
       const headers = {
         ...formData.getHeaders(),
-        'x-client-id': CF_CLIENT_ID,
-        'x-client-secret': CF_CLIENT_SECRET,
+        'x-client-id': cashfree.clientId,
+        'x-client-secret': cashfree.clientSecret,
         'x-api-version': CF_API_VERSION,
       };
 
       // 2) Call Cashfree Smart OCR API — one attempt, bounded timeout
       const cfResp = await axios.post(
-        `${CF_BASE_URL}/verification/bharat-ocr`,
+        `${cashfree.baseUrl}/verification/bharat-ocr`,
         formData,
         { headers, timeout: CF_TIMEOUT_MS }
       );
+      // Cost is an admin-configured estimate, not a Cashfree invoice. Store
+      // one event per successful provider response; never store document data.
+      try {
+        const estimatedCostPaise = await getSetting('cashfree_cost_paise', 0);
+        await prisma.providerUsageEvent.create({
+          data: {
+            provider: 'cashfree',
+            operation: 'kyc_ocr',
+            status: 'success',
+            costPaise: Number.isInteger(estimatedCostPaise) ? estimatedCostPaise : 0,
+          },
+        });
+      } catch (usageErr) {
+        log.warn({ mod: 'user', reqId: req.id }, 'Could not record Cashfree usage event');
+      }
 
       const data = cfResp.data || {};
       const qr = data.qr_details || {};
@@ -1288,10 +1319,8 @@ router.get('/search', optionalAuth, async (req, res) => {
 });
 
 // GET /users/:id
-// Public profile. profileVisibility='private' profiles are only returned to
-// the owner and to staff (moderator/support/admin); everyone else gets 403.
-// optionalAuth is used because the caller's identity can only GRANT access —
-// anonymous callers still read public profiles exactly as before.
+// Public profile identity is discoverable even when the account is private.
+// Privacy restrictions apply to profile activity, not profile existence.
 router.get('/:id', optionalAuth, async (req, res) => {
   const userId = req.params.id;
 

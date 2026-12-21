@@ -43,6 +43,11 @@ function publicPost(post) {
 
   const withoutVoiceReference = { ...withAttachments };
   delete withoutVoiceReference.voiceSubmissionId;
+  // Exact capture GPS/address is sensitive evidence metadata. Never expose it
+  // through public, owner, government, or feed serializers.
+  delete withoutVoiceReference.evidenceMetadata;
+  delete withoutVoiceReference.incidentAddress;
+  delete withoutVoiceReference.locationSource;
   if (!post.isAnonymous) return withoutVoiceReference;
   const { userId, user, ...rest } = withoutVoiceReference;
   return { ...rest, user: null, userId: null };

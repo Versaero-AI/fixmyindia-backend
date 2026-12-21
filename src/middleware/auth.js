@@ -2,6 +2,7 @@
 const jwt = require('jsonwebtoken');
 const prisma = require('../config/prisma');
 const log = require('../lib/logger');
+const { getSetting } = require('../lib/platformConfig');
 
 // Helper to extract user id from token payload (supports both sub and id)
 function extractUserIdFromPayload(payload) {
@@ -203,6 +204,14 @@ async function requireKycVerified(req, res, next) {
   try {
     if (!req.user || !req.user.id) {
       return res.status(401).json({ error: 'Unauthorized' });
+    }
+
+    // A disabled KYC policy removes the verification gate without deleting
+    // existing identity records or changing their verification history.
+    const kycEnabled = await getSetting('kyc_enabled', true);
+    if (kycEnabled === false) return next();
+    if (kycEnabled !== true) {
+      return res.status(503).json({ error: 'KYC policy is unavailable' });
     }
 
     const user = await prisma.user.findUnique({

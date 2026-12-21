@@ -34,6 +34,40 @@ test('request hash changes when report content or evidence changes', () => {
   assert.notEqual(hash, postRequestHash({ ...payload, isAnonymous: false }));
 });
 
+test('request hash binds every evidence and incident-location provenance field', () => {
+  const payload = {
+    imageUrl: '/files/report.jpg', attachments: ['/files/extra.jpg'],
+    description: 'Broken road', category: 'Road', lat: 20.2, lng: 85.8,
+    state: 'Odisha', district: 'Nayagarh', isAnonymous: false,
+    evidenceMetadata: [{
+      latitude: 20.2, longitude: 85.8,
+      gpsAddress: 'Bhubaneswar, Odisha',
+      capturedAt: '2026-12-21T10:00:00.000Z',
+    }],
+    incidentAddress: 'Near the bus stand',
+    locationSource: 'map_selected',
+  };
+  const hash = postRequestHash(payload);
+  assert.notEqual(hash, postRequestHash({
+    ...payload,
+    evidenceMetadata: [{ ...payload.evidenceMetadata[0], latitude: 20.3 }],
+  }));
+  assert.notEqual(hash, postRequestHash({ ...payload, incidentAddress: 'Different address' }));
+  assert.notEqual(hash, postRequestHash({ ...payload, locationSource: 'gps_captured' }));
+});
+
+test('attachment ordering is part of the idempotency identity', () => {
+  const payload = {
+    imageUrl: '/files/primary.jpg',
+    attachments: ['/files/second.jpg', '/files/third.jpg'],
+    description: 'Broken road', category: 'Road', lat: 20.2, lng: 85.8,
+  };
+  assert.notEqual(postRequestHash(payload), postRequestHash({
+    ...payload,
+    attachments: ['/files/third.jpg', '/files/second.jpg'],
+  }));
+});
+
 test('post creation checks existing idempotency records and handles unique-index races', () => {
   const source = fs.readFileSync(path.join(__dirname, '../src/modules/posts/post.routes.js'), 'utf8');
   assert.match(source, /where: \{ userId_clientRequestId: \{ userId, clientRequestId \} \}/);

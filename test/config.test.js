@@ -23,7 +23,7 @@ function withInterceptedExit(fn) {
   return exitCode;
 }
 
-const KEYS = ['DATABASE_URL', 'JWT_SECRET', 'CORS_ORIGINS', 'NODE_ENV', 'KYC_DOC_HMAC_KEY', 'KYC_DOC_HMAC_KEY_PREVIOUS', 'OTP_HMAC_KEY', 'OTP_STORE', 'FCM_SERVICE_ACCOUNT_JSON', 'TRUST_PROXY_HOPS'];
+const KEYS = ['DATABASE_URL', 'JWT_SECRET', 'CORS_ORIGINS', 'NODE_ENV', 'KYC_DOC_HMAC_KEY', 'KYC_DOC_HMAC_KEY_PREVIOUS', 'OTP_HMAC_KEY', 'OTP_STORE', 'FCM_SERVICE_ACCOUNT_JSON', 'TRUST_PROXY_HOPS', 'PLATFORM_CONFIG_ENCRYPTION_KEY'];
 let saved;
 
 beforeEach(() => {
@@ -44,6 +44,22 @@ describe('validateConfig', () => {
     process.env.JWT_SECRET = 'a'.repeat(48);
     const code = withInterceptedExit(() => validateConfig());
     assert.equal(code, null, 'should not exit');
+  });
+
+  test('rejects a weak platform credential encryption key', () => {
+    process.env.DATABASE_URL = 'postgresql://user:pass@localhost:5432/db';
+    process.env.JWT_SECRET = 'a'.repeat(48);
+    process.env.PLATFORM_CONFIG_ENCRYPTION_KEY = 'too-short';
+    const code = withInterceptedExit(() => validateConfig());
+    assert.equal(code, 1);
+  });
+
+  test('accepts a strong independent platform credential encryption key', () => {
+    process.env.DATABASE_URL = 'postgresql://user:pass@localhost:5432/db';
+    process.env.JWT_SECRET = 'a'.repeat(48);
+    process.env.PLATFORM_CONFIG_ENCRYPTION_KEY = 'b'.repeat(48);
+    const code = withInterceptedExit(() => validateConfig());
+    assert.equal(code, null);
   });
 
   test('accepts exactly one explicitly trusted reverse-proxy hop', () => {

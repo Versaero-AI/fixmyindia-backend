@@ -39,6 +39,7 @@ const initiativeRoutes = require('./modules/initiatives/initiative.routes');
 const syncRoutes = require('./modules/sync/sync.routes');
 const voiceRoutes = require('./modules/voice/voice.routes');
 const notificationOutboxWorker = require('./workers/notificationOutboxWorker');
+const { getPublicConfig } = require('./lib/platformConfig');
 
 const app = express();
 // Production ingress is Nginx on the same host. Trust exactly that one proxy
@@ -122,6 +123,17 @@ app.get('/metrics', (req, res) => {
 
 app.get('/', (req, res) => {
   res.json({ status: 'ok', service: 'FixMyIndia API' });
+});
+
+// Backend-driven feature capabilities. Never exposes provider credentials.
+app.get('/platform/config', async (req, res) => {
+  try {
+    res.set('Cache-Control', 'no-store');
+    return res.json(await getPublicConfig());
+  } catch (err) {
+    log.error({ mod: 'platform-config', reqId: req.id }, 'Could not load public platform config');
+    return res.status(503).json({ error: 'Platform configuration unavailable' });
+  }
 });
 
 // ---------------------------------------------------------------------------

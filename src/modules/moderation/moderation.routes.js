@@ -14,6 +14,14 @@ const { createAndPushNotifications } = require('../notifications/service');
 const { allowsMention } = require('../users/mentionPolicy');
 const MENTION_REGEX = /@([a-z0-9_]{3,20})/gi;
 
+async function publishModerationInvalidation(action, reportId) {
+  try {
+    const { publishUserEvent } = require('../../lib/redis');
+    const staff = await prisma.user.findMany({ where: { role: { in: ['moderator', 'admin'] }, status: 'active' }, select: { id: true } });
+    await Promise.allSettled(staff.map(user => publishUserEvent(user.id, { type: 'domain_invalidation', domain: 'moderation', action, reportId, ts: Date.now() })));
+  } catch (err) { log.warn({ mod: 'moderation' }, 'Realtime moderation invalidation failed:', err); }
+}
+
 // PRIV-03: the reported target must actually exist. targetId is a bare
 // String in the schema (no FK), so the check is per targetType here. A
 // malformed id (not a UUID) throws P2023 from the query engine and is
@@ -97,6 +105,7 @@ router.post('/report', authRequired, requireKycVerified, reportLimiter, async (r
         }
       } catch (mentionErr) { log.error({ mod: 'moderation', reqId: req.id }, 'Report mention notification failed:', mentionErr); }
     }
+    void publishModerationInvalidation('report_created', report.id);
     res.json(report);
   } catch (err) {
     // DB-04: @@unique([reporterId, targetType, targetId]) — one report per
@@ -340,6 +349,10 @@ router.post('/reports/:id/resolve', authRequired, requireAnyRole(['moderator', '
     // Exact coordinates for an anonymous post are NOT revealed here.
     const safeTarget =
       report.targetType === 'post' ? publicPostView(outcome.targetUpdated) : outcome.targetUpdated;
+    void publishModerationInvalidation('report_resolved', report.id);
+
+    // Refresh the private queue without disclosing moderator notes or target details.
+    void publishModerationInvalidation('report_resolved', report.id);
 
     res.json({
       report: outcome.report,

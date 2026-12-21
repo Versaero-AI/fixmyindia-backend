@@ -21,6 +21,13 @@ function validateConfig() {
     process.exit(1);
   }
 
+  // Optional independent key for AES-256-GCM encrypted platform credentials.
+  // When omitted, platformConfig derives its key from JWT_SECRET.
+  if (process.env.PLATFORM_CONFIG_ENCRYPTION_KEY && process.env.PLATFORM_CONFIG_ENCRYPTION_KEY.length < 32) {
+    log.error({ mod: 'config' }, '[config] FATAL: PLATFORM_CONFIG_ENCRYPTION_KEY must be at least 32 characters when set.');
+    process.exit(1);
+  }
+
   // Reverse-proxy trust is deliberately restricted to one hop. The public
   // deployment binds backend ports to host loopback and Nginx overwrites
   // X-Forwarded-For with $remote_addr before forwarding.

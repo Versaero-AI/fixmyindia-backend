@@ -43,7 +43,7 @@ class OtpStoreUnavailable extends Error {
 const prismaStub = {
   user: {
     findFirst: async () => state.user,
-    findUnique: async () => state.user,
+    findUnique: async () => null,
     create: async (args) => ({
       id: 'user-created',
       phone: args.data.phone,
@@ -263,7 +263,7 @@ test('PRIV-07: the issued JWT carries no phone number', async () => {
   assert.deepEqual(issued.body, { success: true });
   assert.equal(state.sendCalls.length, 1, 'the bridge accepted the message');
 
-  const verified = await call(verifyOtp, { phone, otp: '123456' });
+  const verified = await call(verifyOtp, { phone, otp: '123456', username: 'm3_user' });
   assert.equal(verified.statusCode, 200, JSON.stringify(verified.body));
   assert.equal(typeof verified.body.token, 'string');
 
@@ -284,7 +284,7 @@ test('OBS-02: auth_login_total records every verify-otp outcome', async () => {
     reset({ wa: 'healthy', send: 'ok', user });
     state.verifyMode = mode;
     const b = before(result);
-    const res = await call(verifyOtp, { phone, otp: '000000' });
+    const res = await call(verifyOtp, { phone, otp: '000000', username: 'm3_user' });
     assert.equal(res.statusCode, status, `${result}: ${JSON.stringify(res.body)}`);
     assert.equal(before(result), b + 1, `auth_login_total{result="${result}"}`);
     return res;

@@ -267,6 +267,7 @@ router.post('/verify-otp', bodyLimit(OTP_BODY_LIMIT), async (req, res) => {
   try {
     existingAccount = await findUserByPhone(phone, req.body?.phone);
   } catch (err) {
+    countLogin('error');
     log.error({ mod: 'auth', reqId: req.id }, 'Account lookup before sign-in failed');
     return res.status(500).json({ error: 'Server error' });
   }
