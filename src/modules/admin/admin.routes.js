@@ -1,5 +1,6 @@
 // src/modules/admin/admin.routes.js
 const express = require('express');
+const jwt = require('jsonwebtoken');
 const router = express.Router();
 const prisma = require('../../config/prisma');
 const { authRequired, requireRole } = require('../../middleware/auth');
@@ -61,6 +62,46 @@ router.get('/users', async (req, res) => {
   } catch (err) {
     log.error({ mod: 'admin' }, 'Error listing users:', err);
     res.status(500).json({ error: 'Server error' });
+  }
+});
+
+// POST /admin/users/ai-account — create a clearly labelled non-human test account.
+// It has no phone number, cannot enter the citizen OTP flow, and receives a
+// one-time 30-day session token for the admin-authorized test operator.
+router.post('/users/ai-account', async (req, res) => {
+  const username = 'fmi_ai_assistant';
+  const displayName = 'FixMyIndia AI Assistant';
+  const phone = `ai-service:${username}`; // internal unique identifier, not a telephone number
+  try {
+    const existing = await prisma.user.findFirst({
+      where: { OR: [{ username }, { phone }] },
+      select: { id: true, username: true, displayName: true },
+    });
+    if (existing) return res.status(409).json({ error: 'FMI AI Assistant account already exists', user: existing });
+
+    const user = await prisma.$transaction(async (tx) => {
+      const created = await tx.user.create({
+        data: {
+          phone, username, displayName, role: 'user', status: 'active',
+          bio: 'AI test account operated by the FixMyIndia development assistant. Not a human citizen account.',
+        },
+        select: { id: true, username: true, displayName: true, role: true, status: true, bio: true, createdAt: true },
+      });
+      await createPrivilegedAudit(tx, req, {
+        sourceModule: 'admin', targetType: 'user', targetId: created.id,
+        action: 'admin_ai_test_account_created',
+        reason: 'Admin created the transparently labelled FixMyIndia AI test account',
+        after: { username, accountKind: 'ai_test_account' },
+      });
+      return created;
+    });
+
+    const token = jwt.sign({ id: user.id, roles: ['USER'] }, process.env.JWT_SECRET, { expiresIn: '30d' });
+    return res.status(201).json({ success: true, user, token, tokenExpiresIn: '30d' });
+  } catch (err) {
+    if (err?.code === 'P2002') return res.status(409).json({ error: 'FMI AI Assistant account already exists' });
+    log.error({ mod: 'admin', reqId: req.id }, 'Error creating AI test account:', err);
+    return res.status(500).json({ error: 'Could not create AI test account' });
   }
 });
 
