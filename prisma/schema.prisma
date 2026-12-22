@@ -637,6 +637,7 @@ model Organization {
   name                  String
   slug                  String                   @unique
   description           String
+  organizationType      String                   @default("community") // ngo, company, government, school, community, other
   registrationNumber    String?                  @unique
   website               String?
   contactEmail          String?

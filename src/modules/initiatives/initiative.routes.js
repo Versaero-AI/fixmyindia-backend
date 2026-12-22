@@ -29,8 +29,11 @@ async function managedOrganization(userId, organizationId) {
   return prisma.organization.findFirst({ where: { id: organizationId, verificationStatus: 'verified', members: { some: { userId, role: { in: ['owner', 'admin'] } } } }, select: { id: true } });
 }
 
-router.post('/organizations', authRequired, requireKycVerified, postWriteLimiter, async (req, res) => {
+router.post('/organizations', authRequired, postWriteLimiter, async (req, res) => {
   const b = req.body || {};
+  const organizationTypes = ['ngo', 'company', 'government', 'school', 'community', 'other'];
+  const organizationType = b.organizationType == null ? 'community' : String(b.organizationType).trim().toLowerCase();
+  if (!organizationTypes.includes(organizationType)) return res.status(400).json({ error: 'Invalid organisation type' });
   const errors = [
     boundedText(b.name, { min: 2, max: 160, name: 'name' }),
     boundedText(b.description, { min: 20, max: 4000, name: 'description' }),
@@ -52,7 +55,7 @@ router.post('/organizations', authRequired, requireKycVerified, postWriteLimiter
     const existing = await prisma.organization.findFirst({ where: { ownerId: req.user.id, verificationStatus: { in: ['pending', 'verified'] } }, select: { id: true } });
     if (existing) return res.status(409).json({ error: 'You already own an organisation awaiting or holding verification', organizationId: existing.id });
     const org = await prisma.$transaction(async tx => {
-      const created = await tx.organization.create({ data: { name: b.name.trim(), slug: slug(b.name), description: b.description.trim(), registrationNumber, website, contactEmail: optional(b.contactEmail), contactPhone: optional(b.contactPhone), state: b.state.trim(), district: optional(b.district), focusAreas, ownerId: req.user.id } });
+      const created = await tx.organization.create({ data: { name: b.name.trim(), slug: slug(b.name), description: b.description.trim(), organizationType, registrationNumber, website, contactEmail: optional(b.contactEmail), contactPhone: optional(b.contactPhone), state: b.state.trim(), district: optional(b.district), focusAreas, ownerId: req.user.id } });
       await tx.organizationMember.create({ data: { organizationId: created.id, userId: req.user.id, role: 'owner' } });
       return created;
     });

@@ -82,6 +82,7 @@ async function makeUser(key, role = 'user') {
 
 const organizationBody = (registrationNumber) => ({
   name: 'Nayagarh Community Action Group',
+  organizationType: 'community',
   description: 'A registered community organisation supporting local civic improvement and public welfare projects.',
   registrationNumber,
   website: 'https://example.org',
@@ -139,13 +140,16 @@ after(async () => {
   }
 });
 
-test('organisation submission is KYC-gated and concurrent duplicates converge to one owner record', { skip: SKIP }, async () => {
+test('organisation registration is independent of personal KYC and concurrent duplicates converge to one owner record', { skip: SKIP }, async () => {
   const unverified = await prisma.user.create({
     data: { phone: '6' + String(crypto.randomInt(100000000, 1000000000)), displayName: 'No KYC' },
   });
   users.unverified = unverified;
   const denied = await api('/initiatives/organizations', { method: 'POST', as: unverified, body: organizationBody('NG-CIVIC-TEST-001') });
-  assert.equal(denied.status, 403);
+  assert.equal(denied.status, 201);
+  assert.equal(denied.body.verificationStatus, 'pending');
+  assert.equal(denied.body.organizationType, 'community');
+  const noKycOrganizationId = denied.body.id;
 
   const [first, second] = await Promise.all([
     api('/initiatives/organizations', { method: 'POST', as: users.owner, body: organizationBody('NG-CIVIC-TEST-002') }),
@@ -156,7 +160,7 @@ test('organisation submission is KYC-gated and concurrent duplicates converge to
   const rejected = first.status === 409 ? first : second;
   assert.equal(created.body.verificationStatus, 'pending');
   assert.match(rejected.body.error, /already own an organisation/i);
-  organizations.push(created.body.id);
+  organizations.push(created.body.id, noKycOrganizationId);
 
   const mine = await api('/initiatives/organizations/me', { as: users.owner });
   assert.equal(mine.status, 200);

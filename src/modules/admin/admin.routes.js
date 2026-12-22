@@ -309,7 +309,7 @@ router.get('/organizations', async (req, res) => {
       where: verificationStatus === 'all' ? {} : { verificationStatus },
       orderBy: { createdAt: 'asc' }, take: page.limit, skip: page.offset,
       select: {
-        id: true, name: true, slug: true, description: true,
+        id: true, name: true, slug: true, description: true, organizationType: true,
         registrationNumber: true, website: true, contactEmail: true,
         contactPhone: true, state: true, district: true, focusAreas: true,
         verificationStatus: true, verificationNote: true, ownerId: true,
