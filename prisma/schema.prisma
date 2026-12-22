@@ -573,7 +573,10 @@ model ConversationMute {
 //                           (classified from its references at backfill time)
 model Upload {
   id                String   @id @default(uuid())
-  storageName       String   @unique // generated name on disk — never user input
+  storageName       String   @unique // generated name on disk or provider alias
+  storageProvider   String   @default("local")
+  remoteUrl         String?
+  remoteFileId      String?
   visibility        String // "public" | "private"
   ownerId           String? // null = legacy file whose owner could not be derived
   owner             User?    @relation(fields: [ownerId], references: [id], onDelete: Cascade)

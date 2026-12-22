@@ -232,7 +232,7 @@ router.get('/:name', async (req, res) => {
   // 3) Classification — the Upload row is the only source of truth.
   let upload = null;
   try {
-    upload = await prisma.upload.findUnique({ where: { storageName: name }, select: { visibility: true, ownerId: true, mimeType: true } });
+    upload = await prisma.upload.findUnique({ where: { storageName: name }, select: { visibility: true, ownerId: true, mimeType: true, storageProvider: true, remoteUrl: true } });
   } catch (err) {
     log.error({ mod: 'files' }, 'upload lookup failed', err);
     return deny(res, 500, { error: 'Server error' });
@@ -277,6 +277,14 @@ router.get('/:name', async (req, res) => {
       userId: userId || null
     });
     return deny(res, 404, NOT_FOUND);
+  }
+
+  // ImageKit-backed public media keeps the same FMI authorization URL.
+  // Only the server-verified remote URL stored at registration is redirected.
+  if (upload.storageProvider === 'imagekit' && upload.remoteUrl && visibility === 'public') {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Cache-Control', 'public, max-age=3600');
+    return res.redirect(302, upload.remoteUrl);
   }
 
   // 4) Locate the bytes (classified dir first, then legacy root).

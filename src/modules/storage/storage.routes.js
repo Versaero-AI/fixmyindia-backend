@@ -1,5 +1,7 @@
 // src/modules/storage/storage.routes.js
 const express = require('express');
+const crypto = require('node:crypto');
+const axios = require('axios');
 const router = express.Router();
 const multer = require('multer');
 const path = require('path');
@@ -9,6 +11,8 @@ const { isAllowedMime, validateUpload } = require('../../lib/fileType');
 const { isSanitizableImage, sanitizeImage } = require('../../lib/imageSanitizer');
 const prisma = require('../../config/prisma');
 const log = require('../../lib/logger');
+const { createImageKitAuth } = require('./imagekitAuth');
+const { validateEvidenceMetadata } = require('../../lib/evidenceMetadata');
 const { isValidUploadRequestId, uploadRequestHash } = require('../../lib/uploadIdempotency');
 const {
   PUBLIC_DIR,
@@ -71,6 +75,91 @@ const upload = multer({
 async function discard(filePath) {
   await fs.promises.unlink(filePath).catch(() => {});
 }
+
+// GET /storage/imagekit-auth
+// Authenticated clients receive short-lived upload credentials. The private
+// key is used only here and is never returned to the app. Upload registration
+// and ownership verification remain server-side responsibilities.
+router.get('/imagekit-auth', authRequired, (req, res) => {
+  try {
+    const credentials = createImageKitAuth({
+      privateKey: process.env.IMAGEKIT_PRIVATE_KEY,
+      publicKey: process.env.IMAGEKIT_PUBLIC_KEY,
+      urlEndpoint: process.env.IMAGEKIT_URL_ENDPOINT
+    });
+    return res.json(credentials);
+  } catch (err) {
+    if (err && err.code === 'IMAGEKIT_NOT_CONFIGURED') {
+      return res.status(503).json({ error: 'Media uploads are not configured yet' });
+    }
+    log.error({ mod: 'storage' }, 'Could not create ImageKit upload credentials:', err);
+    return res.status(500).json({ error: 'Server error' });
+  }
+});
+
+// POST /storage/imagekit-register
+// Verify the just-uploaded ImageKit object with the private API before it is
+// made attachable. Never trust a client-supplied URL, MIME type or byte count.
+router.post('/imagekit-register', authRequired, async (req, res) => {
+  const { fileId, uploadRequestId, evidenceMetadata } = req.body || {};
+  if (typeof fileId !== 'string' || fileId.length < 8 || fileId.length > 128 ||
+      !isValidUploadRequestId(uploadRequestId)) {
+    return res.status(400).json({ error: 'A valid ImageKit fileId and uploadRequestId are required' });
+  }
+  const metadataError = validateEvidenceMetadata([evidenceMetadata], 1);
+  if (metadataError) return res.status(400).json({ error: 'Valid GPS, address and capture time are required for video evidence' });
+  const privateKey = process.env.IMAGEKIT_PRIVATE_KEY;
+  const endpoint = String(process.env.IMAGEKIT_URL_ENDPOINT || '').replace(/\/+$/, '');
+  if (!privateKey || !endpoint) return res.status(503).json({ error: 'Media uploads are not configured yet' });
+  try {
+    const existing = await prisma.upload.findUnique({
+      where: { ownerId_uploadRequestId: { ownerId: req.user.id, uploadRequestId } },
+      select: { storageName: true, remoteFileId: true }
+    });
+    if (existing) {
+      // A response may be lost after the first registration committed. The
+      // request ID is owner-scoped, so return the committed object on retry.
+      return res.json({ path: '/files/' + existing.storageName, replayed: true });
+    }
+    const response = await axios.get('https://api.imagekit.io/v1/files/' + encodeURIComponent(fileId), {
+      auth: { username: privateKey, password: '' }, timeout: 12000,
+      maxContentLength: 1024 * 1024
+    });
+    const remote = response.data;
+    const remoteUrl = String(remote.url || '');
+    const expectedHost = new URL(endpoint).host;
+    if (!remoteUrl || new URL(remoteUrl).host !== expectedHost ||
+        String(remote.mime || remote.mimeType || '').toLowerCase() !== 'video/mp4' ||
+        !String(remote.name || '').toLowerCase().match(/\.(mp4|m4v)$/) ||
+        !Number.isSafeInteger(remote.size) || remote.size <= 0 || remote.size > 50 * 1024 * 1024 ||
+        !Number.isFinite(remote.duration) || remote.duration <= 0 || remote.duration > 60 ||
+        !String(remote.videoCodec || '').trim()) {
+      return res.status(415).json({ error: 'Only verified H.264 MP4 videos up to 60 seconds and 50 MB are accepted' });
+    }
+    const storageName = 'ik_' + crypto.randomUUID().replace(/-/g, '') + '.mp4';
+    const watermark = [
+      'FIXMYINDIA • VERIFIED EVIDENCE',
+      evidenceMetadata.gpsAddress,
+      evidenceMetadata.latitude.toFixed(5) + ', ' + evidenceMetadata.longitude.toFixed(5),
+      new Date(evidenceMetadata.capturedAt).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' })
+    ].join(' | ');
+    const overlay = encodeURIComponent(Buffer.from(watermark, 'utf8').toString('base64'));
+    const watermarkedUrl = new URL(remoteUrl);
+    watermarkedUrl.searchParams.set('tr', 'l-text,ie-' + overlay + ',fs-18,co-FFFFFF,bg-081622,pa-12,lx-20,ly-N20,l-end');
+    const record = await prisma.upload.create({ data: {
+      storageName, storageProvider: 'imagekit', remoteUrl: watermarkedUrl.toString(), remoteFileId: fileId,
+      visibility: 'public', ownerId: req.user.id,
+      mimeType: 'video/mp4', sizeBytes: remote.size,
+      uploadRequestId, uploadRequestHash: crypto.createHash('sha256').update(fileId).digest('hex')
+    }, select: { storageName: true } });
+    return res.status(201).json({ path: '/files/' + record.storageName, mimeType: 'video/mp4', size: remote.size });
+  } catch (err) {
+    if (err && err.code === 'P2002') return res.status(409).json({ error: 'This video was already registered' });
+    if (err && err.response && err.response.status === 404) return res.status(404).json({ error: 'ImageKit video was not found' });
+    log.error({ mod: 'storage' }, 'ImageKit video registration failed:', err && err.message);
+    return res.status(502).json({ error: 'Could not verify the uploaded video with ImageKit' });
+  }
+});
 
 // POST /storage/upload[?visibility=public|private]
 // form-data: file=<file>  (optional: visibility, before the file field)

@@ -143,7 +143,7 @@ router.post('/', authRequired, requireKycVerified, postWriteLimiter, async (req,
       return res.status(400).json({ error: 'Every attachment must be a /files/<name> upload path' });
     }
     if (evidenceMetadata !== undefined) {
-      const evidenceError = validateEvidenceMetadata(evidenceMetadata, attachmentPaths.length);
+      const evidenceError = validateEvidenceMetadata(evidenceMetadata, attachmentPaths.length + 1);
       if (evidenceError) return res.status(400).json({ error: evidenceError });
     }
     if (typeof incidentAddress !== 'string' || incidentAddress.length > 500) {
