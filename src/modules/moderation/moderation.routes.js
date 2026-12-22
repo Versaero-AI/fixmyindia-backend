@@ -134,6 +134,21 @@ router.post('/report', authRequired, requireKycVerified, reportLimiter, async (r
   }
 });
 
+// Reporters can inspect only their own reports and public-safe outcomes.
+router.get('/my-reports', authRequired, async (req, res) => {
+  try {
+    const reports = await prisma.report.findMany({ where: { reporterId: req.user.id }, orderBy: { createdAt: 'desc' }, take: 100, select: { id: true, targetType: true, targetId: true, reasonCode: true, status: true, actionTaken: true, createdAt: true, handledAt: true } });
+    return res.json(reports);
+  } catch (err) { log.error({ mod: 'moderation', reqId: req.id }, 'Could not load reporter history:', err); return res.status(500).json({ error: 'Server error' }); }
+});
+router.get('/my-reports/:id', authRequired, async (req, res) => {
+  try {
+    const report = await prisma.report.findFirst({ where: { id: req.params.id, reporterId: req.user.id }, select: { id: true, targetType: true, targetId: true, reasonCode: true, status: true, actionTaken: true, createdAt: true, handledAt: true } });
+    if (!report) return res.status(404).json({ error: 'Report not found' });
+    return res.json(report);
+  } catch (err) { log.error({ mod: 'moderation', reqId: req.id }, 'Could not load reporter report:', err); return res.status(500).json({ error: 'Server error' }); }
+});
+
 // GET /moderation/reports (later: only for moderators)
 // API-02: paginated (default 50, cap 100) — the pending queue was
 // unbounded, so report spam could make it unusable (PRIV-03 impact).
@@ -229,7 +244,7 @@ router.post('/reports/:id/resolve', authRequired, requireAnyRole(['moderator', '
   try {
     const report = await prisma.report.findUnique({
       where: { id: reportId },
-      select: { id: true, targetType: true, targetId: true, status: true },
+      select: { id: true, targetType: true, targetId: true, status: true, reporterId: true },
     });
 
     if (!report) {
@@ -351,6 +366,10 @@ router.post('/reports/:id/resolve', authRequired, requireAnyRole(['moderator', '
       report.targetType === 'post' ? publicPostView(outcome.targetUpdated) : outcome.targetUpdated;
     // Refresh the private queue without disclosing moderator notes or target details.
     void publishModerationInvalidation('report_resolved', report.id);
+    try {
+      const outcomeLabel = action === 'approve_post' ? 'Reviewed: the post remains available.' : action === 'remove_post' ? 'Reviewed: the reported post was removed.' : action === 'remove_comment' ? 'Reviewed: the reported comment was removed.' : 'Reviewed: action was taken on the reported account.';
+      await createAndPushNotifications({ type: 'report_update', actorId: moderatorId, recipients: [report.reporterId], title: 'Your report has been reviewed', body: outcomeLabel, data: { reportId: report.id, targetType: report.targetType, targetId: report.targetId, status: 'action_taken', actionTaken: action, deepLink: 'app://report/' + report.id } });
+    } catch (notifyErr) { log.error({ mod: 'moderation', reqId: req.id }, 'Report resolved but reporter notification failed:', notifyErr); }
 
     res.json({
       report: outcome.report,

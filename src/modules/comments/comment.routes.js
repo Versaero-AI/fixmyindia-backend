@@ -77,11 +77,28 @@ router.post('/:postId', authRequired, requireKycVerified, commentWriteLimiter, a
     }
 
     let parentComment = null;
+    let replyTarget = null;
+    let normalizedParentId = parentId ? String(parentId) : null;
+    let normalizedText = text.trim();
     if (parentId) {
-      parentComment = await prisma.comment.findFirst({ where: { id: String(parentId), postId, status: 'active', parentId: null }, select: { id: true, userId: true } });
+      replyTarget = await prisma.comment.findFirst({
+        where: { id: String(parentId), postId, status: 'active' },
+        select: { id: true, userId: true, parentId: true, user: { select: { username: true } } },
+      });
+      if (!replyTarget) return res.status(404).json({ error: 'Comment or reply not found' });
+      // Keep a strict two-level tree. Replying to a reply attaches to its
+      // original root comment and adds an explicit mention of the reply author.
+      normalizedParentId = replyTarget.parentId || replyTarget.id;
+      parentComment = replyTarget.parentId
+        ? await prisma.comment.findFirst({ where: { id: replyTarget.parentId, postId, status: 'active', parentId: null }, select: { id: true, userId: true } })
+        : { id: replyTarget.id, userId: replyTarget.userId };
       if (!parentComment) return res.status(404).json({ error: 'Parent comment not found' });
-      if (parentComment.userId !== userId && await hasBlockBetween(prisma, userId, parentComment.userId)) {
+      if (replyTarget.userId !== userId && await hasBlockBetween(prisma, userId, replyTarget.userId)) {
         return res.status(403).json({ error: 'Replying is not allowed due to a block between users' });
+      }
+      const mention = replyTarget.user?.username ? '@' + replyTarget.user.username : '';
+      if (replyTarget.parentId && mention && !new RegExp('(^|\\s)' + mention.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '(\\s|$)', 'i').test(normalizedText)) {
+        normalizedText = mention + ' ' + normalizedText;
       }
     }
 
@@ -96,8 +113,8 @@ router.post('/:postId', authRequired, requireKycVerified, commentWriteLimiter, a
         data: {
           postId,
           userId,
-          text: text.trim(),
-          parentId: parentId ? String(parentId) : null,
+          text: normalizedText,
+          parentId: normalizedParentId,
           attachments: { create: storageNames.map((name, position) => ({ uploadId: uploadByName.get(name).id, position })) },
           clientRequestId: clientRequestId || null,
           clientRequestHash: requestHash,
@@ -117,7 +134,7 @@ router.post('/:postId', authRequired, requireKycVerified, commentWriteLimiter, a
         select: { displayName: true, username: true }
       });
       const display = commenter?.displayName || commenter?.username || 'Someone';
-      const shortPreview = text.length > 120 ? text.slice(0, 120) + '...' : text;
+      const shortPreview = normalizedText.length > 120 ? normalizedText.slice(0, 120) + '...' : normalizedText;
 
       // 1) Notify post owner (if commenter != owner)
       if (post.userId && post.userId !== userId) {
@@ -241,14 +258,35 @@ router.delete('/:id/like', authRequired, async (req, res) => {
   } catch (err) { log.error({ mod: 'comment', reqId: req.id }, 'Error unliking comment:', err); return res.status(500).json({ error: 'Server error' }); }
 });
 
-// DELETE /comments/:id — owner-only soft delete; the row remains for audit/report references.
+// Edit own comment/reply, or any comment as an administrator.
+router.patch('/:id', authRequired, requireKycVerified, commentWriteLimiter, async (req, res) => {
+  const value = req.body?.text;
+  const error = boundedText(value, { min: 2, max: LIMITS.commentText, name: 'text' });
+  if (error) return res.status(400).json({ error });
+  try {
+    const current = await prisma.comment.findFirst({ where: { id: req.params.id, status: 'active' }, select: { id: true, userId: true, postId: true } });
+    if (!current) return res.status(404).json({ error: 'Comment not found' });
+    if (current.userId !== req.user.id && req.user.role !== 'admin') return res.status(403).json({ error: 'Only the author or an admin can edit this comment' });
+    const updated = await prisma.comment.update({ where: { id: current.id }, data: { text: value.trim() }, select: { id: true, postId: true, userId: true, text: true, parentId: true, createdAt: true, updatedAt: true } });
+    return res.json({ ...updated, edited: updated.updatedAt.getTime() - updated.createdAt.getTime() > 1000 });
+  } catch (err) {
+    log.error({ mod: 'comment', reqId: req.id }, 'Error editing comment:', err);
+    return res.status(500).json({ error: 'Server error' });
+  }
+});
+
+// Author, post owner, or admin can soft-delete a comment/reply.
 router.delete('/:id', authRequired, commentWriteLimiter, async (req, res) => {
   try {
-    const result = await prisma.comment.updateMany({
-      where: { id: req.params.id, userId: req.user.id, status: 'active' },
-      data: { status: 'removed' },
-    });
-    if (result.count !== 1) return res.status(404).json({ error: 'Comment not found' });
+    // Preserve the fast author-owned path; only fetch the post owner when
+    // the caller is not the comment author (post owner/admin moderation).
+    const own = await prisma.comment.updateMany({ where: { id: req.params.id, userId: req.user.id, status: 'active' }, data: { status: 'removed' } });
+    if (own.count === 1) return res.json({ success: true, id: req.params.id, status: 'removed' });
+    const current = await prisma.comment.findFirst({ where: { id: req.params.id, status: 'active' }, select: { id: true, post: { select: { userId: true } } } });
+    if (!current) return res.status(404).json({ error: 'Comment not found' });
+    const allowed = current.post?.userId === req.user.id || req.user.role === 'admin';
+    if (!allowed) return res.status(403).json({ error: 'You cannot delete this comment' });
+    await prisma.comment.update({ where: { id: current.id }, data: { status: 'removed' } });
     return res.json({ success: true, id: req.params.id, status: 'removed' });
   } catch (err) {
     log.error({ mod: 'comment', reqId: req.id }, 'Error deleting comment:', err);
