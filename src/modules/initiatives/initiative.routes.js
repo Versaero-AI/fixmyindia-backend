@@ -106,6 +106,13 @@ router.get('/organizations/directory', async (req, res) => {
   }
 });
 
+router.get('/organizations/me', authRequired, async (req, res) => {
+  try {
+    const rows = await prisma.organization.findMany({ where: { members: { some: { userId: req.user.id } } }, include: { members: { where: { userId: req.user.id }, select: { role: true } }, _count: { select: { initiatives: true } } }, orderBy: { createdAt: 'desc' } });
+    return res.json(rows.map(safeOrganizationView));
+  } catch (err) { log.error({ mod: 'initiatives', reqId: req.id }, 'Organisation lookup failed:', err); return res.status(500).json({ error: 'Server error' }); }
+});
+
 router.get('/organizations/:id', authRequired, async (req, res) => {
   try {
     const organization = await prisma.organization.findFirst({
@@ -129,13 +136,6 @@ router.get('/organizations/:id', authRequired, async (req, res) => {
     log.error({ mod: 'initiatives', reqId: req.id }, 'Organisation profile lookup failed:', err);
     return res.status(500).json({ error: 'Server error' });
   }
-});
-
-router.get('/organizations/me', authRequired, async (req, res) => {
-  try {
-    const rows = await prisma.organization.findMany({ where: { members: { some: { userId: req.user.id } } }, include: { members: { where: { userId: req.user.id }, select: { role: true } }, _count: { select: { initiatives: true } } }, orderBy: { createdAt: 'desc' } });
-    return res.json(rows.map(safeOrganizationView));
-  } catch (err) { log.error({ mod: 'initiatives', reqId: req.id }, 'Organisation lookup failed:', err); return res.status(500).json({ error: 'Server error' }); }
 });
 
 // GET /initiatives/managed — private workspace for verified organisation owners/admins.
