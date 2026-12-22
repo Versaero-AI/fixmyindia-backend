@@ -244,7 +244,7 @@ router.post('/reports/:id/resolve', authRequired, requireAnyRole(['moderator', '
   try {
     const report = await prisma.report.findUnique({
       where: { id: reportId },
-      select: { id: true, targetType: true, targetId: true, status: true, reporterId: true },
+      select: { id: true, targetType: true, targetId: true, status: true, reporter: { select: { id: true } } },
     });
 
     if (!report) {
@@ -368,7 +368,7 @@ router.post('/reports/:id/resolve', authRequired, requireAnyRole(['moderator', '
     void publishModerationInvalidation('report_resolved', report.id);
     try {
       const outcomeLabel = action === 'approve_post' ? 'Reviewed: the post remains available.' : action === 'remove_post' ? 'Reviewed: the reported post was removed.' : action === 'remove_comment' ? 'Reviewed: the reported comment was removed.' : 'Reviewed: action was taken on the reported account.';
-      await createAndPushNotifications({ type: 'report_update', actorId: moderatorId, recipients: [report.reporterId], title: 'Your report has been reviewed', body: outcomeLabel, data: { reportId: report.id, targetType: report.targetType, targetId: report.targetId, status: 'action_taken', actionTaken: action, deepLink: 'app://report/' + report.id } });
+      await createAndPushNotifications({ type: 'report_update', actorId: moderatorId, recipients: [report.reporter.id], title: 'Your report has been reviewed', body: outcomeLabel, data: { reportId: report.id, targetType: report.targetType, targetId: report.targetId, status: 'action_taken', actionTaken: action, deepLink: 'app://report/' + report.id } });
     } catch (notifyErr) { log.error({ mod: 'moderation', reqId: req.id }, 'Report resolved but reporter notification failed:', notifyErr); }
 
     res.json({
