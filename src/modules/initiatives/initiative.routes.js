@@ -93,7 +93,7 @@ router.get('/organizations/directory', authRequired, async (req, res) => {
       take: page.limit,
       skip: page.offset,
       select: {
-        id: true, name: true, slug: true, state: true, district: true,
+        id: true, name: true, slug: true, organizationType: true, state: true, district: true,
         focusAreas: true,
         _count: { select: { initiatives: true } },
       },
@@ -101,6 +101,31 @@ router.get('/organizations/directory', authRequired, async (req, res) => {
     return res.json(rows.map(({ _count, ...row }) => ({ ...row, initiativeCount: _count.initiatives })));
   } catch (err) {
     log.error({ mod: 'initiatives', reqId: req.id }, 'Verified organisation directory lookup failed:', err);
+    return res.status(500).json({ error: 'Server error' });
+  }
+});
+
+router.get('/organizations/:id', authRequired, async (req, res) => {
+  try {
+    const organization = await prisma.organization.findFirst({
+      where: { id: req.params.id, verificationStatus: 'verified' },
+      select: {
+        id: true, name: true, slug: true, description: true, organizationType: true,
+        website: true, state: true, district: true, focusAreas: true, verifiedAt: true,
+        _count: { select: { members: true, initiatives: true } },
+        initiatives: {
+          where: { status: 'published' },
+          orderBy: [{ updatedAt: 'desc' }, { createdAt: 'desc' }],
+          take: 30,
+          include: { organization: { select: { id: true, name: true, slug: true } }, _count: { select: { issues: true, milestones: true } } },
+        },
+      },
+    });
+    if (!organization) return res.status(404).json({ error: 'Verified organisation not found' });
+    const { _count, initiatives, ...profile } = organization;
+    return res.json({ ...profile, memberCount: _count.members, initiativeCount: _count.initiatives, initiatives: initiatives.map(publicInitiativeView) });
+  } catch (err) {
+    log.error({ mod: 'initiatives', reqId: req.id }, 'Organisation profile lookup failed:', err);
     return res.status(500).json({ error: 'Server error' });
   }
 });
