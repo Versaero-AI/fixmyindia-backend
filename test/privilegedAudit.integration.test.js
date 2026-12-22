@@ -148,6 +148,7 @@ before(async () => {
 after(async () => {
   if (!SKIP) {
     try {
+      await prisma.platformSetting.deleteMany({ where: { key: { in: ['imagekit_private_key', 'imagekit_public_key', 'imagekit_url_endpoint'] } } });
       const actorIds = [admin.id, support.id, moderator.id, govt.id];
       await prisma.moderationAction.deleteMany({ where: { moderatorId: { in: actorIds } } });
       await prisma.notification.deleteMany({ where: { userId: { in: [admin.id, support.id, moderator.id, govt.id, citizen.id, targetUser.id] } } });
@@ -367,4 +368,38 @@ test('workspace configuration is admin-only, validated, public and audited', { s
   };
   const restored = await api('/admin/platform-settings', { method: 'PATCH', as: admin, body: { workspaceConfig: defaults } });
   assert.equal(restored.status, 200);
+});
+
+
+test('ImageKit credentials can be configured by admin, stay encrypted and are never returned', { skip: SKIP }, async () => {
+  const privateKey = 'private_test_key_for_integration_only';
+  const publicKey = 'public_1234567890abcdef';
+  const endpoint = 'https://ik.imagekit.io/fmi_test_account';
+  const denied = await api('/admin/platform-settings', {
+    method: 'PATCH', as: citizen,
+    body: { imageKitPrivateKey: privateKey, imageKitPublicKey: publicKey, imageKitUrlEndpoint: endpoint },
+  });
+  assert.equal(denied.status, 403);
+
+  const saved = await api('/admin/platform-settings', {
+    method: 'PATCH', as: admin,
+    body: { imageKitPrivateKey: privateKey, imageKitPublicKey: publicKey, imageKitUrlEndpoint: endpoint },
+  });
+  assert.equal(saved.status, 200, JSON.stringify(saved.body));
+  assert.equal(saved.body.settings.imagekit.configured, true);
+  assert.equal(saved.body.settings.imagekit.publicKey, publicKey);
+  assert.equal(saved.body.settings.imagekit.urlEndpoint, endpoint);
+  assert.equal(saved.body.settings.imagekit.privateKeyConfigured, true);
+  assert.equal(JSON.stringify(saved.body).includes(privateKey), false);
+
+  const auth = await api('/storage/imagekit-auth', { as: admin });
+  assert.equal(auth.status, 200, JSON.stringify(auth.body));
+  assert.equal(auth.body.publicKey, publicKey);
+  assert.equal(auth.body.urlEndpoint, endpoint);
+  assert.ok(auth.body.signature);
+  assert.equal(JSON.stringify(auth.body).includes(privateKey), false);
+
+  const row = await prisma.platformSetting.findUnique({ where: { key: 'imagekit_private_key' } });
+  assert.notEqual(JSON.stringify(row.value), privateKey);
+  assert.equal(require('../src/lib/platformConfig').decryptSecret(row.value), privateKey);
 });

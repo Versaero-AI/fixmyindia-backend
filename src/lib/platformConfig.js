@@ -146,13 +146,31 @@ async function getCashfreeConfig() {
   };
 }
 
+async function getImageKitConfig() {
+  const [privateRow, publicRow, endpointRow] = await Promise.all([
+    prisma.platformSetting.findUnique({ where: { key: 'imagekit_private_key' }, select: { value: true } }),
+    prisma.platformSetting.findUnique({ where: { key: 'imagekit_public_key' }, select: { value: true } }),
+    prisma.platformSetting.findUnique({ where: { key: 'imagekit_url_endpoint' }, select: { value: true } }),
+  ]);
+  let storedPrivateKey = null;
+  if (privateRow?.value) storedPrivateKey = decryptSecret(privateRow.value);
+  return {
+    privateKey: storedPrivateKey || process.env.IMAGEKIT_PRIVATE_KEY || null,
+    publicKey: (publicRow?.value || process.env.IMAGEKIT_PUBLIC_KEY || '').trim() || null,
+    urlEndpoint: (endpointRow?.value || process.env.IMAGEKIT_URL_ENDPOINT || '').trim().replace(/\/+$/, '') || null,
+  };
+}
+
 async function getAdminConfig() {
   const publicConfig = await getPublicConfig();
-  const [clientIdRow, secretRow, baseUrlRow, costRow] = await Promise.all([
+  const [clientIdRow, secretRow, baseUrlRow, costRow, imagekitPrivateRow, imagekitPublicRow, imagekitEndpointRow] = await Promise.all([
     prisma.platformSetting.findUnique({ where: { key: 'cashfree_client_id' }, select: { value: true } }),
     prisma.platformSetting.findUnique({ where: { key: 'cashfree_client_secret' }, select: { value: true } }),
     prisma.platformSetting.findUnique({ where: { key: 'cashfree_base_url' }, select: { value: true } }),
     prisma.platformSetting.findUnique({ where: { key: 'cashfree_cost_paise' }, select: { value: true } }),
+    prisma.platformSetting.findUnique({ where: { key: 'imagekit_private_key' }, select: { value: true } }),
+    prisma.platformSetting.findUnique({ where: { key: 'imagekit_public_key' }, select: { value: true } }),
+    prisma.platformSetting.findUnique({ where: { key: 'imagekit_url_endpoint' }, select: { value: true } }),
   ]);
   const clientId = (clientIdRow && clientIdRow.value) || process.env.CASHFREE_CLIENT_ID || '';
   const hasStoredSecret = !!(secretRow && secretRow.value);
@@ -167,6 +185,13 @@ async function getAdminConfig() {
       source: hasStoredSecret || clientIdRow ? 'database' : 'environment',
       estimatedCostPaise: Number.isInteger(costRow?.value) ? costRow.value : 0,
       masterEnabled: await getSetting('integrations_enabled', true),
+    },
+    imagekit: {
+      configured: !!(imagekitPrivateRow?.value || process.env.IMAGEKIT_PRIVATE_KEY) && !!(imagekitPublicRow?.value || process.env.IMAGEKIT_PUBLIC_KEY) && !!(imagekitEndpointRow?.value || process.env.IMAGEKIT_URL_ENDPOINT),
+      publicKey: (imagekitPublicRow?.value || process.env.IMAGEKIT_PUBLIC_KEY || '').trim() || null,
+      urlEndpoint: (imagekitEndpointRow?.value || process.env.IMAGEKIT_URL_ENDPOINT || '').trim() || null,
+      privateKeyConfigured: !!(imagekitPrivateRow?.value || process.env.IMAGEKIT_PRIVATE_KEY),
+      source: imagekitPrivateRow?.value || imagekitPublicRow?.value || imagekitEndpointRow?.value ? 'database' : 'environment',
     },
   };
 }
@@ -183,5 +208,6 @@ module.exports = {
   setSetting,
   getPublicConfig,
   getCashfreeConfig,
+  getImageKitConfig,
   getAdminConfig,
 };

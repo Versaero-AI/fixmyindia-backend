@@ -12,6 +12,7 @@ const { isSanitizableImage, sanitizeImage } = require('../../lib/imageSanitizer'
 const prisma = require('../../config/prisma');
 const log = require('../../lib/logger');
 const { createImageKitAuth } = require('./imagekitAuth');
+const { getImageKitConfig } = require('../../lib/platformConfig');
 const { validateEvidenceMetadata } = require('../../lib/evidenceMetadata');
 const { isValidUploadRequestId, uploadRequestHash } = require('../../lib/uploadIdempotency');
 const {
@@ -80,13 +81,10 @@ async function discard(filePath) {
 // Authenticated clients receive short-lived upload credentials. The private
 // key is used only here and is never returned to the app. Upload registration
 // and ownership verification remain server-side responsibilities.
-router.get('/imagekit-auth', authRequired, (req, res) => {
+router.get('/imagekit-auth', authRequired, async (req, res) => {
   try {
-    const credentials = createImageKitAuth({
-      privateKey: process.env.IMAGEKIT_PRIVATE_KEY,
-      publicKey: process.env.IMAGEKIT_PUBLIC_KEY,
-      urlEndpoint: process.env.IMAGEKIT_URL_ENDPOINT
-    });
+    const config = await getImageKitConfig();
+    const credentials = createImageKitAuth(config);
     return res.json(credentials);
   } catch (err) {
     if (err && err.code === 'IMAGEKIT_NOT_CONFIGURED') {
@@ -108,8 +106,13 @@ router.post('/imagekit-register', authRequired, async (req, res) => {
   }
   const metadataError = validateEvidenceMetadata([evidenceMetadata], 1);
   if (metadataError) return res.status(400).json({ error: 'Valid GPS, address and capture time are required for video evidence' });
-  const privateKey = process.env.IMAGEKIT_PRIVATE_KEY;
-  const endpoint = String(process.env.IMAGEKIT_URL_ENDPOINT || '').replace(/\/+$/, '');
+  let imagekitConfig;
+  try { imagekitConfig = await getImageKitConfig(); } catch (err) {
+    log.error({ mod: 'storage' }, 'Could not load ImageKit configuration');
+    return res.status(503).json({ error: 'Media uploads are not configured yet' });
+  }
+  const privateKey = imagekitConfig.privateKey;
+  const endpoint = String(imagekitConfig.urlEndpoint || '').replace(/\/+$/, '');
   if (!privateKey || !endpoint) return res.status(503).json({ error: 'Media uploads are not configured yet' });
   try {
     const existing = await prisma.upload.findUnique({

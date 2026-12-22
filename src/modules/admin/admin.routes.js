@@ -756,6 +756,32 @@ router.patch('/platform-settings', async (req, res) => {
       return res.status(503).json({ error: 'Secure credential storage is unavailable' });
     }
   }
+  if (Object.prototype.hasOwnProperty.call(body, 'imageKitPrivateKey')) {
+    if (typeof body.imageKitPrivateKey !== 'string' || body.imageKitPrivateKey.trim().length < 12 || body.imageKitPrivateKey.trim().length > 500) {
+      return res.status(400).json({ error: 'imageKitPrivateKey must be a valid non-empty key (max 500 chars)' });
+    }
+    try {
+      changes.push({ key: 'imagekit_private_key', value: encryptSecret(body.imageKitPrivateKey.trim()), auditValue: 'rotated' });
+    } catch (err) {
+      log.error({ mod: 'admin', reqId: req.id }, 'Could not encrypt ImageKit credential');
+      return res.status(503).json({ error: 'Secure credential storage is unavailable' });
+    }
+  }
+  if (Object.prototype.hasOwnProperty.call(body, 'imageKitPublicKey')) {
+    if (typeof body.imageKitPublicKey !== 'string' || !/^public_[A-Za-z0-9_-]{8,200}$/.test(body.imageKitPublicKey.trim())) {
+      return res.status(400).json({ error: 'imageKitPublicKey must be a valid ImageKit public key' });
+    }
+    changes.push({ key: 'imagekit_public_key', value: body.imageKitPublicKey.trim(), auditValue: 'updated' });
+  }
+  if (Object.prototype.hasOwnProperty.call(body, 'imageKitUrlEndpoint')) {
+    let endpoint;
+    try { endpoint = new URL(String(body.imageKitUrlEndpoint).trim()); } catch { endpoint = null; }
+    if (!endpoint || endpoint.protocol !== 'https:' || !/^([a-z0-9-]+\.)*imagekit\.io$/i.test(endpoint.hostname) || endpoint.pathname === '/' || endpoint.search || endpoint.hash) {
+      return res.status(400).json({ error: 'imageKitUrlEndpoint must be a valid HTTPS ImageKit URL endpoint' });
+    }
+    changes.push({ key: 'imagekit_url_endpoint', value: endpoint.toString().replace(/\/+$/, ''), auditValue: endpoint.toString().replace(/\/+$/, '') });
+  }
+
   if (Object.prototype.hasOwnProperty.call(body, 'cashfreeCostPaise')) {
     if (!Number.isInteger(body.cashfreeCostPaise) || body.cashfreeCostPaise < 0 || body.cashfreeCostPaise > 1000000) {
       return res.status(400).json({ error: 'cashfreeCostPaise must be an integer between 0 and 1000000' });
@@ -783,7 +809,7 @@ router.patch('/platform-settings', async (req, res) => {
           select: { value: true },
         });
         await setSetting(tx, change.key, change.value, req.user.id);
-        const beforeValue = change.key === 'cashfree_client_secret'
+        const beforeValue = ['cashfree_client_secret', 'imagekit_private_key'].includes(change.key)
           ? (current ? 'configured' : 'not_configured')
           : (change.key === 'cashfree_client_id' ? (current ? 'configured' : 'not_configured') : (current ? current.value : null));
         await createPrivilegedAudit(tx, req, {
