@@ -10,6 +10,14 @@ const log = require('../../lib/logger');
 const { hasBlockBetween } = require('../../lib/blocks');
 const { createAndPushNotifications } = require('../notifications/service');
 
+function publishFollowInvalidation(userIds, actorId, targetId, action) {
+  const { publishUserEvent } = require('../../lib/redis');
+  void Promise.allSettled([...new Set(userIds.filter(Boolean))].map(userId => publishUserEvent(userId, {
+    type: 'domain_invalidation', domain: 'profile', action,
+    userId: targetId, actorId, ts: Date.now(),
+  })));
+}
+
 // POST /follow/:userId  → follow a user
 // followWriteLimiter: per-USER write budget (API-07) — POST and DELETE share
 // one 120/min budget, so follow/unfollow churn cannot flood the table.
@@ -55,6 +63,7 @@ router.post('/:userId', authRequired, requireKycVerified, followWriteLimiter, as
     }
 
     if (newlyCreated) {
+      publishFollowInvalidation([followerId, followingId], followerId, followingId, 'follow_changed');
       try {
         const actor = await prisma.user.findUnique({
           where: { id: followerId },
@@ -89,12 +98,15 @@ router.delete('/:userId', authRequired, requireKycVerified, followWriteLimiter, 
   const followingId = req.params.userId;
 
   try {
-    await prisma.follow.deleteMany({
+    const deleted = await prisma.follow.deleteMany({
       where: {
         followerId,
         followingId,
       },
     });
+    if (deleted.count > 0) {
+      publishFollowInvalidation([followerId, followingId], followerId, followingId, 'follow_changed');
+    }
 
     res.json({ success: true });
   } catch (err) {
