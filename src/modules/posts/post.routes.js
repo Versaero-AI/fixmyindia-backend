@@ -396,6 +396,14 @@ router.get('/duplicates', sensitiveLimiter, async (req, res) => {
         })
       : [];
     const supportCountByPost = new Map(supportCounts.map(row => [row.postId, row._count._all]));
+    const downvoteCounts = posts.length
+      ? await prisma.postVote.groupBy({
+          by: ['postId'],
+          where: { postId: { in: posts.map(post => post.id) }, voteType: -1 },
+          _count: { _all: true },
+        })
+      : [];
+    const downvoteCountByPost = new Map(downvoteCounts.map(row => [row.postId, row._count._all]));
     const candidates = rankDuplicateCandidates(posts, {
       lat, lng,
       category: req.query.category,
@@ -406,7 +414,7 @@ router.get('/duplicates', sensitiveLimiter, async (req, res) => {
     return res.json(candidates.map(({ post, score }) => ({
       ...publicPostView({
         ...post,
-        _count: { ...post._count, votes: supportCountByPost.get(post.id) ?? 0 },
+        _count: { ...post._count, votes: supportCountByPost.get(post.id) ?? 0, downvotes: downvoteCountByPost.get(post.id) ?? 0 },
       }),
       duplicateScore: score
     })));
@@ -462,12 +470,20 @@ router.get('/user/:userId', optionalAuth, async (req, res) => {
         })
       : [];
     const supportCountByPost = new Map(supportCounts.map(row => [row.postId, row._count._all]));
+    const downvoteCounts = posts.length
+      ? await prisma.postVote.groupBy({
+          by: ['postId'],
+          where: { postId: { in: posts.map(post => post.id) }, voteType: -1 },
+          _count: { _all: true },
+        })
+      : [];
+    const downvoteCountByPost = new Map(downvoteCounts.map(row => [row.postId, row._count._all]));
     return res.json(posts.map(post => {
       const safe = canSeeAnonymous ? ownerPostView(post) : publicPostView(post);
       const { votes, ...publicFields } = safe;
       return {
         ...publicFields,
-        _count: { ...safe._count, votes: supportCountByPost.get(post.id) ?? 0 },
+        _count: { ...safe._count, votes: supportCountByPost.get(post.id) ?? 0, downvotes: downvoteCountByPost.get(post.id) ?? 0 },
         ...(req.user ? { myVote: votes?.[0]?.voteType ?? null } : {}),
       };
     }));
@@ -511,12 +527,20 @@ router.get('/following', authRequired, async (req, res) => {
         })
       : [];
     const supportCountByPost = new Map(supportCounts.map(row => [row.postId, row._count._all]));
+    const downvoteCounts = posts.length
+      ? await prisma.postVote.groupBy({
+          by: ['postId'],
+          where: { postId: { in: posts.map(post => post.id) }, voteType: -1 },
+          _count: { _all: true },
+        })
+      : [];
+    const downvoteCountByPost = new Map(downvoteCounts.map(row => [row.postId, row._count._all]));
     return res.json(posts.map(post => {
       const safe = publicPostView(post);
       const { votes, ...publicFields } = safe;
       return {
         ...publicFields,
-        _count: { ...safe._count, votes: supportCountByPost.get(post.id) ?? 0 },
+        _count: { ...safe._count, votes: supportCountByPost.get(post.id) ?? 0, downvotes: downvoteCountByPost.get(post.id) ?? 0 },
         myVote: votes?.[0]?.voteType ?? null,
       };
     }));
@@ -585,6 +609,14 @@ router.get('/', optionalAuth, async (req, res) => {
         })
       : [];
     const supportCountByPost = new Map(supportCounts.map(row => [row.postId, row._count._all]));
+    const downvoteCounts = posts.length
+      ? await prisma.postVote.groupBy({
+          by: ['postId'],
+          where: { postId: { in: posts.map(post => post.id) }, voteType: -1 },
+          _count: { _all: true },
+        })
+      : [];
+    const downvoteCountByPost = new Map(downvoteCounts.map(row => [row.postId, row._count._all]));
 
     // Mask author info for anonymous posts and attach only the current caller's
     // own vote state. Never expose other users' vote records.
@@ -595,7 +627,7 @@ router.get('/', optionalAuth, async (req, res) => {
       const canDelete = !!(req.user && (isOwner || req.user.role === 'admin'));
       return {
         ...publicFields,
-        _count: { ...safe._count, votes: supportCountByPost.get(post.id) ?? 0 },
+        _count: { ...safe._count, votes: supportCountByPost.get(post.id) ?? 0, downvotes: downvoteCountByPost.get(post.id) ?? 0 },
         ...(req.user ? { myVote: votes?.[0]?.voteType ?? null } : {}),
         canDelete,
       };
@@ -716,13 +748,16 @@ router.get('/:id', optionalAuth, async (req, res) => {
     // owner of this very post. Everyone else sees the 2-dp approximation.
     // Non-anonymous posts are identical on both branches.
     const isOwner = !!(req.user && req.user.id === post.userId);
-    const supportCount = await prisma.postVote.count({ where: { postId: post.id, voteType: 1 } });
+    const [supportCount, downvoteCount] = await Promise.all([
+      prisma.postVote.count({ where: { postId: post.id, voteType: 1 } }),
+      prisma.postVote.count({ where: { postId: post.id, voteType: -1 } }),
+    ]);
     const safe = isOwner ? ownerPostView(post) : publicPostView(post);
     const { votes, ...publicFields } = safe;
     const canDelete = !!(req.user && (isOwner || req.user.role === 'admin'));
     return res.json({
       ...publicFields,
-      _count: { ...safe._count, votes: supportCount },
+      _count: { ...safe._count, votes: supportCount, downvotes: downvoteCount },
       ...(req.user ? { myVote: votes?.[0]?.voteType ?? null } : {}),
       canDelete,
     });

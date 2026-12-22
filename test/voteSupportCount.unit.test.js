@@ -19,6 +19,8 @@ test('feed support count is aggregated from positive votes and exposes only the 
   const source = read('src/modules/posts/post.routes.js');
   assert.match(source, /prisma\.postVote\.groupBy\(/);
   assert.match(source, /voteType:\s*1/);
+  assert.match(source, /voteType:\s*-1/);
+  assert.match(source, /downvoteCountByPost\.get\(post\.id\) \?\? 0/);
   assert.match(source, /_count:\s*\{\s*_all:\s*true\s*\}/);
   assert.match(source, /\.\.\.\(req\.user \? \{ myVote: votes\?\.\[0\]\?\.voteType \?\? null \} : \{\}\)/);
   assert.match(source, /router\.get\('\/',\s*optionalAuth/);

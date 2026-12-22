@@ -2,7 +2,7 @@
 const express = require('express');
 const router = express.Router();
 const prisma = require('../../config/prisma');
-const { authRequired, requireKycVerified } = require('../../middleware/auth');
+const { authRequired, optionalAuth, requireKycVerified } = require('../../middleware/auth');
 const { createAndPushNotifications } = require('../notifications/service');
 const { commentWriteLimiter } = require('../../middleware/rateLimit');
 const { parsePagination } = require('../../lib/pagination');
@@ -284,7 +284,7 @@ router.get('/submissions/:clientRequestId', authRequired, async (req, res) => {
 // GET /comments/post/:postId
 // API-02: paginated (default 50, cap 100) — the list was previously
 // unbounded, so a post with thousands of comments could not be paged at all.
-router.get('/post/:postId', async (req, res) => {
+router.get('/post/:postId', optionalAuth, async (req, res) => {
   const postId = req.params.postId;
 
   const page = parsePagination(req.query, { defaultLimit: 50 });
