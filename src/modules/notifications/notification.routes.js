@@ -29,8 +29,18 @@ router.get('/', authRequired, async (req, res) => {
       take: page.limit,
       skip: page.offset,
     });
-
-    res.json(notifications);
+    const actorIds = Array.from(new Set(notifications
+      .map((item) => item.data && typeof item.data === 'object' ? item.data.actorId : null)
+      .filter((id) => typeof id === 'string' && id.length > 0)));
+    const actors = actorIds.length ? await prisma.user.findMany({
+      where: { id: { in: actorIds }, status: 'active' },
+      select: { id: true, username: true, displayName: true, avatarPath: true },
+    }) : [];
+    const actorById = new Map(actors.map((actor) => [actor.id, actor]));
+    res.json(notifications.map((item) => {
+      const actorId = item.data && typeof item.data === 'object' ? item.data.actorId : null;
+      return { ...item, actor: actorId ? actorById.get(actorId) || null : null };
+    }));
   } catch (err) {
     log.error({ mod: 'notification' }, 'Error listing notifications:', err);
     res.status(500).json({ error: 'Server error' });
