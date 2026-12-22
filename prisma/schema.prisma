@@ -80,6 +80,8 @@ model User {
   ownedOrganizations                     Organization[]                   @relation("OrganizationOwner")
   verifiedOrganizations                  Organization[]                   @relation("OrganizationVerifier")
   organizationMemberships                OrganizationMember[]
+  organizationPostsCreated               OrganizationPost[]               @relation("OrganizationPostCreator")
+  organizationFollows                    OrganizationFollow[]             @relation("OrganizationFollower")
   initiativeIssueLinks                   InitiativeIssue[]
   createdInitiatives                     Initiative[]                     @relation("InitiativeCreator")
   volunteerApplications                  VolunteerApplication[]           @relation("VolunteerApplicant")
@@ -631,6 +633,37 @@ model PostAttachment {
   @@index([uploadId])
 }
 
+// Ordinary social updates published by verified organisations. Kept separate
+// from civic issue reports so organisation posts never enter the report queue.
+model OrganizationPost {
+  id             String       @id @default(uuid())
+  organizationId String
+  createdById    String
+  content        String
+  media          Json         @default("[]")
+  status         String       @default("published") // published, removed
+  createdAt      DateTime     @default(now())
+  updatedAt      DateTime     @updatedAt
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  createdBy      User         @relation("OrganizationPostCreator", fields: [createdById], references: [id], onDelete: Restrict)
+
+  @@index([organizationId, status, createdAt])
+  @@index([createdById, createdAt])
+}
+
+model OrganizationFollow {
+  id             String       @id @default(uuid())
+  organizationId String
+  followerId     String
+  createdAt      DateTime     @default(now())
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  follower       User         @relation("OrganizationFollower", fields: [followerId], references: [id], onDelete: Cascade)
+
+  @@unique([organizationId, followerId])
+  @@index([followerId, createdAt])
+  @@index([organizationId, createdAt])
+}
+
 // Verified civil-society organisations and their initiative work.
 model Organization {
   id                    String                   @id @default(uuid())
@@ -657,6 +690,11 @@ model Organization {
   updatedAt             DateTime                 @updatedAt
   members               OrganizationMember[]
   initiatives           Initiative[]
+  socialPosts           OrganizationPost[]
+  followers             OrganizationFollow[]
+  tagline               String?
+  avatarPath            String?
+  coverPath             String?
   contributionsReceived InitiativeContribution[]
 
   @@index([verificationStatus, createdAt])

@@ -75,7 +75,7 @@ router.post('/organizations', authRequired, postWriteLimiter, async (req, res) =
 });
 
 // GET /initiatives/organizations/directory — public-safe verified partner lookup.
-router.get('/organizations/directory', authRequired, async (req, res) => {
+router.get('/organizations/directory', async (req, res) => {
   const page = parsePagination(req.query, { defaultLimit: 20, maxLimit: 50 });
   if (!page.ok) return res.status(400).json({ error: page.error });
   const search = typeof req.query.search === 'string' ? req.query.search.trim().slice(0, 100) : '';
@@ -95,10 +95,11 @@ router.get('/organizations/directory', authRequired, async (req, res) => {
       select: {
         id: true, name: true, slug: true, organizationType: true, state: true, district: true,
         focusAreas: true,
-        _count: { select: { initiatives: true } },
+        tagline: true, avatarPath: true, coverPath: true,
+        _count: { select: { initiatives: true, followers: true, socialPosts: { where: { status: 'published' } } } },
       },
     });
-    return res.json(rows.map(({ _count, ...row }) => ({ ...row, initiativeCount: _count.initiatives })));
+    return res.json(rows.map(({ _count, ...row }) => ({ ...row, initiativeCount: _count.initiatives, followerCount: _count.followers, postCount: _count.socialPosts })));
   } catch (err) {
     log.error({ mod: 'initiatives', reqId: req.id }, 'Verified organisation directory lookup failed:', err);
     return res.status(500).json({ error: 'Server error' });

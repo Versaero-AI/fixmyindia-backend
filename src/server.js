@@ -36,6 +36,7 @@ const whatsapp = require('./services/whatsapp');
 const whatsappRoutes = require('./modules/whatsapp/whatsapp.routes');
 const deviceRoutes = require('./modules/devices/device.routes');
 const initiativeRoutes = require('./modules/initiatives/initiative.routes');
+const organizationRoutes = require('./modules/organizations/organization.routes');
 const syncRoutes = require('./modules/sync/sync.routes');
 const voiceRoutes = require('./modules/voice/voice.routes');
 const notificationOutboxWorker = require('./workers/notificationOutboxWorker');
@@ -149,6 +150,7 @@ app.use('/sync', syncRoutes);
 app.use('/voice', voiceRoutes);
 app.use('/posts', postRoutes);
 app.use('/initiatives', initiativeRoutes);
+app.use('/', organizationRoutes);
 // `/users` is light-limit per IP (300/min — covers the unauthenticated
 // username oracle, PRIV-08); the write budgets for votes/comments/follow/chat
 // are per-USER and live inside their route files, after authRequired (API-07).
