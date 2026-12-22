@@ -580,6 +580,42 @@ test('ws: delivery and read receipts are pushed to the message sender', { skip: 
 });
 
 // ===========================================================================
+// Conversation presence and typing are authenticated, ephemeral events
+// ===========================================================================
+test('ws: conversation presence snapshots and typing events are scoped to participants', { skip: SKIP }, async () => {
+  const convo = await prisma.conversation.create({ data: {} });
+  created.conversations.push(convo.id);
+  const p1 = await prisma.conversationParticipant.create({ data: { conversationId: convo.id, userId: U.active.id } });
+  const p2 = await prisma.conversationParticipant.create({ data: { conversationId: convo.id, userId: U.other.id } });
+  created.participants.push(p1.id, p2.id);
+  async function ticketed(user) {
+    const ticket = await requestTicket(user);
+    const socket = await connectWs(WS_PORT, `ticket=${ticket}`);
+    assert.equal(socket.opened, true);
+    await waitFor(() => socket.messages.some(m => m.type === 'connected'), 5000, 'connected frame');
+    return socket;
+  }
+  const sender = await ticketed(U.active);
+  const recipient = await ticketed(U.other);
+  sender.ws.send(JSON.stringify({ type: 'presence_subscribe', conversationId: convo.id }));
+  await waitFor(() => sender.messages.some(m => m.type === 'presence_snapshot'), 5000, 'presence snapshot');
+  const snapshot = sender.messages.find(m => m.type === 'presence_snapshot');
+  assert.equal(snapshot.presence[U.other.id], true);
+
+  recipient.ws.send(JSON.stringify({ type: 'typing_start', conversationId: convo.id }));
+  await waitFor(() => sender.messages.some(m => m.type === 'typing_start' && m.userId === U.other.id), 5000, 'typing start');
+  recipient.ws.send(JSON.stringify({ type: 'typing_stop', conversationId: convo.id }));
+  await waitFor(() => sender.messages.some(m => m.type === 'typing_stop' && m.userId === U.other.id), 5000, 'typing stop');
+
+  // Typing events must not enter the durable reconnect stream.
+  const stream = await redis.xrevrange(`user:events:${U.active.id}`, '+', '-', 'COUNT', 20);
+  assert.ok(!stream.some(([, fields]) => fields.includes('typing_start') || fields.includes('typing_stop')));
+  recipient.ws.close();
+  await waitFor(() => sender.messages.some(m => m.type === 'presence' && m.userId === U.other.id && m.online === false), 5000, 'offline presence event');
+  sender.ws.close();
+});
+
+// ===========================================================================
 // Payload cap (finding 3C)
 // ===========================================================================
 test('ws: frames larger than maxPayload (64KB) terminate the connection', { skip: SKIP }, async () => {

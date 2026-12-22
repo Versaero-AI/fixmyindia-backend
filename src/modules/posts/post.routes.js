@@ -48,6 +48,27 @@ async function publishGovernmentReportInvalidation(post) {
   }
 }
 
+// Push a lightweight feed invalidation to the author's followers. Fan-out is
+// bounded and best-effort; feed content remains fetched through the normal
+// visibility/privacy-filtered API rather than being copied into WS payloads.
+async function publishFollowerFeedInvalidation(post) {
+  if (!post.userId) return;
+  try {
+    const { publishUserEvent } = require('../../lib/redis');
+    const followers = await prisma.follow.findMany({
+      where: { followingId: post.userId },
+      select: { followerId: true },
+      take: 5000,
+    });
+    await Promise.allSettled(followers.map(row => publishUserEvent(row.followerId, {
+      type: 'domain_invalidation', domain: 'post', action: 'post_created',
+      postId: post.id, ts: Date.now(),
+    })));
+  } catch (err) {
+    log.warn({ mod: 'post' }, 'Post committed but follower feed invalidation failed:', err && err.name);
+  }
+}
+
 // India bounds (approx)
 function isInsideIndia(lat, lng) {
   return (
@@ -303,6 +324,7 @@ router.post('/', authRequired, requireKycVerified, postWriteLimiter, async (req,
     // from GET /posts/:id as the authenticated owner (ownerPostView).
     // Realtime is best-effort and must never add latency to report creation.
     void publishGovernmentReportInvalidation(post);
+    void publishFollowerFeedInvalidation(post);
     res.json(publicPostView(post));
   } catch (err) {
     if (clientRequestId && clientRequestHash && err && err.code === 'P2002') {

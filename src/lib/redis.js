@@ -111,6 +111,19 @@ async function publishUserEvent(userId, payload) {
   return eventId;
 }
 
+/** Publish transient realtime state (typing/presence) without persisting it
+ * to the reconnect stream. These events expire naturally with the live socket.
+ */
+async function publishUserEphemeralEvent(userId, payload) {
+  try {
+    await redis.publish(`user:${userId}`, JSON.stringify(payload));
+    return true;
+  } catch (err) {
+    log.warn({ mod: 'redis' }, 'ephemeral publish failed for user', userId, err && err.name);
+    return false;
+  }
+}
+
 /**
  * RES-01 (Phase 2 M3): tell every WS node that a user's account state
  * changed so their LIVE sockets can be closed at once (ws-server.js
@@ -192,6 +205,7 @@ module.exports = {
   redisFailFast,
   withTimeout,
   publishUserEvent,
+  publishUserEphemeralEvent,
   publishUserRevocation,
   readEventsAfter,
   ping,

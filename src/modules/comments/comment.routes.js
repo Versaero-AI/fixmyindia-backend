@@ -12,6 +12,18 @@ const { hasBlockBetween } = require('../../lib/blocks');
 const { isValidCommentRequestId, commentRequestHash } = require('../../lib/commentIdempotency');
 const { allowsMention } = require('../users/mentionPolicy');
 
+// Live comment mutations invalidate the people most likely to be viewing
+// the thread. Payloads contain identifiers only; clients reload through the
+// existing permission-checked comment endpoint.
+function publishCommentInvalidation(recipients, payload) {
+  const ids = [...new Set((recipients || []).filter(Boolean))];
+  if (!ids.length) return;
+  const { publishUserEvent } = require('../../lib/redis');
+  void Promise.allSettled(ids.map(userId => publishUserEvent(userId, {
+    type: 'domain_invalidation', domain: 'comment', ...payload, ts: Date.now(),
+  })));
+}
+
 // simple username pattern: @username
 const MENTION_REGEX = /@([a-z0-9_]{3,20})/gi;
 
@@ -122,6 +134,8 @@ router.post('/:postId', authRequired, requireKycVerified, commentWriteLimiter, a
       });
     });
     if (!comment) return res.status(404).json({ error: 'Post not found' });
+
+    publishCommentInvalidation([post.userId, parentComment?.userId], { action: 'created', postId, commentId: comment.id, actorId: userId });
 
     // The comment is committed at this point. Everything below is a
     // notification side effect: it is best-effort and can NEVER turn this
@@ -243,17 +257,20 @@ router.post('/:postId', authRequired, requireKycVerified, commentWriteLimiter, a
 // Like/unlike a comment. Unique constraint makes repeated likes idempotent.
 router.post('/:id/like', authRequired, async (req, res) => {
   try {
-    const comment = await prisma.comment.findFirst({ where: { id: req.params.id, status: 'active', post: { status: 'active' } }, select: { id: true } });
+    const comment = await prisma.comment.findFirst({ where: { id: req.params.id, status: 'active', post: { status: 'active' } }, select: { id: true, userId: true, postId: true, post: { select: { userId: true } } } });
     if (!comment) return res.status(404).json({ error: 'Comment not found' });
     await prisma.commentLike.upsert({ where: { commentId_userId: { commentId: comment.id, userId: req.user.id } }, create: { commentId: comment.id, userId: req.user.id }, update: {} });
     const likeCount = await prisma.commentLike.count({ where: { commentId: comment.id } });
+    publishCommentInvalidation([comment.userId, comment.post?.userId], { action: 'like_changed', postId: comment.postId, commentId: comment.id, actorId: req.user.id });
     return res.json({ liked: true, likeCount });
   } catch (err) { log.error({ mod: 'comment', reqId: req.id }, 'Error liking comment:', err); return res.status(500).json({ error: 'Server error' }); }
 });
 router.delete('/:id/like', authRequired, async (req, res) => {
   try {
+    const comment = await prisma.comment.findFirst({ where: { id: req.params.id }, select: { id: true, userId: true, postId: true, post: { select: { userId: true } } } });
     await prisma.commentLike.deleteMany({ where: { commentId: req.params.id, userId: req.user.id } });
     const likeCount = await prisma.commentLike.count({ where: { commentId: req.params.id } });
+    if (comment) publishCommentInvalidation([comment.userId, comment.post?.userId], { action: 'like_changed', postId: comment.postId, commentId: comment.id, actorId: req.user.id });
     return res.json({ liked: false, likeCount });
   } catch (err) { log.error({ mod: 'comment', reqId: req.id }, 'Error unliking comment:', err); return res.status(500).json({ error: 'Server error' }); }
 });
@@ -268,6 +285,8 @@ router.patch('/:id', authRequired, requireKycVerified, commentWriteLimiter, asyn
     if (!current) return res.status(404).json({ error: 'Comment not found' });
     if (current.userId !== req.user.id && req.user.role !== 'admin') return res.status(403).json({ error: 'Only the author or an admin can edit this comment' });
     const updated = await prisma.comment.update({ where: { id: current.id }, data: { text: value.trim() }, select: { id: true, postId: true, userId: true, text: true, parentId: true, createdAt: true, updatedAt: true } });
+    const postOwner = await prisma.post.findUnique({ where: { id: current.postId }, select: { userId: true } });
+    publishCommentInvalidation([current.userId, postOwner?.userId], { action: 'updated', postId: current.postId, commentId: current.id, actorId: req.user.id });
     return res.json({ ...updated, edited: updated.updatedAt.getTime() - updated.createdAt.getTime() > 1000 });
   } catch (err) {
     log.error({ mod: 'comment', reqId: req.id }, 'Error editing comment:', err);
@@ -281,12 +300,17 @@ router.delete('/:id', authRequired, commentWriteLimiter, async (req, res) => {
     // Preserve the fast author-owned path; only fetch the post owner when
     // the caller is not the comment author (post owner/admin moderation).
     const own = await prisma.comment.updateMany({ where: { id: req.params.id, userId: req.user.id, status: 'active' }, data: { status: 'removed' } });
-    if (own.count === 1) return res.json({ success: true, id: req.params.id, status: 'removed' });
-    const current = await prisma.comment.findFirst({ where: { id: req.params.id, status: 'active' }, select: { id: true, post: { select: { userId: true } } } });
+    if (own.count === 1) {
+      const removed = await prisma.comment.findUnique({ where: { id: req.params.id }, select: { postId: true, post: { select: { userId: true } } } });
+      publishCommentInvalidation([removed?.post?.userId], { action: 'removed', postId: removed?.postId, commentId: req.params.id, actorId: req.user.id });
+      return res.json({ success: true, id: req.params.id, status: 'removed' });
+    }
+    const current = await prisma.comment.findFirst({ where: { id: req.params.id, status: 'active' }, select: { id: true, postId: true, post: { select: { userId: true } } } });
     if (!current) return res.status(404).json({ error: 'Comment not found' });
     const allowed = current.post?.userId === req.user.id || req.user.role === 'admin';
     if (!allowed) return res.status(403).json({ error: 'You cannot delete this comment' });
     await prisma.comment.update({ where: { id: current.id }, data: { status: 'removed' } });
+    publishCommentInvalidation([current.post?.userId], { action: 'removed', postId: current.postId, commentId: current.id, actorId: req.user.id });
     return res.json({ success: true, id: req.params.id, status: 'removed' });
   } catch (err) {
     log.error({ mod: 'comment', reqId: req.id }, 'Error deleting comment:', err);

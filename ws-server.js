@@ -25,7 +25,7 @@ const WebSocket = require('ws');
 
 const log = require('./src/lib/logger');
 const { validateConfig } = require('./src/lib/config');
-const { redis, redisSub, redisFailFast, withTimeout, readEventsAfter, publishUserEvent, quit: quitRedis } = require('./src/lib/redis');
+const { redis, redisSub, redisFailFast, withTimeout, readEventsAfter, publishUserEvent, publishUserEphemeralEvent, quit: quitRedis } = require('./src/lib/redis');
 const prisma = require(path.join(__dirname, 'src', 'config', 'prisma'));
 const metrics = require('./src/lib/metrics');
 const { clientIp: resolveClientIp } = require('./src/lib/clientIp');
@@ -333,6 +333,29 @@ setInterval(async () => {
   }
 }, SWEEP_INTERVAL_MS);
 
+// Presence is account-wide across all of a user's devices. Only notify
+// people who share a conversation, and never persist transient presence data.
+async function publishPresenceToPeers(changedUserId, online) {
+  try {
+    const memberships = await prisma.conversationParticipant.findMany({
+      where: { userId: changedUserId },
+      select: { conversationId: true },
+      take: 500,
+    });
+    if (!memberships.length) return;
+    const peers = await prisma.conversationParticipant.findMany({
+      where: { conversationId: { in: memberships.map(row => row.conversationId) }, userId: { not: changedUserId } },
+      select: { userId: true, conversationId: true },
+      take: 5000,
+    });
+    await Promise.allSettled(peers.map(peer => publishUserEphemeralEvent(peer.userId, {
+      type: 'presence', userId: changedUserId, conversationId: peer.conversationId, online, ts: Date.now(),
+    })));
+  } catch (err) {
+    log.warn({ mod: 'ws' }, 'presence fanout failed', err && err.name);
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Connection handling
 // ---------------------------------------------------------------------------
@@ -361,6 +384,11 @@ wss.on('connection', async (ws, req) => {
     socketMap.delete(socketId);
     removeUserSocket(userId, socketId);
     metrics.setGauge('ws_active_connections', {}, socketMap.size);
+    try {
+      if (await redis.scard(`user:sockets:${userId}`) === 0) {
+        await publishPresenceToPeers(userId, false);
+      }
+    } catch (e) { /* presence is best-effort; socket cleanup remains authoritative */ }
   });
 
   try {
@@ -467,6 +495,7 @@ wss.on('connection', async (ws, req) => {
       return;
     }
 
+    const wasOnline = (await redis.scard(`user:sockets:${userId}`)) > 0;
     socketId = makeSocketId(userId);
     const sessionId = crypto.randomUUID();
 
@@ -500,6 +529,7 @@ wss.on('connection', async (ws, req) => {
     accepted = true;
     metrics.setGauge('ws_active_connections', {}, socketMap.size);
     log.info({ mod: 'ws' }, 'connected', { userId, socketId, sessionId, node: NODE_ID });
+    if (!wasOnline) void publishPresenceToPeers(userId, true);
 
     ws.on('pong', () => { ws.isAlive = true; });
 
@@ -510,6 +540,38 @@ wss.on('connection', async (ws, req) => {
       try {
         if (msg.type === 'ping') {
           ws.send(JSON.stringify({ type: 'pong', ts: Date.now() }));
+          return;
+        }
+
+        // Subscribe to presence only for conversations the caller belongs to.
+        if (msg.type === 'presence_subscribe' && typeof msg.conversationId === 'string') {
+          const participants = await prisma.conversationParticipant.findMany({
+            where: { conversationId: msg.conversationId },
+            select: { userId: true },
+          });
+          if (!participants.some(row => row.userId === userId)) return;
+          const presence = {};
+          await Promise.all(participants.filter(row => row.userId !== userId).map(async row => {
+            presence[row.userId] = (await redis.scard(`user:sockets:${row.userId}`)) > 0;
+          }));
+          if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({
+            type: 'presence_snapshot', conversationId: msg.conversationId, presence,
+          }));
+          return;
+        }
+
+        // Typing is deliberately ephemeral and never enters the replay stream.
+        if ((msg.type === 'typing_start' || msg.type === 'typing_stop') && typeof msg.conversationId === 'string') {
+          const participants = await prisma.conversationParticipant.findMany({
+            where: { conversationId: msg.conversationId },
+            select: { userId: true },
+          });
+          if (!participants.some(row => row.userId === userId)) return;
+          await Promise.allSettled(participants.filter(row => row.userId !== userId).map(row =>
+            publishUserEphemeralEvent(row.userId, {
+              type: msg.type, conversationId: msg.conversationId, userId, ts: Date.now(),
+            })
+          ));
           return;
         }
 
