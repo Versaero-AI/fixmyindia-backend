@@ -987,6 +987,7 @@ describe('M5 privacy controls', () => {
     let data;
     fakePrisma.comment = {
       updateMany: async (args) => { where = args.where; data = args.data; return { count: 1 }; },
+      findFirst: async () => null,
     };
     const handler = routeHandler(commentRoutes, 'delete', '/:id');
     const res = mockRes();
