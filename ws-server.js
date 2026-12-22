@@ -574,16 +574,32 @@ wss.on('connection', async (ws, req) => {
             where,
             data: { [event]: new Date() }
           });
-          if (isRead && updated.count > 0) {
+          if (updated.count > 0) {
             const message = await prisma.message.findUnique({
               where: { id: msg.messageId },
-              select: { conversationId: true }
+              select: { conversationId: true, senderId: true }
             });
-            if (message) {
+            // Receipts are events for the message sender, not the reader.
+            // Keep the payload metadata-only because message bodies are E2E
+            // encrypted and must never be copied into transport notifications.
+            if (message && isRead) {
+              // Reading is account-level: converge the reader's other devices
+              // as well as notifying the original sender.
               await publishUserEvent(userId, {
                 type: 'message_read',
                 messageId: msg.messageId,
-                conversationId: message.conversationId
+                conversationId: message.conversationId,
+                readerId: userId,
+                ts: Date.now(),
+              });
+            }
+            if (message && message.senderId !== userId) {
+              await publishUserEvent(message.senderId, {
+                type: isRead ? 'message_read' : 'message_delivered',
+                messageId: msg.messageId,
+                conversationId: message.conversationId,
+                readerId: userId,
+                ts: Date.now(),
               });
             }
           }

@@ -542,6 +542,44 @@ test('ws: a connection can neither receive another user\'s events nor ack their 
 });
 
 // ===========================================================================
+// Sender-facing delivery/read receipts
+// ===========================================================================
+test('ws: delivery and read receipts are pushed to the message sender', { skip: SKIP }, async () => {
+  const convo = await prisma.conversation.create({ data: {} });
+  created.conversations.push(convo.id);
+  const p1 = await prisma.conversationParticipant.create({ data: { conversationId: convo.id, userId: U.active.id } });
+  const p2 = await prisma.conversationParticipant.create({ data: { conversationId: convo.id, userId: U.other.id } });
+  created.participants.push(p1.id, p2.id);
+  const msg = await prisma.message.create({
+    data: { conversationId: convo.id, senderId: U.active.id, ciphertext: 'receipt-fixture' }
+  });
+  created.messages.push(msg.id);
+  const delivery = await prisma.messageDelivery.create({ data: { messageId: msg.id, userId: U.other.id } });
+  created.deliveries.push(delivery.id);
+
+  async function ticketed(user) {
+    const ticket = await requestTicket(user);
+    const socket = await connectWs(WS_PORT, `ticket=${ticket}`);
+    assert.equal(socket.opened, true);
+    await waitFor(() => socket.messages.some(m => m.type === 'connected'), 5000, 'connected frame');
+    return socket;
+  }
+  const sender = await ticketed(U.active);
+  const recipient = await ticketed(U.other);
+  recipient.ws.send(JSON.stringify({ type: 'ack', messageId: msg.id, event: 'delivered' }));
+  await waitFor(() => sender.messages.some(m => m.type === 'message_delivered' && m.messageId === msg.id), 5000, 'sender delivery event');
+
+  recipient.ws.send(JSON.stringify({ type: 'ack', messageId: msg.id, event: 'read' }));
+  await waitFor(() => sender.messages.some(m => m.type === 'message_read' && m.messageId === msg.id), 5000, 'sender read event');
+
+  const row = await prisma.messageDelivery.findUnique({ where: { id: delivery.id } });
+  assert.ok(row.deliveredAt, 'delivery timestamp must be persisted');
+  assert.ok(row.readAt, 'read timestamp must be persisted');
+  sender.ws.close();
+  recipient.ws.close();
+});
+
+// ===========================================================================
 // Payload cap (finding 3C)
 // ===========================================================================
 test('ws: frames larger than maxPayload (64KB) terminate the connection', { skip: SKIP }, async () => {

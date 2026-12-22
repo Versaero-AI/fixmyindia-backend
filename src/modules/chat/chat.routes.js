@@ -566,12 +566,22 @@ router.post('/conversations/:id/messages', authRequired, chatWriteLimiter, async
       })
     ]);
 
-    // 3) Recipients for the notification system (WS + MQTT)
-    const recipients = otherIds;
+    // 3) Notify the sender's other signed-in devices immediately. The
+    // recipient notification pipeline below remains the durable source for
+    // inbox badges and offline push; this event keeps multi-device chat live.
+    const { publishUserEvent } = require('../../lib/redis');
+    void publishUserEvent(meId, {
+      type: 'message_created',
+      conversationId,
+      messageId: message.id,
+      senderId: meId,
+      ts: message.createdAt ? new Date(message.createdAt).getTime() : Date.now(),
+    }).catch(err => log.warn({ mod: 'chat', reqId: req.id }, 'sender realtime event failed', err && err.name));
 
-    // 4) Fire the notification system (WS + MQTT) — post-commit side effect,
-    // isolated from the response: a push failure never fails a stored message.
-    notifyRecipients(recipients, message)
+    // 4) Fire the recipient notification system (WS + offline push) —
+    // post-commit side effect, isolated from the response: a push failure
+    // never fails a stored message.
+    notifyRecipients(otherIds, message)
       .catch(err => log.error({ mod: 'chat', reqId: req.id }, 'notify error', err));
 
     // 5) Respond immediately
