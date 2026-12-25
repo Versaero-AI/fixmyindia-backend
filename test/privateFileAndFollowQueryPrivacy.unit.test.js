@@ -8,7 +8,7 @@ test('file delivery looks up only upload fields needed for authorization and hea
   const start = source.indexOf('upload = await prisma.upload.findUnique');
   const end = source.indexOf(';', start);
   const query = source.slice(start, end);
-  assert.match(query, /select:\s*\{\s*visibility: true, ownerId: true, mimeType: true\s*\}/);
+  assert.match(query, /select:\s*\{\s*visibility: true, ownerId: true, mimeType: true, storageProvider: true, remoteUrl: true\s*\}/);
   assert.doesNotMatch(query, /include:\s*\{/);
 });
 test('follow creation fetches only target identity and account status', () => {

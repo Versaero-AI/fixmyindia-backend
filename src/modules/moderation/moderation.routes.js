@@ -14,12 +14,24 @@ const { createAndPushNotifications } = require('../notifications/service');
 const { allowsMention } = require('../users/mentionPolicy');
 const MENTION_REGEX = /@([a-z0-9_]{3,20})/gi;
 
-async function publishModerationInvalidation(action, reportId) {
+async function publishModerationInvalidation(action, reportId, reporterId = null) {
   try {
     const { publishUserEvent } = require('../../lib/redis');
-    const staff = await prisma.user.findMany({ where: { role: { in: ['moderator', 'admin'] }, status: 'active' }, select: { id: true } });
-    await Promise.allSettled(staff.map(user => publishUserEvent(user.id, { type: 'domain_invalidation', domain: 'moderation', action, reportId, ts: Date.now() })));
-  } catch (err) { log.warn({ mod: 'moderation' }, 'Realtime moderation invalidation failed:', err); }
+    const staff = await prisma.user.findMany({
+      where: { role: { in: ['moderator', 'admin'] }, status: 'active' },
+      select: { id: true },
+    });
+    const recipients = [...new Set([...staff.map(user => user.id), reporterId].filter(Boolean))];
+    await Promise.allSettled(recipients.map(userId => publishUserEvent(userId, {
+      type: 'domain_invalidation',
+      domain: 'moderation',
+      action,
+      reportId,
+      ts: Date.now(),
+    })));
+  } catch (err) {
+    log.warn({ mod: 'moderation' }, 'Realtime moderation invalidation failed:', err);
+  }
 }
 
 // PRIV-03: the reported target must actually exist. targetId is a bare
@@ -149,9 +161,9 @@ router.get('/my-reports/:id', authRequired, async (req, res) => {
   } catch (err) { log.error({ mod: 'moderation', reqId: req.id }, 'Could not load reporter report:', err); return res.status(500).json({ error: 'Server error' }); }
 });
 
-// GET /moderation/reports (later: only for moderators)
-// API-02: paginated (default 50, cap 100) — the pending queue was
-// unbounded, so report spam could make it unusable (PRIV-03 impact).
+// GET /moderation/reports
+// API-02: paginated (default 50, cap 100); pending and under-review reports
+// remain visible until a moderator resolves them.
 router.get('/reports', authRequired, requireAnyRole(['moderator', 'admin']), async (req, res) => {
   const page = parsePagination(req.query, { defaultLimit: 50 });
   if (!page.ok) {
@@ -160,7 +172,7 @@ router.get('/reports', authRequired, requireAnyRole(['moderator', 'admin']), asy
 
   try {
     const reports = await prisma.report.findMany({
-      where: { status: 'pending' },
+      where: { status: { in: ['pending', 'under_review'] } },
       orderBy: { createdAt: 'asc' },
       take: page.limit,
       skip: page.offset,
@@ -230,6 +242,65 @@ const RESOLVE_ACTIONS = {
   user: ['ban_user']
 };
 
+// POST /moderation/reports/:id/review
+// Claim a pending report for review without resolving it. Repeated requests
+// are idempotent, while a report already resolved cannot be reopened.
+router.post('/reports/:id/review', authRequired, requireAnyRole(['moderator', 'admin']), async (req, res) => {
+  const reportId = req.params.id;
+  try {
+    const report = await prisma.report.findUnique({
+      where: { id: reportId },
+      select: { id: true, reporterId: true, targetType: true, targetId: true, status: true },
+    });
+    if (!report) return res.status(404).json({ error: 'Report not found' });
+    if (report.status === 'under_review') {
+      return res.json({ id: report.id, status: 'under_review' });
+    }
+    if (report.status !== 'pending') {
+      return res.status(409).json({ error: 'Only pending reports can be moved into review' });
+    }
+
+    const claim = await prisma.report.updateMany({
+      where: { id: reportId, status: 'pending' },
+      data: { status: 'under_review' },
+    });
+    if (claim.count !== 1) {
+      const latest = await prisma.report.findUnique({
+        where: { id: reportId },
+        select: { id: true, status: true },
+      });
+      if (latest && latest.status === 'under_review') {
+        return res.json({ id: latest.id, status: 'under_review' });
+      }
+      return res.status(409).json({ error: 'Report status changed; refresh the moderation queue' });
+    }
+
+    void publishModerationInvalidation('report_under_review', report.id, report.reporterId);
+    try {
+      await createAndPushNotifications({
+        type: 'report_update',
+        actorId: req.user.id,
+        recipients: [report.reporterId],
+        title: 'Your report is under review',
+        body: 'A moderator has started reviewing the content you reported.',
+        data: {
+          reportId: report.id,
+          targetType: report.targetType,
+          targetId: report.targetId,
+          status: 'under_review',
+          deepLink: 'app://report/' + report.id,
+        },
+      });
+    } catch (notifyErr) {
+      log.error({ mod: 'moderation', reqId: req.id }, 'Report review started but reporter notification failed:', notifyErr);
+    }
+    return res.json({ id: report.id, status: 'under_review' });
+  } catch (err) {
+    log.error({ mod: 'moderation', reqId: req.id }, 'Could not start report review:', err);
+    return res.status(500).json({ error: 'Server error' });
+  }
+});
+
 // POST /moderation/reports/:id/resolve
 // { action: 'approve_post'|'remove_post'|'remove_comment'|'ban_user', note? }
 router.post('/reports/:id/resolve', authRequired, requireAnyRole(['moderator', 'admin']), async (req, res) => {
@@ -263,14 +334,14 @@ router.post('/reports/:id/resolve', authRequired, requireAnyRole(['moderator', '
       });
     }
 
-    // Resolve atomically: the report is CLAIMED (pending → action_taken)
+    // Resolve atomically: pending/under_review → action_taken is claimed
     // inside the same transaction that applies the target action, so two
     // moderators racing on one report can never both win — the loser's
     // claim matches 0 rows and is refused with 409 — and a failed target
-    // update rolls the claim back, leaving the report pending.
+    // update rolls the claim back to its prior status.
     const outcome = await prisma.$transaction(async (tx) => {
       const claim = await tx.report.updateMany({
-        where: { id: reportId, status: 'pending' },
+        where: { id: reportId, status: { in: ['pending', 'under_review'] } },
         data: {
           status: 'action_taken',
           handledById: moderatorId,
@@ -365,7 +436,7 @@ router.post('/reports/:id/resolve', authRequired, requireAnyRole(['moderator', '
     const safeTarget =
       report.targetType === 'post' ? publicPostView(outcome.targetUpdated) : outcome.targetUpdated;
     // Refresh the private queue without disclosing moderator notes or target details.
-    void publishModerationInvalidation('report_resolved', report.id);
+    void publishModerationInvalidation('report_resolved', report.id, report.reporter.id);
     try {
       const outcomeLabel = action === 'approve_post' ? 'Reviewed: the post remains available.' : action === 'remove_post' ? 'Reviewed: the reported post was removed.' : action === 'remove_comment' ? 'Reviewed: the reported comment was removed.' : 'Reviewed: action was taken on the reported account.';
       await createAndPushNotifications({ type: 'report_update', actorId: moderatorId, recipients: [report.reporter.id], title: 'Your report has been reviewed', body: outcomeLabel, data: { reportId: report.id, targetType: report.targetType, targetId: report.targetId, status: 'action_taken', actionTaken: action, deepLink: 'app://report/' + report.id } });

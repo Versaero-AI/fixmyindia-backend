@@ -570,13 +570,13 @@ router.post('/conversations/:id/messages', authRequired, chatWriteLimiter, async
     // recipient notification pipeline below remains the durable source for
     // inbox badges and offline push; this event keeps multi-device chat live.
     const { publishUserEvent } = require('../../lib/redis');
-    void publishUserEvent(meId, {
+    void Promise.resolve(publishUserEvent(meId, {
       type: 'message_created',
       conversationId,
       messageId: message.id,
       senderId: meId,
       ts: message.createdAt ? new Date(message.createdAt).getTime() : Date.now(),
-    }).catch(err => log.warn({ mod: 'chat', reqId: req.id }, 'sender realtime event failed', err && err.name));
+    })).catch(err => log.warn({ mod: 'chat', reqId: req.id }, 'sender realtime event failed', err && err.name));
 
     // 4) Fire the recipient notification system (WS + offline push) —
     // post-commit side effect, isolated from the response: a push failure

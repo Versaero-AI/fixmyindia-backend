@@ -270,7 +270,7 @@ model Report {
   reporter    User      @relation("UserReports", fields: [reporterId], references: [id])
   reasonCode  String
   reasonText  String?
-  status      String    @default("pending") // pending, dismissed, action_taken
+  status      String    @default("pending") // pending, under_review, dismissed, action_taken
   createdAt   DateTime  @default(now())
   handledById String?
   handledBy   User?     @relation("ReportHandledBy", fields: [handledById], references: [id])

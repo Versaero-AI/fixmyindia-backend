@@ -394,6 +394,47 @@
       "response": []
     },
     {
+      "name": "Start Review of a Report",
+      "id": "309ecdae-c6b8-44c9-afd3-494d401b0e10",
+      "request": {
+        "auth": {
+          "type": "bearer",
+          "bearer": [
+            {
+              "key": "token",
+              "value": "{{moderatorToken}}",
+              "type": "string"
+            }
+          ]
+        },
+        "method": "POST",
+        "header": [],
+        "body": {
+          "mode": "raw",
+          "raw": "{}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        },
+        "url": {
+          "raw": "{{baseUrl}}/moderation/reports/{{reportId}}/review",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "moderation",
+            "reports",
+            "{{reportId}}",
+            "review"
+          ]
+        },
+        "description": "Moves a pending report to under_review. Repeated requests are idempotent; the reporter receives an update."
+      },
+      "response": []
+    },
+    {
       "name": "Resolve a Report",
       "id": "9a860947-f261-47cd-bd09-f2871b836cfb",
       "request": {

@@ -26,6 +26,7 @@ const REQUIRED = [
   ['GET', '/posts/submissions/'],
   ['POST', '/moderation/report'],
   ['GET', '/moderation/reports'],
+  ['POST', '/moderation/reports/'],
   ['POST', '/users/kyc'],
   ['POST', '/follow/'],
   ['GET', '/follow/followers/me'],

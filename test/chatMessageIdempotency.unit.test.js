@@ -30,7 +30,8 @@ test('chat route reconciles retries before commit side effects and handles uniqu
   assert.match(source, /existing\.clientRequestHash !== requestHash/);
   assert.match(source, /winner\.clientRequestHash !== requestHash/);
   assert.match(source, /clientRequestId: clientRequestId \|\| null/);
-  assert.ok(source.indexOf('if (existing)') < source.indexOf('notifyRecipients(recipients, message)'));
+  const sendRoute = source.slice(source.indexOf("router.post('/conversations/:id/messages'"));
+  assert.ok(sendRoute.indexOf('if (existing)') < sendRoute.indexOf('notifyRecipients(otherIds, message)'), 'idempotent retries return before notification side effects');
 });
 
 test('chat submission status lookup is participant and sender scoped', () => {

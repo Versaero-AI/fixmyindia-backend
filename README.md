@@ -1382,7 +1382,6 @@ GET /posts?offset=0&limit=20&state=Odisha
 ```json
 {
   "id": "fb5174cf-09f9-4dc7-98ae-b8929acd61bd",
-  "reporterId": "4e91b81e-a282-46da-a4e4-e7eeab503248",
   "targetType": "post",
   "targetId": "d5e9f121-773d-40b9-8c70-5fef533d608d",
   "reasonCode": "spam",
@@ -1400,14 +1399,14 @@ GET /posts?offset=0&limit=20&state=Odisha
 
 **Authorization:** User  
 
-#### 7.15.2 View Pending Reports  
-**Endpoint:** `/moderation/reports`  
-**Method:** `GET`  
-**Description:** Retrieve pending moderation reports (for moderators).  
-**Headers:** `Authorization: Bearer <token>`  
+#### 7.15.2 View the Moderation Queue
+**Endpoint:** `/moderation/reports`
+**Method:** `GET`
+**Description:** Retrieve pending and under-review moderation reports (for moderators).
+**Headers:** `Authorization: Bearer <token>`
 **Query Parameters:** `limit` (default **50**, max 100), `offset` (default 0) — malformed or out-of-range values are rejected with **400** (§6).
 
-**Sample Success Response:** (a raw array of report records)  
+**Sample Success Response:** (a raw array of report records)
 ```json
 [
   {
@@ -1416,20 +1415,39 @@ GET /posts?offset=0&limit=20&state=Odisha
     "targetId": "d5e9f121-773d-40b9-8c70-5fef533d608d",
     "reasonCode": "spam",
     "reasonText": "Just testing moderation",
-    "reporterId": "4e91b81e-a282-46da-a4e4-e7eeab503248",
+
     "status": "pending",
     "createdAt": "2025-12-08T11:00:00Z",
     "reporter": { "id": "4e91b81e-a282-46da-a4e4-e7eeab503248", "displayName": "Another User" }
   }
 ]
 ```
-**Notes:** Returns only `pending` reports, oldest first, paginated with `limit`/`offset` (default 50, max 100 per page).
+**Notes:** Returns `pending` and `under_review` reports, oldest first, paginated with `limit`/`offset` (default 50, max 100 per page). Resolved reports leave the active queue.
 
-**Authorization:** Moderator  
+**Authorization:** Moderator
 
-#### 7.15.3 Resolve Report  
-**Endpoint:** `/moderation/reports/{reportId}/resolve`  
-**Method:** `POST`  
+#### 7.15.3 Start Report Review
+
+**Endpoint:** `/moderation/reports/{reportId}/review`
+**Method:** `POST`
+**Description:** Move a pending report into the active review stage without applying a moderation decision.
+**Headers:** `Authorization: Bearer <token>`
+**Path Parameters:** `reportId` (UUID)
+**Request Body:** Empty JSON object `{}`.
+**Sample Success Response:**
+```json
+{
+  "id": "fb5174cf-09f9-4dc7-98ae-b8929acd61bd",
+  "status": "under_review"
+}
+```
+**Notes:** Only moderators and admins may start review. The transition uses a compare-and-set from `pending` to `under_review`; repeated requests are idempotent and do not send duplicate notifications. The reporter receives an in-app/push update and a realtime invalidation. A report already resolved cannot be reopened.
+
+**Authorization:** Moderator or Admin
+
+#### 7.15.4 Resolve Report
+**Endpoint:** `/moderation/reports/{reportId}/resolve`
+**Method:** `POST`
 **Description:** Resolve a moderation report with an action.  
 **Headers:** `Authorization: Bearer <token>`, `Content-Type: application/json`  
 **Path Parameters:** `reportId` (UUID)  
@@ -1440,21 +1458,31 @@ GET /posts?offset=0&limit=20&state=Odisha
   "note": "Testing removal"
 }
 ```
-**Notes:** Allowed actions are enforced **per reported target type**: `post` → `approve_post` | `remove_post`; `comment` → `remove_comment`; `user` → `ban_user`. Any other combination returns **400** (an unknown action used to mark the report handled while changing nothing). The report, the target update and the audit row are applied in **one transaction** with a claim-first guard: re-resolving an already-handled report returns **409** `Report has already been resolved`, and two moderators racing on the same report produce exactly one success and one 409. If the reported target row no longer exists the transaction rolls back and the endpoint returns **404** (the report stays pending).  
+**Notes:** Allowed actions are enforced **per reported target type**: `post` → `approve_post` | `remove_post`; `comment` → `remove_comment`; `user` → `ban_user`. Any other combination returns **400**. A report may be resolved from either `pending` or `under_review`. The report, target update and audit row are applied in **one transaction** with a claim-first guard: re-resolving an already-handled report returns **409** `Report has already been resolved`, and two moderators racing on the same report produce exactly one success and one 409. If the reported target row no longer exists the transaction rolls back and the report retains its prior status. The reporter receives the final decision via notification.
 **Sample Success Response:**  
 ```json
 {
   "report": {
     "id": "fb5174cf-09f9-4dc7-98ae-b8929acd61bd",
+    "targetType": "post",
+    "targetId": "d5e9f121-773d-40b9-8c70-5fef533d608d",
     "status": "action_taken",
-    "actionTaken": "remove_post",
-    "handledById": "a0c27eec-8b4f-42ed-9369-22f21b99bc2b",
-    "handledAt": "2025-12-08T11:05:00Z"
+    "createdAt": "2025-12-08T11:00:00Z"
   },
   "targetUpdated": { "id": "d5e9f121-773d-40b9-8c70-5fef533d608d", "status": "removed" }
 }
 ```
-**Authorization:** Moderator  
+**Authorization:** Moderator
+
+#### 7.15.5 Reporter Report History
+
+**Endpoints:**
+- `GET /moderation/my-reports` returns the authenticated reporter's latest 100 reports.
+- `GET /moderation/my-reports/{reportId}` returns one report only when it belongs to the authenticated reporter.
+
+Both responses include the current `status`, `actionTaken`, `createdAt`, and `handledAt` fields. The reporter sees `pending`, `under_review`, and `action_taken` (shown in the app as Resolved). The reporter receives an update when review begins and when a final moderation decision is recorded.
+
+**Authorization:** Authenticated reporter
 
 ---
 

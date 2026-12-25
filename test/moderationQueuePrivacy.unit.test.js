@@ -8,6 +8,7 @@ test('moderation queue selects only report workflow fields and reviewer identiti
   const start = source.indexOf("router.get('/reports'");
   const end = source.indexOf('// Actions a moderator may take', start);
   const block = source.slice(start, end);
+  assert.match(block, /where:\s*\{\s*status:\s*\{\s*in:\s*\['pending', 'under_review'\]\s*\}\s*\}/);
   assert.match(block, /select:\s*\{/);
   for (const field of ['id', 'targetType', 'targetId', 'reasonCode', 'reasonText', 'status', 'createdAt']) assert.match(block, new RegExp(`${field}: true`));
   assert.match(block, /reporter:\s*\{\s*select:\s*\{\s*id: true, displayName: true/);
